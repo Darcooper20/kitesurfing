@@ -18,7 +18,7 @@
     <!-- Lines. -->
     <path android:strokeColor="#F2FFFFFF" android:strokeWidth="0.7" android:pathData="M54,45.5 L48.5,49 M78,29.6 L50.5,48" />
     <!-- Board, drawn first so the feet sit on top of it. -->
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.8" android:strokeLineCap="round" android:pathData="M24.5,57.6 L49.5,71.4" />
+    <path android:strokeColor="#FF08030F" android:strokeWidth="2.8" android:strokeLineCap="round" android:pathData="M24.5,57.6 L49.5,71.4" />
     <!-- Rider in the air: bar, arm, torso, legs, trailing arm. -->
     <path android:strokeColor="#FF08030F" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M47.3,47.3 L51.7,49.4" />
     <path android:strokeColor="#FF08030F" android:strokeWidth="2.6" android:strokeLineCap="round" android:pathData="M44.4,54 L49.8,48.6" />
