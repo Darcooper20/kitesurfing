@@ -209,7 +209,7 @@ fun WindLegend(modifier: Modifier = Modifier) {
     }
 }
 
-private val SLIDER_FMT = DateTimeFormatter.ofPattern("EEE HH:00")
+private val SLIDER_FMT = DateTimeFormatter.ofPattern("EEE d MMM HH:00")
 
 /** Scrubs the wind layer forward in time. */
 @Composable
@@ -217,16 +217,29 @@ fun WindTimeBar(hoursAhead: Int, onChange: (Int) -> Unit, status: String?, modif
     Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
         Row(Modifier.padding(start = 14.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(92.dp)) {
+            Column(Modifier.width(124.dp)) {
                 val t = Instant.ofEpochMilli(System.currentTimeMillis() + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
                 Text(if (hoursAhead == 0) "Now" else SLIDER_FMT.format(t), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(status ?: if (hoursAhead == 0) "Wind layer" else "+$hoursAhead h", style = MaterialTheme.typography.labelSmall,
+                Text(status ?: when {
+                    hoursAhead == 0 -> "Wind layer"
+                    hoursAhead < 48 -> "+$hoursAhead h"
+                    hoursAhead <= 120 -> "+${hoursAhead / 24} d ${hoursAhead % 24} h"
+                    else -> "+${hoursAhead / 24} d · trend only"
+                }, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
-            Slider(hoursAhead.toFloat(), { onChange(it.roundToInt()) }, valueRange = 0f..MAX_HOURS_AHEAD.toFloat(), modifier = Modifier.weight(1f))
+            val pos = WIND_STEPS.indexOfLast { it <= hoursAhead }.coerceAtLeast(0)
+            Slider(pos.toFloat(), { onChange(WIND_STEPS[it.roundToInt().coerceIn(0, WIND_STEPS.lastIndex)]) },
+                valueRange = 0f..WIND_STEPS.lastIndex.toFloat(), modifier = Modifier.weight(1f))
         }
     }
 }
 
-/** Two UTC days are loaded, so a day ahead is always covered whatever the hour. */
-const val MAX_HOURS_AHEAD = 24
+/**
+ * The wind layer runs as far as the spot forecast. Fourteen UTC days are loaded and the current
+ * day is already part used, so the last usable hour is 13 days ahead.
+ */
+const val MAX_HOURS_AHEAD = (com.darcooper.kite.data.OpenMeteo.FORECAST_DAYS - 1) * 24
+
+/** Slider stops in hours ahead: every hour for two days, then every three hours. */
+val WIND_STEPS: List<Int> = (0..48).toList() + (51..MAX_HOURS_AHEAD step 3)

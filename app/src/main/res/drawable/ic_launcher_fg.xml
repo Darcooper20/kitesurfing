@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Wind streaks behind the kite. -->
+    <path android:strokeColor="#B3FFFFFF" android:strokeWidth="2.6" android:strokeLineCap="round"
+        android:pathData="M25,47 L38,45 M22,55 L33,53.5 M27,63 L36,62" />
+    <!-- Flying lines down to the bar. -->
+    <path android:strokeColor="#E6FFFFFF" android:strokeWidth="1.1" android:strokeLineCap="round"
+        android:pathData="M43,49 L47,78 M79,37 L51,77" />
+    <!-- The kite: a tilted crescent canopy. -->
+    <path android:pathData="M40,52 C38,34 58,22 82,34 C68,33 52,38 46,54 C44,55 41,54 40,52z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="40" android:startY="52" android:endX="82" android:endY="30">
+                <item android:offset="0" android:color="#FFFF7A3D" />
+                <item android:offset="1" android:color="#FFFFD23F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Leading edge and struts. -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M40,52 C38,34 58,22 82,34" />
+    <path android:strokeColor="#CCFFFFFF" android:strokeWidth="1.2" android:strokeLineCap="round"
+        android:pathData="M45.5,36.5 L50,44 M57.5,28.5 L60,37.5 M70,28.5 L71,34.5" />
+    <!-- Control bar. -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M43,79 L55,76" />
+</vector>

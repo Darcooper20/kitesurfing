@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">
+                <item android:offset="0" android:color="#FF1FA7C9" />
+                <item android:offset="0.55" android:color="#FF0E5F8C" />
+                <item android:offset="1" android:color="#FF0A2A4A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Water: two soft swells along the bottom. -->
+    <path android:fillColor="#33FFFFFF" android:pathData="M0,84 C18,76 36,90 54,82 C72,74 90,88 108,80 L108,108 L0,108z" />
+    <path android:fillColor="#26FFFFFF" android:pathData="M0,92 C20,86 40,98 60,91 C78,85 94,95 108,90 L108,108 L0,108z" />
+</vector>

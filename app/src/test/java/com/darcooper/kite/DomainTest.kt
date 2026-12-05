@@ -577,3 +577,17 @@ class V5Test {
         org.junit.Assert.assertTrue(all.all { it.approx && (it.seaBearing == null || it.seaBearing in 0..359) })
     }
 }
+
+class WindRangeTest {
+    @org.junit.Test fun sliderCoversTheForecast() {
+        val steps = com.darcooper.kite.ui.WIND_STEPS
+        org.junit.Assert.assertEquals(0, steps.first())
+        org.junit.Assert.assertEquals(13 * 24, steps.last())
+        org.junit.Assert.assertEquals(steps, steps.sorted().distinct())
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.OpenMeteo.gridUrl(listOf(1.0 to 2.0)).contains("forecast_days=14"))
+        // A node loaded at any hour of the UTC day still holds the last slider stop.
+        val startOfDay = 500_000L * 24
+        val node = com.darcooper.kite.domain.NodeSeries(startOfDay, List(14 * 24) { 10.0 }, List(14 * 24) { 180.0 }, 0)
+        org.junit.Assert.assertNotNull(node.uv(startOfDay + 23 + steps.last()))
+    }
+}

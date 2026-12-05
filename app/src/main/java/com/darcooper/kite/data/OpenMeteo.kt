@@ -70,11 +70,11 @@ object OpenMeteo {
     fun gridUrl(points: List<Pair<Double, Double>>): String =
         "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
-            "&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=kn&forecast_days=2&timezone=GMT"
+            "&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=kn&forecast_days=$FORECAST_DAYS&timezone=GMT"
 
     /** Hourly best-match wind (UTC) for several points in one request, in the order given. */
     suspend fun fetchGrid(points: List<Pair<Double, Double>>): List<NodeSeries> = withContext(Dispatchers.IO) {
-        parseGrid(httpGet(gridUrl(points), 30_000), System.currentTimeMillis())
+        parseGrid(httpGet(gridUrl(points), 45_000), System.currentTimeMillis())
     }
 
     fun parseGrid(body: String, nowMs: Long): List<NodeSeries> {
