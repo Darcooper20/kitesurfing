@@ -1,6 +1,11 @@
 package com.darcooper.kite.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +88,55 @@ fun CompassDial(windFrom: Double?, kn: Double?, seaBearing: Int?, size: Dp = 124
 
 private class GridRow(val label: String, val height: Dp)
 
+/** Hours shown every hour before the table switches to every third hour. */
+const val HOURLY_SPAN = 72
+
+/**
+ * Which hourly indices become table columns: daylight hours only, every hour for the first
+ * three days and every third hour after that, so two weeks stay scrollable.
+ */
+fun forecastColumns(times: List<String>, now: Int): List<Int> =
+    (now until times.size).filter { i ->
+        val h = hourOf(times[i])
+        h in 6..21 && (i - now < HOURLY_SPAN || h % 3 == 0)
+    }
+
+/** One day of the long-range outlook, from daylight hours of one model. */
+class DayOutlook(val label: String, val typicalKn: Double, val peakKn: Double, val dirDeg: Double?)
+
+/**
+ * Summarises each day's daylight (08:00 to 19:00) wind: the median speed, the strongest hour and
+ * the direction at that hour. Days with no data for the model are left out.
+ */
+fun dailyOutlook(times: List<String>, speedKn: List<Double?>, dirDeg: List<Double?>, from: Int): List<DayOutlook> =
+    (from.coerceAtLeast(0) until times.size).filter { hourOf(times[it]) in 8..19 && speedKn.getOrNull(it) != null }
+        .groupBy { times[it].take(10) }
+        .map { (_, idx) ->
+            val sorted = idx.map { speedKn[it]!! }.sorted()
+            val peak = idx.maxByOrNull { speedKn[it]!! }!!
+            DayOutlook(dayLabel(times[idx.first()]), sorted[sorted.size / 2], speedKn[peak]!!, dirDeg.getOrNull(peak))
+        }
+
+/** A strip of day tiles giving the long-range picture at a glance. */
+@Composable
+fun OutlookStrip(days: List<DayOutlook>) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+        days.forEach { d ->
+            Column(
+                Modifier.width(58.dp).clip(RoundedCornerShape(12.dp)).background(Color(windColor(d.typicalKn)))
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(d.label.take(3), style = MaterialTheme.typography.labelMedium, color = Color.Black, fontWeight = FontWeight.SemiBold)
+                Text(d.label.drop(4).substringBefore(' '), style = MaterialTheme.typography.labelSmall, color = Color.Black.copy(alpha = 0.7f))
+                Text(fmtKn(d.typicalKn), style = MaterialTheme.typography.titleLarge, color = Color.Black, fontWeight = FontWeight.Bold)
+                Canvas(Modifier.size(18.dp)) { d.dirDeg?.let { drawWindArrow(it.toFloat(), center, size.minDimension, Color.Black) } }
+                Text("max ${fmtKn(d.peakKn)}", style = MaterialTheme.typography.labelSmall, color = Color.Black.copy(alpha = 0.7f))
+            }
+        }
+    }
+}
+
 /**
  * Hour-by-hour forecast table. Columns are daylight hours from now on; rows are the chosen
  * model's wind, gust and direction, then every other model for comparison, then air, waves and tide.
@@ -92,7 +146,7 @@ private class GridRow(val label: String, val height: Dp)
 fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
     val f: Forecast = data.forecast
     val now = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis()).coerceAtLeast(0)
-    val cols = remember(f, now) { (now until f.times.size).filter { hourOf(f.times[it]) in 6..21 } }
+    val cols = remember(f, now) { forecastColumns(f.times, now) }
     if (cols.isEmpty() || f.models.isEmpty()) return
     val main = f.models.firstOrNull { it.model == primary } ?: f.models.first()
     val others = f.models.filter { it !== main }
@@ -168,7 +222,9 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
                     if (day != lastDay) {
                         lastDay = day
                         if (ci > 0) drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
-                        drawLabel(day, x + 4.dp.toPx(), dTop + dH / 2, dayPaint)
+                        // A day with only a column or two left has no room for the date.
+                        val span = cols.count { dayLabel(f.times[it]) == day }
+                        drawLabel(if (span >= 3) day else day.take(3), x + 4.dp.toPx(), dTop + dH / 2, dayPaint)
                     }
                     val (hTop, hH) = next()
                     drawLabel("%02d".format(hourOf(f.times[i])), cx, hTop + hH / 2, faint)

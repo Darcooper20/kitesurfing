@@ -344,4 +344,32 @@ class WindFieldTest {
         // 10 kn covers 100 dp a second, so the motion is obvious at a glance.
         assertEquals(10 * 10f * 0.16f / 800f, light.second, 1e-4f)
     }
+
+    @Test fun forecastColumnsThinOutAfterThreeDays() {
+        val start = java.time.LocalDateTime.parse("2026-12-05T00:00")
+        val times = (0 until 10 * 24).map { start.plusHours(it.toLong()).toString().take(16) }
+        val cols = com.darcooper.kite.ui.forecastColumns(times, 10)
+        assertEquals(10, cols.first())                                   // starts at "now" (10:00)
+        assertTrue(cols.all { com.darcooper.kite.domain.hourOf(times[it]) in 6..21 })
+        assertTrue(cols.filter { it - 10 < 72 }.size > 40)               // hourly at first
+        assertTrue(cols.filter { it - 10 >= 72 }.all { com.darcooper.kite.domain.hourOf(times[it]) % 3 == 0 })
+        assertEquals("2026-12-14T21:00", times[cols.last()])             // runs to the end of the data
+    }
+
+    @Test fun dailyOutlookSummarisesDaylightWind() {
+        val start = java.time.LocalDateTime.parse("2026-12-05T00:00")
+        val times = (0 until 72).map { start.plusHours(it.toLong()).toString().take(16) }
+        // Day 1 blows 10 kn with an 18 kn hour at 15:00, day 2 has no data, day 3 is a steady 20.
+        val speed = times.mapIndexed { i, _ -> when (i / 24) { 0 -> if (i == 15) 18.0 else 10.0; 1 -> null; else -> 20.0 } }
+        val dir = times.mapIndexed { i, _ -> if (i == 15) 225.0 else 90.0 }
+        val days = com.darcooper.kite.ui.dailyOutlook(times, speed, dir, 0)
+        assertEquals(2, days.size)
+        assertEquals("Sat 5 Dec", days[0].label)
+        assertEquals(10.0, days[0].typicalKn, 1e-9)
+        assertEquals(18.0, days[0].peakKn, 1e-9)
+        assertEquals(225.0, days[0].dirDeg!!, 1e-9)
+        assertEquals(20.0, days[1].typicalKn, 1e-9)
+        // Starting part way through skips earlier hours.
+        assertEquals(20.0, com.darcooper.kite.ui.dailyOutlook(times, speed, dir, 30)[0].typicalKn, 1e-9)
+    }
 }

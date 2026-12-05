@@ -1,5 +1,6 @@
 package com.darcooper.kite.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,7 +65,10 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> Unit, onMove: () -> Unit = {}) {
+fun SpotScreen(
+    vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> Unit,
+    onMove: () -> Unit = {}, onSetBearing: () -> Unit = {},
+) {
     var editing by remember { mutableStateOf(false) }
     LaunchedEffect(spot.id, spot.lat, spot.lon) { vm.loadConditions(spot) }
     val state = vm.conditions[spot.id]
@@ -107,7 +111,7 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
         ) {
             if (spot.approx) Banner("Approximate location, not surveyed.", action = "Move", onAction = onMove)
             if (spot.seaBearing == null) {
-                Banner("Set which way the beach faces to get onshore and offshore warnings.", action = "Set", onAction = { editing = true })
+                Banner("Set which way the beach faces to get onshore and offshore warnings.", action = "Set", onAction = onSetBearing)
             }
             when (state) {
                 null, LoadState.Loading -> Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -125,7 +129,21 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
                         Icon(Icons.Filled.Add, contentDescription = null)
                         Text("  Log a session here")
                     }
-                    SectionCard("Forecast", trailing = "kn · swipe →") { ForecastGrid(spot, state.data, vm.primaryModel) }
+                    val f = state.data.forecast
+                    val main = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull()
+                    val nowIdx = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis())
+                    if (main != null) {
+                        SectionCard("14-day outlook", trailing = "${main.model.label} · daytime kn") {
+                            OutlookStrip(dailyOutlook(f.times, main.speedKn, main.dirDeg, nowIdx))
+                            Text("Typical daytime wind, with the strongest hour below. Past about 5 days treat it as a trend, not a plan.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    SectionCard("Forecast", trailing = "kn · swipe →") {
+                        ForecastGrid(spot, state.data, vm.primaryModel)
+                        Text("Hourly for 3 days, then every 3 hours. Empty cells are past that model's range.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (state.data.marine != null) {
                         SectionCard("Tide, next 48 h", trailing = "m above mean sea level") {
                             TideChart(state.data)
@@ -150,7 +168,7 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
 
     if (editing) {
         EditSpotDialog(vm, spot, onClose = { editing = false }, onDeleted = { editing = false; onBack() },
-            onMove = { editing = false; onMove() })
+            onMove = { editing = false; onMove() }, onSetBearing = { editing = false; onSetBearing() })
     }
 }
 
@@ -243,7 +261,9 @@ private fun KiteSuggestions(vm: MainViewModel, data: SpotConditions) {
 }
 
 @Composable
-private fun EditSpotDialog(vm: MainViewModel, spot: Spot, onClose: () -> Unit, onDeleted: () -> Unit, onMove: () -> Unit) {
+private fun EditSpotDialog(
+    vm: MainViewModel, spot: Spot, onClose: () -> Unit, onDeleted: () -> Unit, onMove: () -> Unit, onSetBearing: () -> Unit,
+) {
     var name by remember { mutableStateOf(spot.name) }
     var bearing by remember { mutableStateOf(spot.seaBearing) }
     var notes by remember { mutableStateOf(spot.notes) }
@@ -269,9 +289,16 @@ private fun EditSpotDialog(vm: MainViewModel, spot: Spot, onClose: () -> Unit, o
                 }
 
                 Text("Beach faces", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                BearingPicker(bearing) { bearing = it }
-                Text("Tap the direction you look when facing out to sea. Tap it again to clear.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(bearing?.let { "${compass(it.toDouble())} · $it°" } ?: "Not set")
+                        if (bearing != null) {
+                            Text("Clear", Modifier.clickable { bearing = null }, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    OutlinedButton(onClick = { save(); onSetBearing() }) { Text("Set on map") }
+                }
 
                 OutlinedTextField(notes, { notes = it }, label = { Text("Notes (hazards, rules, tide)") }, modifier = Modifier.fillMaxWidth())
                 if (vm.isUserEdited(spot.id)) {
@@ -284,26 +311,4 @@ private fun EditSpotDialog(vm: MainViewModel, spot: Spot, onClose: () -> Unit, o
         confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { save(); onClose() }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
-}
-
-/** Eight compass points laid out as a compass, for choosing which way the beach faces. */
-@Composable
-private fun BearingPicker(selected: Int?, onPick: (Int?) -> Unit) {
-    val grid = listOf(listOf("NW", "N", "NE"), listOf("W", "", "E"), listOf("SW", "S", "SE"))
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        grid.forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { label ->
-                    if (label.isEmpty()) {
-                        Text(selected?.let { "${it}°" } ?: "–", Modifier.width(64.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    } else {
-                        val deg = compassToDeg(label)!!
-                        FilterChip(selected == deg, { onPick(if (selected == deg) null else deg) },
-                            { Text(label, Modifier.width(32.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) })
-                    }
-                }
-            }
-        }
-    }
 }

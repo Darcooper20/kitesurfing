@@ -58,7 +58,7 @@ class ScreenshotTest {
     private fun fakeConditions(): SpotConditions {
         val start = Instant.now().atOffset(ZoneOffset.ofTotalSeconds(offset)).truncatedTo(ChronoUnit.DAYS).minusDays(2)
         val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:00")
-        val n = 7 * 24
+        val n = 16 * 24
         val times = (0 until n).map { start.plusHours(it.toLong()).format(fmt) }
         // A sea breeze that builds each afternoon, with a front on the third day.
         fun base(i: Int): Double {
@@ -71,17 +71,18 @@ class ScreenshotTest {
             val bias = listOf(0.0, 1.5, -2.0, 2.5, -1.0, 3.0)[k]
             ModelSeries(
                 m,
-                (0 until n).map { base(it) + bias + sin(it / 3.0 + k) },
+                (0 until n).map { if (k == 3 && it > 9 * 24) null else base(it) + bias + sin(it / 3.0 + k) },
                 (0 until n).map { (base(it) + bias) * 1.35 + 2 },
                 (0 until n).map { if (it / 24 == 4) 45.0 else 200.0 + 30 * sin(it / 9.0) + 4 * k },
             )
         }
         val forecast = Forecast(times, offset, (0 until n).map { 19 + 5 * sin(PI * ((it % 24) - 9) / 12.0) }, models)
+        val mn = 9 * 24 // the marine range is shorter than the wind range
         val marine = Marine(
-            times,
-            (0 until n).map { 19.4 },
-            (0 until n).map { 0.45 * cos(2 * PI * (it - 3) / 12.4) + 0.12 * cos(2 * PI * it / 24.0) },
-            (0 until n).map { 0.4 + 0.2 * sin(it / 7.0) },
+            times.take(mn),
+            (0 until mn).map { 19.4 },
+            (0 until mn).map { 0.45 * cos(2 * PI * (it - 3) / 12.4) + 0.12 * cos(2 * PI * it / 24.0) },
+            (0 until mn).map { 0.4 + 0.2 * sin(it / 7.0) },
         )
         return SpotConditions(forecast, marine, System.currentTimeMillis())
     }
@@ -119,7 +120,7 @@ class ScreenshotTest {
         captureRoboImage("build/shots/$name.png") { KiteTheme { Surface(Modifier.fillMaxSize()) { content() } } }
     }
 
-    @Test @Config(qualifiers = "w411dp-h1750dp-420dpi")
+    @Test @Config(qualifiers = "w411dp-h1980dp-420dpi")
     fun spot() { val vm = vm(); shot("spot") { SpotScreen(vm, vm.spots.first { it.id == spot.id }, {}, {}) } }
 
     @Test @Config(qualifiers = "w411dp-h1250dp-420dpi")
@@ -188,4 +189,32 @@ class ScreenshotTest {
     }
 
     @Test fun pickOverlay() { shot("pick") { com.darcooper.kite.ui.PickOverlay("Sandy Point (Shallow Inlet)", {}, {}) } }
+
+    @Test fun bearingOverlay() {
+        shot("bearing") { com.darcooper.kite.ui.BearingOverlay("Sandy Point (Shallow Inlet)", 200, {}, {}, {}) }
+    }
+
+    @Test fun windFieldInstanceIsStableBetweenReads() {
+        // The map restarts its animation whenever this instance changes, so it must not change
+        // unless the data, area or hour does.
+        val vm = vm()
+        val f = fakeField()
+        val g = f.grid
+        val hour = System.currentTimeMillis() / 3_600_000
+        val nodes = HashMap<com.darcooper.kite.domain.NodeKey, com.darcooper.kite.domain.NodeSeries>()
+        for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
+            nodes[g.key(ix, iy)] = com.darcooper.kite.domain.NodeSeries(hour - 1, List(40) { 12.0 + it }, List(40) { 200.0 }, System.currentTimeMillis())
+        }
+        vm.setWindGridForTest(g, nodes)
+        val first = vm.windField
+        org.junit.Assert.assertNotNull(first)
+        org.junit.Assert.assertSame(first, vm.windField)
+        // Asking for the same area again with everything cached must not replace it either.
+        vm.loadWindGrid(g.south + 0.01, g.west + 0.01, g.north - 0.01, g.east - 0.01)
+        org.junit.Assert.assertSame(first, vm.windField)
+        // Moving the time slider does.
+        vm.windHoursAhead = 3
+        org.junit.Assert.assertNotSame(first, vm.windField)
+        org.junit.Assert.assertEquals(12.0 + 4, vm.windField!!.speed(g.lat(1), g.lon(1))!!, 1e-6)
+    }
 }

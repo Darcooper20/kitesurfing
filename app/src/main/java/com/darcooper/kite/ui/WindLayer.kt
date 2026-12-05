@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -139,14 +140,17 @@ class Particles(val n: Int = 420, seed: Int = 7) {
 fun WindParticles(field: ScreenField, modifier: Modifier = Modifier, particles: Particles = remember { Particles() }, animate: Boolean = true) {
     var frame by remember { mutableLongStateOf(0L) }
     var size by remember { mutableStateOf(Offset.Zero) }
+    // The loop runs for as long as the layer is shown. It reads the latest field each frame
+    // rather than restarting when the field changes, so a new field never stalls the motion.
+    val current by rememberUpdatedState(field)
     if (animate) {
-        LaunchedEffect(field) {
+        LaunchedEffect(Unit) {
             var last = 0L
             while (true) {
                 withFrameNanos { now ->
                     val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f)
                     last = now
-                    if (size.x > 0) particles.step(field, dt, size.x, size.y)
+                    if (size.x > 0) particles.step(current, dt, size.x, size.y)
                     frame = now
                 }
             }

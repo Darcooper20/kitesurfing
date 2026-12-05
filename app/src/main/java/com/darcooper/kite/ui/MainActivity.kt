@@ -48,6 +48,7 @@ private fun App(vm: MainViewModel = viewModel()) {
     // Null: not logging. Empty string: logging without a spot. Otherwise the spot id.
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }
     var movingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
+    var bearingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val openSpot = openSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
 
@@ -71,10 +72,20 @@ private fun App(vm: MainViewModel = viewModel()) {
         )
         return
     }
+    val bearingSpot = bearingSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
+    if (bearingSpot != null) {
+        BackHandler { bearingSpotId = null }
+        MapScreen(
+            vm, onOpenSpot = {}, onLogAt = {}, pick = bearingSpot, pickBearing = true,
+            onBearingPicked = { deg -> vm.saveSpot(bearingSpot.copy(seaBearing = deg)); bearingSpotId = null },
+            onPickCancel = { bearingSpotId = null },
+        )
+        return
+    }
     if (openSpot != null) {
         BackHandler { openSpotId = null }
         SpotScreen(vm, openSpot, onBack = { openSpotId = null }, onLog = { loggingFor = openSpot.id },
-            onMove = { movingSpotId = openSpot.id })
+            onMove = { movingSpotId = openSpot.id }, onSetBearing = { bearingSpotId = openSpot.id })
         return
     }
 

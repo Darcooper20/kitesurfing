@@ -58,8 +58,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     var windLayerOn by mutableStateOf(true)
 
+    private var hoursAheadState by mutableStateOf(0)
+
     /** Hours ahead of now shown by the wind layer. */
-    var windHoursAhead by mutableStateOf(0)
+    var windHoursAhead: Int
+        get() = hoursAheadState
+        set(v) { hoursAheadState = v; rebuildField() }
     var windLayerStatus by mutableStateOf<String?>(null); private set
 
     private val gridNodes = HashMap<NodeKey, NodeSeries>()
@@ -67,23 +71,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The last grid whose nodes were all loaded. Shown while a newer area is still loading. */
     private var lastCompleteGrid: GridSpec? = null
-    private var gridVersion by mutableStateOf(0)
+    private var gridVersion = 0
     private var gridLoading = false
 
     /** A box asked for while a load was running; loaded as soon as that one finishes. */
     private var pendingBox: DoubleArray? = null
 
     /**
-     * The wind field at the chosen hour. While the visible area is still loading this falls back
-     * to the previous area's field, so the layer never blanks out during a pan.
+     * The wind field at the chosen hour, or null until one has loaded. This is state that only
+     * changes when the data, area or hour changes: the map keys its drawing and animation on the
+     * instance, so handing out a fresh object on every read would restart them constantly.
      */
-    val windField: WindField?
-        get() {
-            gridVersion // read so Compose recomposes when nodes arrive
-            val hour = System.currentTimeMillis() / 3_600_000 + windHoursAhead
-            return gridSpec?.let { buildField(it, gridNodes, hour) }
-                ?: lastCompleteGrid?.let { buildField(it, gridNodes, hour) }
-        }
+    var windField by mutableStateOf<WindField?>(null); private set
+    private var fieldKey: Triple<GridSpec?, Int, Long>? = null
+
+    /**
+     * Rebuilds [windField] if its inputs changed. While the visible area is still loading it
+     * falls back to the previous area's field, so the layer never blanks out during a pan.
+     */
+    private fun rebuildField() {
+        val hour = System.currentTimeMillis() / 3_600_000 + hoursAheadState
+        val key = Triple(gridSpec, gridVersion, hour)
+        if (key == fieldKey) return
+        fieldKey = key
+        windField = gridSpec?.let { buildField(it, gridNodes, hour) }
+            ?: lastCompleteGrid?.let { buildField(it, gridNodes, hour) }
+    }
 
     /** Makes sure wind is loaded for the visible box. Nodes already held are reused. */
     fun loadWindGrid(south: Double, west: Double, north: Double, east: Double) {
@@ -104,6 +117,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (have == null || t - have.fetchedAtMs > GRID_CACHE_MS) missing += k to (g.lat(iy) to g.lon(ix))
         }
         if (absent == 0) lastCompleteGrid = g
+        rebuildField()
         if (missing.isEmpty()) { windLayerStatus = null; return }
         if (gridLoading) {
             // Do not drop this request: the map has moved on while the last one was in flight.
@@ -125,6 +139,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (failure == null) lastCompleteGrid = g
             windLayerStatus = failure?.let { "Wind layer: ${it.message ?: it.javaClass.simpleName}" }
             gridVersion++
+            rebuildField()
             gridLoading = false
             pendingBox?.let { b -> pendingBox = null; loadWindGrid(b[0], b[1], b[2], b[3]) }
         }
@@ -132,7 +147,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Test hook: installs grid data directly. */
     fun setWindGridForTest(g: GridSpec, nodes: Map<NodeKey, NodeSeries>) {
-        gridNodes.putAll(nodes); gridSpec = g; lastCompleteGrid = g; gridVersion++
+        gridNodes.putAll(nodes); gridSpec = g; lastCompleteGrid = g; gridVersion++; rebuildField()
     }
 
     /** Model shown in the headline numbers and the main forecast rows. */

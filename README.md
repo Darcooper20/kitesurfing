@@ -10,8 +10,9 @@ tides and temperatures, plus a session log that learns the wind range of each of
   spots for the visible area.
 - **Wind layer** on the map: a colour wash for speed and animated streaks for direction, with a
   time slider up to 24 hours ahead.
-- **Move a spot** by dragging the map under a crosshair (Edit, then "Move on map").
-- **Forecast per spot**: wind, gusts and direction from several models side by side
+- **Move a spot** by dragging the map under a crosshair, and set which way its beach faces by
+  turning an arrow on the map (both under Edit).
+- **Forecast per spot**, 14 days: a day-by-day outlook strip, then wind, gusts and direction from several models side by side
   (Open-Meteo best match, ECMWF, GFS, ICON, GEM, UKMO, plus HRRR and NBM inside the contiguous USA),
   air temperature, water temperature, wave height and modelled tide highs and lows.
 - **Onshore/offshore rating** once you set which way the beach faces.

@@ -18,7 +18,11 @@ import java.net.URL
 /** Weather and marine data from Open-Meteo (https://open-meteo.com, CC BY 4.0). */
 object OpenMeteo {
     const val PAST_DAYS = 2
-    const val FORECAST_DAYS = 5
+    /** Wind forecast length. Models differ: some stop at 7 to 10 days and leave later cells empty. */
+    const val FORECAST_DAYS = 14
+
+    /** The marine API serves a shorter range, so tides, waves and water temperature stop sooner. */
+    const val MARINE_DAYS = 7
 
     fun forecastUrl(lat: Double, lon: Double): String =
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
@@ -29,7 +33,7 @@ object OpenMeteo {
     fun marineUrl(lat: Double, lon: Double): String =
         "https://marine-api.open-meteo.com/v1/marine?latitude=$lat&longitude=$lon" +
             "&hourly=sea_surface_temperature,sea_level_height_msl,wave_height" +
-            "&timezone=auto&past_days=$PAST_DAYS&forecast_days=$FORECAST_DAYS"
+            "&timezone=auto&past_days=$PAST_DAYS&forecast_days=$MARINE_DAYS"
 
     suspend fun fetch(lat: Double, lon: Double): SpotConditions = withContext(Dispatchers.IO) {
         val forecast = parseForecast(httpGet(forecastUrl(lat, lon)))

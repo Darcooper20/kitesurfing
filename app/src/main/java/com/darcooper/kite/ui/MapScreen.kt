@@ -34,6 +34,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.TravelExplore
@@ -140,7 +144,8 @@ private fun enableLocation(ctx: Context, map: MapLibreMap, style: Style, follow:
 
 /**
  * The map. Normally it shows spots and the wind layer. With [pick] set it becomes a location
- * picker: the map is dragged under a fixed crosshair and [onPicked] gets the centre.
+ * picker: the map is dragged under a fixed crosshair and [onPicked] gets the centre. With
+ * [pickBearing] as well, the map is held still on the spot and an arrow is turned to face the sea.
  */
 @Composable
 fun MapScreen(
@@ -150,6 +155,8 @@ fun MapScreen(
     pick: Spot? = null,
     onPicked: (Double, Double) -> Unit = { _, _ -> },
     onPickCancel: () -> Unit = {},
+    pickBearing: Boolean = false,
+    onBearingPicked: (Int) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -184,6 +191,11 @@ fun MapScreen(
             getMapAsync { m ->
                 val (lat, lon, zoom) = pick?.let { Triple(it.lat, it.lon, 14.0) } ?: vm.camera ?: DEFAULT_CENTRE
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
+                if (pickBearing) {
+                    // The arrow is turned by dragging, so the map itself must hold still, north up.
+                    m.uiSettings.setAllGesturesEnabled(false)
+                    m.uiSettings.isCompassEnabled = false
+                }
                 m.setStyle(Style.Builder().fromUri(STYLE_URL)) { st ->
                     st.addSource(GeoJsonSource(SRC, toFeatures(null, emptyList(), emptyMap())))
                     st.addLayer(
@@ -315,6 +327,16 @@ fun MapScreen(
         val sf = screenField
         if (sf != null && !moving) WindParticles(sf, Modifier.fillMaxSize())
 
+        if (pickBearing) {
+            BearingOverlay(
+                name = pick!!.name,
+                initial = pick.seaBearing,
+                onZoom = { by -> map?.animateCamera(CameraUpdateFactory.zoomBy(by)) },
+                onSet = onBearingPicked,
+                onCancel = onPickCancel,
+            )
+            return@Box
+        }
         if (picking) {
             PickOverlay(
                 name = pick!!.name,
@@ -432,6 +454,83 @@ fun PickOverlay(name: String, onSet: () -> Unit, onCancel: () -> Unit) {
             OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp),
                 colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) { Text("Cancel") }
             Button(onClick = onSet, modifier = Modifier.weight(1f).height(52.dp)) { Text("Set location") }
+        }
+    }
+}
+
+/**
+ * Sets which way a beach faces. The spot sits at the centre of a north-up map; dragging anywhere
+ * swings the arrow round it, and the shaded half shows the side treated as sea.
+ */
+@Composable
+fun BearingOverlay(name: String, initial: Int?, onZoom: (Double) -> Unit, onSet: (Int) -> Unit, onCancel: () -> Unit) {
+    var bearing by remember { mutableStateOf(initial) }
+    val sea = androidx.compose.ui.graphics.Color(0xFF2979B8)
+    val arrow = MaterialTheme.colorScheme.primary
+    Box(Modifier.fillMaxSize()) {
+        Canvas(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                fun update(p: Offset) {
+                    val dx = p.x - size.width / 2f
+                    val dy = p.y - size.height / 2f
+                    // Ignore touches right on the centre, where the angle is meaningless.
+                    if (dx * dx + dy * dy < 24.dp.toPx() * 24.dp.toPx()) return
+                    val deg = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), -dy.toDouble()))
+                    bearing = (((deg + 360) % 360 / 5).roundToInt() * 5) % 360
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    update(down.position)
+                    do {
+                        val e = awaitPointerEvent()
+                        e.changes.firstOrNull()?.let { update(it.position); it.consume() }
+                    } while (e.changes.any { it.pressed })
+                }
+            }
+        ) {
+            val c = center
+            val r = 120.dp.toPx()
+            val b = bearing
+            if (b != null) {
+                // Compose angles start at 3 o'clock; bearings start at 12.
+                drawArc(sea.copy(alpha = 0.28f), b - 180f, 180f, true, Offset(c.x - r, c.y - r), androidx.compose.ui.geometry.Size(r * 2, r * 2))
+                val a = Math.toRadians(b - 90.0)
+                val tip = Offset(c.x + (r * kotlin.math.cos(a)).toFloat(), c.y + (r * kotlin.math.sin(a)).toFloat())
+                drawLine(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.5f), c, tip, 8.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(arrow, c, tip, 4.dp.toPx(), androidx.compose.ui.graphics.StrokeCap.Round)
+                drawCircle(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.5f), 17.dp.toPx(), tip)
+                drawCircle(arrow, 14.dp.toPx(), tip)
+            }
+            drawCircle(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f), r, style = Stroke(1.5.dp.toPx()))
+            drawCircle(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.6f), 8.dp.toPx())
+            drawCircle(androidx.compose.ui.graphics.Color.White, 5.dp.toPx())
+        }
+        Surface(
+            Modifier.align(Alignment.TopCenter).padding(12.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 6.dp,
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Which way does $name face?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("Drag the arrow so it points straight out to sea. The blue half is the water.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(12.dp))
+                Text(bearing?.let { "${compass(it.toDouble())}\n$it°" } ?: "–", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        }
+        Column(Modifier.align(Alignment.CenterEnd).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallFloatingActionButton(onClick = { onZoom(1.0) }) { Icon(Icons.Filled.Add, "Zoom in") }
+            SmallFloatingActionButton(onClick = { onZoom(-1.0) }) { Icon(Icons.Filled.Remove, "Zoom out") }
+        }
+        Row(Modifier.align(Alignment.BottomCenter).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp),
+                colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) { Text("Cancel") }
+            Button(onClick = { bearing?.let(onSet) }, enabled = bearing != null, modifier = Modifier.weight(1f).height(52.dp)) { Text("Set direction") }
         }
     }
 }
