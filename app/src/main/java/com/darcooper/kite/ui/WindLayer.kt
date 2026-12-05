@@ -168,7 +168,9 @@ fun WindParticles(field: ScreenField, modifier: Modifier = Modifier, particles: 
             val head = Offset(particles.x[i] * this.size.width, particles.y[i] * this.size.height)
             // The tail is where the streak was a moment ago. It fades out towards the tail and
             // ends in a bright head, so the direction of travel reads even in a still frame.
-            val tail = Offset(head.x - v.first * TRAIL_SEC * density, head.y - v.second * TRAIL_SEC * density)
+            // Length is capped so strong wind does not turn the map into a wall of lines; speed is not.
+            val k = TRAIL_SEC * density * minOf(1f, MAX_TRAIL_DP / (speed * TRAIL_SEC))
+            val tail = Offset(head.x - v.first * k, head.y - v.second * k)
             drawLine(
                 Brush.linearGradient(listOf(Color.White.copy(alpha = 0f), Color.White.copy(alpha = 0.9f * fade)), tail, head),
                 tail, head, stroke, StrokeCap.Round,
@@ -180,6 +182,7 @@ fun WindParticles(field: ScreenField, modifier: Modifier = Modifier, particles: 
 
 /** Seconds of travel a streak's tail covers: stronger wind gives a longer streak. */
 private const val TRAIL_SEC = 0.26f
+private const val MAX_TRAIL_DP = 46f
 
 /** Colour key for the wind layer. */
 @Composable
