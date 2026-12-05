@@ -48,8 +48,19 @@ data class Session(
     val notes: String = "",
     /** "model" when the wind was taken from the forecast unchanged, "manual" when typed in. */
     val windSource: String = "manual",
-)
+    /** Board ridden: one of [BOARDS], or blank when not recorded. */
+    val board: String = "",
+) {
+    /** Gust factor above which a session counts as gusty and is trusted less. */
+    val gusty: Boolean get() = gustKn != null && windKn > 0 && gustKn / windKn >= GUSTY_FACTOR
 
+    companion object {
+        const val GUSTY_FACTOR = 1.5
+        val BOARDS = listOf("Twintip", "Surfboard", "Foil")
+    }
+}
+
+@Serializable
 data class ModelSeries(
     val model: WindModel,
     val speedKn: List<Double?>,
@@ -60,13 +71,21 @@ data class ModelSeries(
 }
 
 /** Hourly forecast in the spot's local time. [times] are ISO local, e.g. 2026-12-05T14:00. */
+@Serializable
 data class Forecast(
     val times: List<String>,
     val utcOffsetSec: Int,
     val airTempC: List<Double?>,
     val models: List<ModelSeries>,
+    /** Chance of rain in the hour, percent. */
+    val rainPct: List<Double?> = emptyList(),
+    /** WMO weather code. 95 and above is a thunderstorm. */
+    val weatherCode: List<Int?> = emptyList(),
+    /** 1 in daylight, 0 at night. */
+    val isDay: List<Int?> = emptyList(),
 )
 
+@Serializable
 data class Marine(
     val times: List<String>,
     val seaTempC: List<Double?>,
@@ -75,14 +94,78 @@ data class Marine(
 )
 
 /** Current wind at a spot, for map badges and lists. */
+@Serializable
 data class NowWind(val speedKn: Double?, val gustKn: Double?, val dirDeg: Double?, val fetchedAtMs: Long)
 
+@Serializable
 data class SpotConditions(val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long)
+
+/** A measured wind reading from a weather station (airport METAR). */
+data class Observation(
+    val stationId: String,
+    val stationName: String,
+    val lat: Double,
+    val lon: Double,
+    val epochSec: Long,
+    val windKn: Double?,
+    val gustKn: Double?,
+    /** Null when the station reports variable direction. */
+    val dirDeg: Double?,
+    val tempC: Double?,
+    val distanceKm: Double,
+)
+
+/** One high or low water from an official tide table. */
+data class TidePoint(val epochMs: Long, val heightM: Double, val high: Boolean)
+
+/** Official tide predictions from the nearest station. */
+data class TideTable(val stationId: String, val stationName: String, val distanceKm: Double, val points: List<TidePoint>)
+
+/** Short hourly outlook for one place, used to rank spots and find rideable windows. */
+@Serializable
+data class Brief(
+    val times: List<String>,
+    val utcOffsetSec: Int,
+    val speedKn: List<Double?>,
+    val gustKn: List<Double?>,
+    val dirDeg: List<Double?>,
+    val isDay: List<Int?>,
+    val weatherCode: List<Int?>,
+    val fetchedAtMs: Long = 0,
+)
+
+@Serializable
+data class Settings(
+    val speedUnit: String = "kn",
+    val tempUnit: String = "C",
+    val alertsOn: Boolean = false,
+    /** Wind range used for alerts and ranking until kites have learned ranges. */
+    val minKn: Int = 15,
+    val maxKn: Int = 30,
+    /** Shortest run of good hours worth an alert. */
+    val minHours: Int = 2,
+    /** Spots further away than this are left out of the ranking. */
+    val rankRadiusKm: Int = 150,
+)
+
+/** Everything the user has entered, as one file for backup and restore. */
+@Serializable
+data class Backup(
+    val version: Int = 1,
+    val exportedAtMs: Long = 0,
+    val userSpots: List<Spot> = emptyList(),
+    val osmSpots: List<Spot> = emptyList(),
+    val kites: List<Kite> = emptyList(),
+    val sessions: List<Session> = emptyList(),
+    val favourites: List<String> = emptyList(),
+    val settings: Settings = Settings(),
+)
 
 /**
  * Wind models requested from Open-Meteo. [conusOnly] models cover the contiguous USA only
  * and are requested just for spots inside it.
  */
+@Serializable
 enum class WindModel(val apiName: String, val label: String, val conusOnly: Boolean = false) {
     BEST("best_match", "Best"),
     ECMWF("ecmwf_ifs025", "ECMWF"),

@@ -34,3 +34,17 @@ fun tideEvents(levels: List<Double?>): List<TideEvent> {
     }
     return out
 }
+
+/**
+ * Water level at [epochMs] from a table of highs and lows, by a half-cosine between the two
+ * neighbouring turning points. This is the usual way to fill in a tide table; it is close for
+ * regular tides and rougher where the tide is mixed or distorted by shallow water.
+ */
+fun tideLevelAt(points: List<com.darcooper.kite.data.TidePoint>, epochMs: Long): Double? {
+    val after = points.indexOfFirst { it.epochMs >= epochMs }
+    if (after <= 0) return null
+    val a = points[after - 1]
+    val b = points[after]
+    val t = (epochMs - a.epochMs).toDouble() / (b.epochMs - a.epochMs)
+    return a.heightM + (b.heightM - a.heightM) * (1 - kotlin.math.cos(Math.PI * t)) / 2
+}

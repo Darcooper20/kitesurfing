@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,8 @@ import kotlin.math.roundToInt
 @Composable
 fun KitesScreen(vm: MainViewModel) {
     var wind by rememberSaveable { mutableFloatStateOf(20f) }
+    var board by rememberSaveable { mutableStateOf<String?>(null) }
+    val boardsUsed = vm.sessions.map { it.board }.filter { it.isNotBlank() }.distinct()
     Column(
         Modifier.fillMaxSize().padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -62,13 +65,20 @@ fun KitesScreen(vm: MainViewModel) {
                 Slider(wind, { wind = it }, valueRange = 8f..45f)
             }
             // Best match for the chosen wind first.
-            rankKites(vm.kites, vm.sessions, wind.roundToInt().toDouble()).forEach { KiteCard(vm, it, wind) }
+            if (boardsUsed.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(board == null, { board = null }, { Text("All boards") })
+                    boardsUsed.forEach { b -> FilterChip(board == b, { board = b }, { Text(b) }) }
+                }
+            }
+            rankKites(vm.kites, vm.sessions, wind.roundToInt().toDouble(), board).forEach { KiteCard(vm, it, wind, board) }
         }
         AddKite(vm)
         Text(
             "Bars show the usable range, the black tick is the ideal wind, and each dot is a logged session " +
                 "(blue underpowered, green ideal, red overpowered). With 3 or more sessions spread over at least 3 kn " +
-                "a line is fitted; before that the range is just the span of sessions that felt fine. It will shift " +
+                "a line is fitted; before that the range is just the span of sessions that felt fine. The ± figure is " +
+                "the statistical error on the ideal wind and shrinks as sessions agree. Ranges are always in knots. It will shift " +
                 "as you log more, and it is only as accurate as the wind numbers you record.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -77,9 +87,12 @@ fun KitesScreen(vm: MainViewModel) {
 }
 
 @Composable
-private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float) {
+private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float, board: String? = null) {
     val r = k.range
-    val mine = vm.sessions.filter { it.kiteId == k.kite.id }
+    val all = vm.sessions.filter { it.kiteId == k.kite.id }
+    // Mirrors learnRange: a board with too few sessions falls back to every session.
+    val onBoard = board?.let { b -> all.filter { it.board == b } }
+    val mine = onBoard?.takeIf { it.size >= 3 } ?: all
     SectionCard(null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(k.kite.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -97,12 +110,22 @@ private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float) {
                     if (r.sessions == 0) "No sessions yet. Log one to start learning this kite."
                     else "${r.sessions} session(s) logged, none felt usable yet."
                 KiteRange.Method.FIT ->
-                    "Usable ${r.lowKn!!.roundToInt()} to ${r.highKn!!.roundToInt()} kn · ideal ${r.sweetKn!!.roundToInt()} kn · fitted from ${r.sessions} sessions"
+                    "Usable ${r.lowKn!!.roundToInt()} to ${r.highKn!!.roundToInt()} kn · ideal ${r.sweetKn!!.roundToInt()}" +
+                        (r.plusMinusKn?.let { " ± ${"%.1f".format(it)}" } ?: "") + " kn · ${r.sessions} sessions · ${r.confidence.lowercase()} confidence"
                 KiteRange.Method.OBSERVED ->
                     "About ${r.lowKn!!.roundToInt()} to ${r.highKn!!.roundToInt()} kn · rough, from ${r.sessions} session(s)"
             },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (board != null && onBoard != null && onBoard.size < 3) {
+            Text("Only ${onBoard.size} session(s) on a ${board.lowercase()}, so this uses all boards.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+        }
+        val discounted = mine.count { it.gusty || it.windSource == "model" }
+        if (discounted > 0) {
+            Text("$discounted session(s) count for less: gusty wind or wind copied from the forecast.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

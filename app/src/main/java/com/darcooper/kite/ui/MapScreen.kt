@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -100,6 +101,8 @@ private const val LAYER_CIRCLE = "spots-circle"
 private const val LAYER_LABEL = "spots-label"
 private const val WIND_SRC = "wind"
 private const val WIND_LAYER = "wind-wash"
+private const val SHADOW_SRC = "shadow"
+private const val SHADOW_LAYER = "shadow-wash"
 
 // Port Phillip Bay, used until a GPS fix arrives.
 private val DEFAULT_CENTRE = Triple(-37.95, 144.95, 8.5)
@@ -114,7 +117,7 @@ private const val BADGE_PX = 132
 private fun badgeId(w: NowWind?): String {
     val kn = w?.speedKn?.roundToInt() ?: return "badge-none"
     val dir = w.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
-    return "badge-$kn-${dir ?: "x"}"
+    return "badge-$kn-${dir ?: "x"}-${Units.speed}"
 }
 
 /** Builds the marker features and makes sure every badge image they use exists in the style. */
@@ -278,6 +281,37 @@ fun MapScreen(
         )
         vm.loadWindGrid(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
     }
+    // Wind shadow follows the map, the wind layer's hour and any direction set by hand.
+    LaunchedEffect(map, idleTick, vm.shadowOn, vm.shadowManualDir, vm.windField) {
+        val m = map ?: return@LaunchedEffect
+        if (picking) return@LaunchedEffect
+        val b = m.projection.visibleRegion.latLngBounds
+        vm.loadShadow(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, m.cameraPosition.zoom)
+    }
+    val shadow = if (vm.shadowOn && !picking) vm.shadow else null
+    LaunchedEffect(style, shadow) {
+        val st = style ?: return@LaunchedEffect
+        if (shadow == null) {
+            st.getLayer(SHADOW_LAYER)?.setProperties(PropertyFactory.visibility(Property.NONE))
+            return@LaunchedEffect
+        }
+        val g = shadow.grid
+        val quad = LatLngQuad(LatLng(g.north, g.west), LatLng(g.north, g.east), LatLng(g.south, g.east), LatLng(g.south, g.west))
+        val bmp = shadowBitmap(shadow.mask)
+        val src = st.getSourceAs<ImageSource>(SHADOW_SRC)
+        if (src == null) {
+            st.addSource(ImageSource(SHADOW_SRC, quad, bmp))
+            st.addLayerBelow(RasterLayer(SHADOW_LAYER, SHADOW_SRC), LAYER_CIRCLE)
+        } else {
+            src.setImage(bmp)
+            src.setCoordinates(quad)
+            st.getLayer(SHADOW_LAYER)?.setProperties(PropertyFactory.visibility(Property.VISIBLE))
+        }
+    }
+    var suggested by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pick?.id, pickBearing) {
+        if (pickBearing && pick != null && pick.seaBearing == null) suggested = vm.shoreFixFor(pick.lat, pick.lon)?.seaBearing
+    }
 
     // Wind layer: a colour wash inside the map (under the markers) plus streaks drawn on top.
     val field = if (vm.windLayerOn && !picking) vm.windField else null
@@ -331,6 +365,7 @@ fun MapScreen(
             BearingOverlay(
                 name = pick!!.name,
                 initial = pick.seaBearing,
+                suggested = suggested,
                 onZoom = { by -> map?.animateCamera(CameraUpdateFactory.zoomBy(by)) },
                 onSet = onBearingPicked,
                 onCancel = onPickCancel,
@@ -374,6 +409,11 @@ fun MapScreen(
                         contentColor = if (vm.windLayerOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     ) { Icon(Icons.Filled.Air, contentDescription = "Wind layer") }
                     SmallFloatingActionButton(
+                        onClick = { vm.shadowOn = !vm.shadowOn },
+                        containerColor = if (vm.shadowOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = if (vm.shadowOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    ) { Icon(Icons.Filled.Terrain, contentDescription = "Wind shadow") }
+                    SmallFloatingActionButton(
                         onClick = {
                             map?.projection?.visibleRegion?.latLngBounds?.let { b ->
                                 vm.loadOsm(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
@@ -395,6 +435,7 @@ fun MapScreen(
                         }
                     }) { Icon(Icons.Filled.MyLocation, contentDescription = "My location") }
                 }
+                if (vm.shadowOn) ShadowBar(vm)
                 if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { vm.windHoursAhead = it }, vm.windLayerStatus)
             }
         }
@@ -463,8 +504,14 @@ fun PickOverlay(name: String, onSet: () -> Unit, onCancel: () -> Unit) {
  * swings the arrow round it, and the shaded half shows the side treated as sea.
  */
 @Composable
-fun BearingOverlay(name: String, initial: Int?, onZoom: (Double) -> Unit, onSet: (Int) -> Unit, onCancel: () -> Unit) {
+fun BearingOverlay(
+    name: String, initial: Int?, onZoom: (Double) -> Unit, onSet: (Int) -> Unit, onCancel: () -> Unit, suggested: Int? = null,
+) {
     var bearing by remember { mutableStateOf(initial) }
+    var touched by remember { mutableStateOf(false) }
+    // A direction worked out from terrain data is offered until the arrow is dragged.
+    LaunchedEffect(suggested) { if (suggested != null && bearing == null && !touched) bearing = (suggested / 5.0).roundToInt() * 5 % 360 }
+    val usingSuggestion = suggested != null && !touched && initial == null
     val sea = androidx.compose.ui.graphics.Color(0xFF2979B8)
     val arrow = MaterialTheme.colorScheme.primary
     Box(Modifier.fillMaxSize()) {
@@ -477,6 +524,7 @@ fun BearingOverlay(name: String, initial: Int?, onZoom: (Double) -> Unit, onSet:
                     if (dx * dx + dy * dy < 24.dp.toPx() * 24.dp.toPx()) return
                     val deg = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), -dy.toDouble()))
                     bearing = (((deg + 360) % 360 / 5).roundToInt() * 5) % 360
+                    touched = true
                 }
                 awaitEachGesture {
                     val down = awaitFirstDown()
@@ -514,7 +562,9 @@ fun BearingOverlay(name: String, initial: Int?, onZoom: (Double) -> Unit, onSet:
                 Column(Modifier.weight(1f)) {
                     Text("Which way does $name face?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("Drag the arrow so it points straight out to sea. The blue half is the water.",
+                    Text(
+                        if (usingSuggestion) "Suggested from terrain data. Check it against the map and drag the arrow if it is off."
+                        else "Drag the arrow so it points straight out to sea. The blue half is the water.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.width(12.dp))
@@ -555,7 +605,7 @@ fun SpotPeek(vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Uni
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (w?.speedKn == null) "Loading wind…"
-                        else "${fmtKn(w.speedKn)} kn, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { " · ${compass(it)}" } ?: ""),
+                        else "${fmtKn(w.speedKn)} ${Units.speed}, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { " · ${compass(it)}" } ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     val rating = w?.dirDeg?.let { d -> spot.seaBearing?.let { shoreRating(d, it) } }
@@ -579,6 +629,54 @@ fun SpotPeek(vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Uni
                 Button(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("Forecast") }
                 OutlinedButton(onClick = onLog, modifier = Modifier.weight(1f)) { Text("Log session") }
             }
+        }
+    }
+}
+
+/** Shaded picture of sheltered water: stronger shelter is darker. Land is left clear. */
+fun shadowBitmap(mask: com.darcooper.kite.domain.ShadowMask): android.graphics.Bitmap {
+    val px = IntArray(mask.w * mask.h) { i ->
+        val s = mask.strength[i]
+        if (s <= 0f) 0 else {
+            val a = (40 + 150 * s).toInt().coerceIn(0, 255)
+            // Premultiplied purple, readable over blue water and over the wind colours.
+            (a shl 24) or ((0x5A * a / 255) shl 16) or ((0x1E * a / 255) shl 8) or (0x82 * a / 255)
+        }
+    }
+    return android.graphics.Bitmap.createBitmap(px, mask.w, mask.h, android.graphics.Bitmap.Config.ARGB_8888)
+}
+
+/** Direction control and status for the wind shadow layer. */
+@Composable
+fun ShadowBar(vm: MainViewModel, modifier: Modifier = Modifier) {
+    val manual = vm.shadowManualDir
+    val shown = vm.shadow?.windFromDeg
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Wind shadow" + ((manual ?: shown)?.let { " · from ${compass(it.toDouble())} $it°" } ?: ""),
+                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    )
+                    Text(
+                        vm.shadowStatus ?: if (manual == null) "Following the wind layer. Purple water is sheltered by high ground upwind."
+                        else "Direction set by hand. Purple water is sheltered by high ground upwind.",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2,
+                    )
+                }
+                TextButton(onClick = { vm.shadowManualDir = if (manual == null) (shown ?: 180) else null }) {
+                    Text(if (manual == null) "Set by hand" else "Follow wind")
+                }
+            }
+            if (manual != null) {
+                androidx.compose.material3.Slider(
+                    manual.toFloat(), { vm.shadowManualDir = ((it / 5).roundToInt() * 5) % 360 }, valueRange = 0f..355f,
+                )
+            }
+            Text("Estimate from ground height only. Buildings, trees and gusts rolling off hills are not modelled.",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -76,7 +76,12 @@ class ScreenshotTest {
                 (0 until n).map { if (it / 24 == 4) 45.0 else 200.0 + 30 * sin(it / 9.0) + 4 * k },
             )
         }
-        val forecast = Forecast(times, offset, (0 until n).map { 19 + 5 * sin(PI * ((it % 24) - 9) / 12.0) }, models)
+        val forecast = Forecast(
+            times, offset, (0 until n).map { 19 + 5 * sin(PI * ((it % 24) - 9) / 12.0) }, models,
+            rainPct = (0 until n).map { if (it / 24 == 4) 70.0 else if (it % 24 in 3..6) 30.0 else 5.0 },
+            weatherCode = (0 until n).map { if (it / 24 == 4 && it % 24 in 15..17) 95 else 2 },
+            isDay = (0 until n).map { if (it % 24 in 6..20) 1 else 0 },
+        )
         val mn = 9 * 24 // the marine range is shorter than the wind range
         val marine = Marine(
             times.take(mn),
@@ -94,6 +99,11 @@ class ScreenshotTest {
         vm.conditions[spot.id] = LoadState.Ready(fakeConditions())
         vm.saveSpot(spot)
         vm.myLocation = -37.82 to 144.96
+        val nowSec = System.currentTimeMillis() / 1000
+        vm.setObservationsForTest(spot.id, listOf(
+            com.darcooper.kite.data.Observation("YMEN", "Essendon Arpt", -37.728, 144.902, nowSec - 1500, 14.0, 22.0, 200.0, 21.0, 15.9),
+            com.darcooper.kite.data.Observation("YMMB", "Moorabbin Arpt", -37.976, 145.102, nowSec - 900, 17.0, null, 210.0, 20.0, 17.3),
+        ))
         val t = System.currentTimeMillis()
         vm.spots.forEachIndexed { i, s ->
             vm.nowWind[s.id] = NowWind(6.0 + (i * 7) % 26, 10.0 + (i * 7) % 26, (i * 50 % 360).toDouble(), t)
@@ -107,7 +117,7 @@ class ScreenshotTest {
         var n = 0
         fun log(kite: String, wind: Double, power: Int, note: String = "") = vm.addSession(
             Session("s${n++}", t - n * 86_400_000L * 3, spot.id, spot.name, kite, wind, wind * 1.3, 215, power, note,
-                if (n % 3 == 0) "model" else "manual")
+                if (n % 3 == 0) "model" else "manual", board = if (n % 4 == 0) "Surfboard" else "Twintip")
         )
         log(k12, 13.0, -1); log(k12, 15.0, 0, "Twintip, flat water"); log(k12, 17.0, 0); log(k12, 20.0, 1); log(k12, 23.0, 2)
         log(k9, 18.0, -1); log(k9, 21.0, 0); log(k9, 24.0, 0); log(k9, 27.0, 1)
@@ -132,6 +142,60 @@ class ScreenshotTest {
 
     @Test @Config(qualifiers = "w411dp-h1150dp-420dpi")
     fun log() { val vm = vm(); shot("log") { LogSessionScreen(vm, vm.spots.first { it.id == spot.id }) {} } }
+
+    @Test fun spotsRanked() {
+        val vm = vm()
+        val c = fakeConditions().forecast
+        val m = c.models.first()
+        vm.spots.take(9).forEachIndexed { i, s ->
+            vm.toggleFavourite(s.id).takeIf { s.id != spot.id }
+            vm.briefs[s.id] = com.darcooper.kite.data.Brief(
+                c.times, c.utcOffsetSec, m.speedKn.map { it?.plus(i * 1.5 - 3) }, m.gustKn, m.dirDeg.map { it?.plus(i * 25) },
+                c.isDay, c.weatherCode, System.currentTimeMillis(),
+            )
+        }
+        File("build/shots").mkdirs()
+        captureRoboImage("build/shots/spots_ranked.png") {
+            KiteTheme { Surface(Modifier.fillMaxSize()) { SpotsScreen(vm, initialMode = 2) {} } }
+        }
+    }
+
+    @Test @Config(qualifiers = "w411dp-h1500dp-420dpi")
+    fun settings() { val vm = vm(); shot("settings") { com.darcooper.kite.ui.SettingsScreen(vm) } }
+
+    @Test @Config(qualifiers = "w411dp-h420dp-420dpi")
+    fun tideTable() {
+        val now = System.currentTimeMillis()
+        val pts = (-2..10).map { k -> com.darcooper.kite.data.TidePoint(now + (k * 6.2 * 3_600_000).toLong(), if (k % 2 == 0) 1.1 + 0.05 * k else 0.1, k % 2 == 0) }
+        shot("tide_table") { com.darcooper.kite.ui.TableTideChart(com.darcooper.kite.data.TideTable("8651370", "Duck, NC", 12.0, pts), -18000, Modifier.padding(12.dp)) }
+    }
+
+    /** Wind shadow worked out from a real terrain tile (St Kilda, Melbourne), wind from the east. */
+    @Test fun windShadow() {
+        val png = javaClass.classLoader!!.getResourceAsStream("stkilda_z12.png")!!.readBytes()
+        val m = com.darcooper.kite.data.Terrain.decode(png)
+        val g = com.darcooper.kite.domain.ElevationGrid(256, 256, m,
+            com.darcooper.kite.domain.TileMath.tileLat(2514, 12), com.darcooper.kite.domain.TileMath.tileLat(2515, 12),
+            com.darcooper.kite.domain.TileMath.tileLon(3697, 12), com.darcooper.kite.domain.TileMath.tileLon(3698, 12))
+        val mask = com.darcooper.kite.domain.windShadow(g, 90.0, stride = 1)
+        val bmp = com.darcooper.kite.ui.shadowBitmap(mask)
+        // Paint land grey under the shadow so the picture can be read without a map.
+        val land = android.graphics.Bitmap.createBitmap(IntArray(256 * 256) { if (g.isWater(it % 256, it / 256)) 0xFF1D4E6B.toInt() else 0xFF8A8F7A.toInt() }, 256, 256, android.graphics.Bitmap.Config.ARGB_8888)
+        val vm = vm()
+        vm.shadowOn = true; vm.shadowManualDir = 90
+        shot("wind_shadow") {
+            Box(Modifier.fillMaxSize()) {
+                androidx.compose.foundation.Image(land.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
+                androidx.compose.foundation.Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
+                com.darcooper.kite.ui.ShadowBar(vm, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            }
+        }
+        // East wind comes off the land, so some of the bay next to the shore must be sheltered.
+        org.junit.Assert.assertTrue(mask.shelteredShare > 0.01)
+        // The real tile also gives a believable beach direction for St Kilda West: south-west to west.
+        val fix = com.darcooper.kite.domain.shoreFix(g, -37.8615, 144.9690)
+        org.junit.Assert.assertTrue("bearing ${fix.seaBearing}", fix.seaBearing != null && fix.seaBearing!! in 200..290)
+    }
 
     @Test fun spots() { val vm = vm(); shot("spots") { SpotsScreen(vm) {} } }
 

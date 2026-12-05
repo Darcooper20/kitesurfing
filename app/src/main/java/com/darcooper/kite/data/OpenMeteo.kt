@@ -26,7 +26,7 @@ object OpenMeteo {
 
     fun forecastUrl(lat: Double, lon: Double): String =
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-            "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,temperature_2m" +
+            "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,temperature_2m,precipitation_probability,weather_code,is_day" +
             "&models=" + WindModel.forLocation(lat, lon).joinToString(",") { it.apiName } +
             "&wind_speed_unit=kn&timezone=auto&past_days=$PAST_DAYS&forecast_days=$FORECAST_DAYS"
 
@@ -103,8 +103,11 @@ object OpenMeteo {
         return Forecast(
             times = strings(hourly, "time"),
             utcOffsetSec = root["utc_offset_seconds"]?.jsonPrimitive?.intOrNull ?: 0,
-            airTempC = doubles(hourly, "temperature_2m_${WindModel.BEST.apiName}"),
+            airTempC = best(hourly, "temperature_2m"),
             models = models,
+            rainPct = best(hourly, "precipitation_probability"),
+            weatherCode = best(hourly, "weather_code").map { it?.toInt() },
+            isDay = best(hourly, "is_day").map { it?.toInt() },
         )
     }
 
@@ -116,6 +119,40 @@ object OpenMeteo {
             seaLevelM = doubles(hourly, "sea_level_height_msl"),
             waveHeightM = doubles(hourly, "wave_height"),
         )
+    }
+
+    /** Best-match series. With several models the key carries the model name; with one it does not. */
+    private fun best(hourly: JsonObject, key: String): List<Double?> =
+        doubles(hourly, "${key}_${WindModel.BEST.apiName}").ifEmpty { doubles(hourly, key) }
+
+    fun briefUrl(points: List<Pair<Double, Double>>, days: Int): String =
+        "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
+            "&longitude=" + points.joinToString(",") { it.second.toString() } +
+            "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day,weather_code" +
+            "&wind_speed_unit=kn&forecast_days=$days&timezone=auto"
+
+    /** Hourly best-match outlook, each place in its own local time, in the order given. */
+    suspend fun fetchBrief(points: List<Pair<Double, Double>>, days: Int = 3): List<Brief> = withContext(Dispatchers.IO) {
+        parseBrief(httpGet(briefUrl(points, days), 30_000), System.currentTimeMillis())
+    }
+
+    fun parseBrief(body: String, nowMs: Long): List<Brief> {
+        val root = Json.parseToJsonElement(body)
+        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
+        return items.map { o ->
+            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+            val h = o["hourly"]!!.jsonObject
+            Brief(
+                times = strings(h, "time"),
+                utcOffsetSec = o["utc_offset_seconds"]?.jsonPrimitive?.intOrNull ?: 0,
+                speedKn = doubles(h, "wind_speed_10m"),
+                gustKn = doubles(h, "wind_gusts_10m"),
+                dirDeg = doubles(h, "wind_direction_10m"),
+                isDay = doubles(h, "is_day").map { it?.toInt() },
+                weatherCode = doubles(h, "weather_code").map { it?.toInt() },
+                fetchedAtMs = nowMs,
+            )
+        }
     }
 
     private fun parseRoot(body: String): JsonObject {
@@ -132,6 +169,20 @@ object OpenMeteo {
 }
 
 fun httpGet(url: String, timeoutMs: Int = 20_000): String = httpRequest(url, null, timeoutMs)
+
+/** Raw bytes of a small file, such as a map tile. */
+fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray {
+    val c = URL(url).openConnection() as HttpURLConnection
+    try {
+        c.connectTimeout = timeoutMs
+        c.readTimeout = timeoutMs
+        c.setRequestProperty("User-Agent", "KiteApp/0.1 (Android)")
+        if (c.responseCode !in 200..299) error("HTTP ${c.responseCode} from ${URL(url).host}")
+        return c.inputStream.use { it.readBytes() }
+    } finally {
+        c.disconnect()
+    }
+}
 
 fun httpRequest(url: String, postBody: String?, timeoutMs: Int = 20_000): String {
     val c = URL(url).openConnection() as HttpURLConnection

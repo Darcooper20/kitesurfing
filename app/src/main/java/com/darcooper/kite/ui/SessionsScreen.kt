@@ -136,6 +136,7 @@ private fun SessionRow(vm: MainViewModel, s: Session) {
                 Text(
                     "${s.windKn.roundToInt()} kn" + (s.gustKn?.let { ", gusts ${it.roundToInt()}" } ?: "") +
                         (s.dirDeg?.let { " · ${compass(it.toDouble())}" } ?: "") +
+                        (if (s.board.isNotBlank()) " · ${s.board}" else "") +
                         if (s.windSource == "model") " · from forecast" else "",
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -160,7 +161,8 @@ private fun SessionRow(vm: MainViewModel, s: Session) {
 @Composable
 fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
     // With a spot, times are in the spot's zone and wind can be prefilled from its forecast.
-    LaunchedEffect(spot?.id) { spot?.let { vm.loadConditions(it) } }
+    LaunchedEffect(spot?.id) { spot?.let { vm.loadConditions(it); vm.loadObservations(it) } }
+    val measured = spot?.let { vm.observations[it.id] }?.firstOrNull()
     val forecast = (spot?.let { vm.conditions[it.id] } as? LoadState.Ready)?.data?.forecast
     val now = remember { System.currentTimeMillis() }
     val offsetSec = forecast?.utcOffsetSec ?: (TimeZone.getDefault().getOffset(now) / 1000)
@@ -174,6 +176,8 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
     var dir by remember { mutableStateOf<Int?>(null) }
     var power by remember { mutableStateOf<Int?>(null) }
     var notes by remember { mutableStateOf("") }
+    // Start on the board used last time.
+    var board by remember { mutableStateOf(vm.sessions.firstOrNull()?.board ?: "") }
     // True while the wind fields still hold untouched forecast values.
     var fromModel by remember { mutableStateOf(false) }
     var userEdited by remember { mutableStateOf(false) }
@@ -245,6 +249,15 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
                         FilterChip(selected, { dir = d; userEdited = true; fromModel = false }, { Text(l) })
                     }
                 }
+                if (measured?.windKn != null && daysAgo == 0) {
+                    TextButton(onClick = {
+                        wind = measured.windKn.roundToInt(); gust = measured.gustKn?.roundToInt(); dir = measured.dirDeg?.roundToInt() ?: dir
+                        userEdited = true; fromModel = false
+                    }) {
+                        Text("Use ${measured.stationName} reading: ${measured.windKn.roundToInt()} kn" +
+                            (measured.gustKn?.let { " gusting ${it.roundToInt()}" } ?: "") + ", ${fmtKm(measured.distanceKm)} away")
+                    }
+                }
                 Text(
                     when {
                         fromModel -> "Filled from the forecast for that hour. Change it to what you measured if you can: " +
@@ -256,9 +269,15 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
                 )
             }
 
+            SectionCard("Board") {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Session.BOARDS.forEach { b -> FilterChip(board == b, { board = if (board == b) "" else b }, { Text(b) }) }
+                }
+            }
+
             SectionCard("How did the kite feel?") { PowerPicker(power) { power = it } }
 
-            OutlinedTextField(notes, { notes = it }, label = { Text("Notes (board, water state)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(notes, { notes = it }, label = { Text("Notes (water state, lines, anything odd)") }, modifier = Modifier.fillMaxWidth())
 
             Button(
                 enabled = canSave,
@@ -277,6 +296,7 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
                             power = power!!,
                             notes = notes.trim(),
                             windSource = if (fromModel) "model" else "manual",
+                            board = board,
                         )
                     )
                     onClose()

@@ -1,0 +1,68 @@
+package com.darcooper.kite.data
+
+import com.darcooper.kite.domain.distanceKm
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+/**
+ * Measured wind from airport weather stations (METAR), served by the US Aviation Weather
+ * Center for stations worldwide. Airports are often inland, so a reading can differ from
+ * the beach: it is a cross-check on the forecast, not the wind at the spot.
+ */
+object Metar {
+    /** Half-size of the search box in degrees. The second value is tried when the first finds nothing. */
+    private val SEARCH_DEG = listOf(0.6, 1.5)
+
+    /** Readings older than this are dropped. */
+    const val MAX_AGE_SEC = 3 * 3600L
+
+    fun url(lat: Double, lon: Double, half: Double): String =
+        "https://aviationweather.gov/api/data/metar?bbox=${lat - half},${lon - half},${lat + half},${lon + half}&format=json"
+
+    /** Recent readings near a point, nearest first. Empty when no station reports nearby. */
+    suspend fun fetch(lat: Double, lon: Double): List<Observation> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis() / 1000
+        for (half in SEARCH_DEG) {
+            val found = parse(httpGet(url(lat, lon, half)), lat, lon).filter { now - it.epochSec <= MAX_AGE_SEC }
+            if (found.isNotEmpty()) return@withContext found.take(3)
+        }
+        emptyList()
+    }
+
+    fun parse(body: String, lat: Double, lon: Double): List<Observation> {
+        if (body.isBlank()) return emptyList()
+        val root = Json.parseToJsonElement(body) as? JsonArray ?: return emptyList()
+        return root.mapNotNull { e ->
+            val o = e.jsonObject
+            val sLat = num(o, "lat") ?: return@mapNotNull null
+            val sLon = num(o, "lon") ?: return@mapNotNull null
+            val time = o["obsTime"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            Observation(
+                stationId = text(o, "icaoId") ?: "?",
+                stationName = (text(o, "name") ?: text(o, "icaoId") ?: "Station").substringBefore(","),
+                lat = sLat, lon = sLon, epochSec = time,
+                windKn = num(o, "wspd"),
+                gustKn = num(o, "wgst"),
+                // "VRB" (variable) is not a number and comes out as null.
+                dirDeg = num(o, "wdir"),
+                tempC = num(o, "temp"),
+                distanceKm = distanceKm(lat, lon, sLat, sLon),
+            )
+        }.filter { it.windKn != null }
+            // Several reports can arrive for one station; keep the newest.
+            .groupBy { it.stationId }.map { (_, v) -> v.maxBy { it.epochSec } }
+            .sortedBy { it.distanceKm }
+    }
+
+    private fun num(o: JsonObject, k: String) = o[k]?.takeIf { it !is JsonNull }?.jsonPrimitive?.doubleOrNull
+    private fun text(o: JsonObject, k: String) = o[k]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+}

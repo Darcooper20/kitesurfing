@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -35,16 +36,28 @@ class MainActivity : ComponentActivity() {
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(bars, bars)
         MapLibre.getInstance(this)
-        setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App() } } }
+        val startSpot = intent?.getStringExtra(EXTRA_SPOT)
+        setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App(startSpot) } } }
+    }
+
+    companion object {
+        /** Spot id to open, set by a notification. */
+        const val EXTRA_SPOT = "spot"
     }
 }
 
-private enum class Tab(val label: String) { MAP("Map"), SPOTS("Spots"), SESSIONS("Sessions"), KITES("Kites") }
+private enum class Tab(val label: String) { MAP("Map"), SPOTS("Spots"), SESSIONS("Sessions"), KITES("Kites"), SETTINGS("More") }
 
 @Composable
-private fun App(vm: MainViewModel = viewModel()) {
+private fun App(startSpot: String? = null, vm: MainViewModel = viewModel()) {
     var tab by rememberSaveable { mutableStateOf(Tab.MAP) }
-    var openSpotId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openSpotId by rememberSaveable { mutableStateOf(startSpot) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // Keep the background check and the widget in step with the app each time it opens.
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings.alertsOn) }
+        runCatching { com.darcooper.kite.work.Alerts.check(ctx, notify = false) }
+    }
     // Null: not logging. Empty string: logging without a spot. Otherwise the spot id.
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }
     var movingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -103,6 +116,7 @@ private fun App(vm: MainViewModel = viewModel()) {
                                     Tab.SPOTS -> Icons.Filled.Place
                                     Tab.SESSIONS -> Icons.Filled.History
                                     Tab.KITES -> Icons.Filled.Air
+                                    Tab.SETTINGS -> Icons.Filled.Settings
                                 },
                                 contentDescription = null,
                             )
@@ -119,6 +133,7 @@ private fun App(vm: MainViewModel = viewModel()) {
                 Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
                 Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" })
                 Tab.KITES -> KitesScreen(vm)
+                Tab.SETTINGS -> SettingsScreen(vm)
             }
         }
     }

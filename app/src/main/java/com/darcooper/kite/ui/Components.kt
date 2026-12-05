@@ -18,6 +18,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,7 +84,7 @@ fun WindBadge(kn: Double?, dirFrom: Double?, size: Dp = 46.dp) {
         }
         drawCircle(color, inner)
         drawLabel(
-            kn?.roundToInt()?.toString() ?: "–", center.x, center.y,
+            fmtKn(kn), center.x, center.y,
             textPaint(android.graphics.Color.BLACK, inner * 0.95f, bold = true),
         )
     }
@@ -114,7 +116,7 @@ fun windBadgeBitmap(kn: Int?, dirFrom: Int?, px: Int): Bitmap {
     c.drawCircle(r, r, inner, fill)
     c.drawCircle(r, r, inner, edge)
     val t = textPaint(android.graphics.Color.BLACK, inner * 0.95f, bold = true)
-    c.drawText(kn?.toString() ?: "–", r, r - (t.ascent() + t.descent()) / 2, t)
+    c.drawText(fmtKn(kn?.toDouble()), r, r - (t.ascent() + t.descent()) / 2, t)
     return bmp
 }
 
@@ -181,6 +183,20 @@ fun Banner(text: String, modifier: Modifier = Modifier, action: String? = null, 
     }
 }
 
-fun fmtKn(v: Double?) = v?.roundToInt()?.toString() ?: "–"
+/**
+ * Display units. Wind is stored, logged and learned in knots; this only changes what is shown.
+ * Held as state so screens redraw when a unit changes.
+ */
+object Units {
+    var speed by androidx.compose.runtime.mutableStateOf("kn"); private set
+    var temp by androidx.compose.runtime.mutableStateOf("C"); private set
+    fun apply(s: com.darcooper.kite.data.Settings) { speed = s.speedUnit; temp = s.tempUnit }
+}
+
+/** A wind speed held in knots, shown in the chosen unit. */
+fun fmtKn(v: Double?) = v?.let { com.darcooper.kite.domain.knTo(it, Units.speed).roundToInt().toString() } ?: "–"
 fun fmtOne(v: Double?) = v?.let { "%.1f".format(it) } ?: "–"
+/** A temperature held in Celsius, shown in the chosen unit. */
+fun fmtTemp(c: Double?) = c?.let { "%.1f".format(com.darcooper.kite.domain.celsiusTo(it, Units.temp)) } ?: "–"
+fun fmtAge(ms: Long): String = (ms / 60_000).let { m -> if (m < 1) "just now" else if (m < 90) "$m min ago" else if (m < 48 * 60) "${m / 60} h ago" else "${m / 1440} days ago" }
 fun fmtKm(v: Double) = if (v < 10) "%.1f km".format(v) else "${v.roundToInt()} km"

@@ -16,8 +16,22 @@ tides and temperatures, plus a session log that learns the wind range of each of
   (Open-Meteo best match, ECMWF, GFS, ICON, GEM, UKMO, plus HRRR and NBM inside the contiguous USA),
   air temperature, water temperature, wave height and modelled tide highs and lows.
 - **Onshore/offshore rating** once you set which way the beach faces.
-- **Session log**: record the kite, the wind and how it felt (far too small to overpowered).
-- **Kite ranges**: learned from your sessions, with a ranking of your quiver for any wind speed.
+- **Measured wind** from the nearest airport stations (METAR), set against the forecast.
+- **When to ride**: runs of rideable hours per spot (wind in your range, daylight, no thunderstorm,
+  not blowing out to sea), and a **Best today / Best tomorrow** ranking on the Spots tab.
+- **Official tides for USA spots** from the nearest NOAA station. Elsewhere, the ocean model.
+- **Wind shadow** (experimental): water sheltered by high ground upwind, shaded on the map, for the
+  wind layer's direction or one set by hand. Full shelter within 8 obstacle heights, none past 25,
+  following the 10H to 30H windbreak rule of thumb. Ground height only.
+- **Beach direction suggested from terrain data** when you set it on the map.
+- **Offline**: the last forecast for each spot is kept on the phone and shown with its age.
+- **Alerts and widget**: optional notification when a starred spot has a rideable window, and a
+  home screen widget. Both rely on Android background work and have not been run on a device.
+- **Rain and thunderstorm** warnings, and a rough wetsuit guide from water temperature.
+- **Session log**: record the kite, board, the wind and how it felt (far too small to overpowered).
+- **Kite ranges**: learned from your sessions, per board if you like, with an error figure. Gusty
+  sessions and wind copied from the forecast count for less.
+- **Units, backup and restore, CSV export** under More.
 
 ## Build
 
@@ -28,10 +42,14 @@ Needs JDK 17+ and the Android SDK (platform 35).
 
 ## Known limits
 
-- Starter spot coordinates are approximate and flagged as such in the app. Correct them.
+- Starter spots were checked against public pins and terrain data in December 2026 (see
+  `SeedSpots.kt`), but none is surveyed. All stay flagged approximate. Correct them on the map.
+- Airport stations are often inland; their wind is a cross-check, not the wind at the beach.
+- No official tide source is wired in outside the USA.
 - Tides come from an 8 km ocean model relative to mean sea level. They are not tide-table
   quality, especially inside bays. Not for navigation.
-- Wind shadow is not implemented yet.
+- Wind shadow is a geometric estimate, not a flow model. Buildings and trees are not in the data.
+- Alerts, the widget, file backup and the live map layers are untested on a real device.
 - The map screen itself cannot be rendered off-device; the other screens are checked by screenshot tests
   (`./gradlew :app:testDebugUnitTest` writes PNGs with synthetic data to `app/build/shots`).
 - Free Open-Meteo access is for non-commercial use only.
@@ -41,3 +59,6 @@ Needs JDK 17+ and the Android SDK (platform 35).
 - Weather and marine data: [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
 - Map tiles: [OpenFreeMap](https://openfreemap.org), © OpenStreetMap contributors.
 - Spots: OpenStreetMap via the Overpass API (ODbL).
+- Station readings: [Aviation Weather Center](https://aviationweather.gov/data/api/).
+- US tide predictions: [NOAA CO-OPS](https://tidesandcurrents.noaa.gov).
+- Ground height: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (Mapzen Terrarium).

@@ -7,7 +7,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.darcooper.kite.data.Backup
+import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Kite
+import com.darcooper.kite.data.Metar
+import com.darcooper.kite.data.NoaaTides
+import com.darcooper.kite.data.Observation
+import com.darcooper.kite.data.Settings
+import com.darcooper.kite.data.Terrain
+import com.darcooper.kite.data.TideTable
+import com.darcooper.kite.data.sessionsCsv
+import com.darcooper.kite.domain.ElevationGrid
+import com.darcooper.kite.domain.RideRange
+import com.darcooper.kite.domain.ShadowMask
+import com.darcooper.kite.domain.ShoreFix
+import com.darcooper.kite.domain.rideRange
+import com.darcooper.kite.domain.shoreFix
+import com.darcooper.kite.domain.windShadow
+import com.darcooper.kite.work.Alerts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.darcooper.kite.data.NowWind
 import com.darcooper.kite.data.WindModel
 import com.darcooper.kite.domain.GridSpec
@@ -32,7 +51,8 @@ import java.util.UUID
 
 sealed interface LoadState {
     data object Loading : LoadState
-    data class Ready(val data: SpotConditions) : LoadState
+    /** [offline] is set when a refresh failed and [data] is the last copy kept on the phone. */
+    data class Ready(val data: SpotConditions, val offline: String? = null) : LoadState
     data class Failed(val message: String) : LoadState
 }
 
@@ -51,7 +71,130 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val conditions = mutableStateMapOf<String, LoadState>()
 
     /** Current wind per spot id, for map badges and the spot list. */
-    val nowWind = mutableStateMapOf<String, NowWind>()
+    val nowWind = mutableStateMapOf<String, NowWind>().apply { putAll(store.loadNow()) }
+
+    var settings by mutableStateOf(store.loadSettings()); private set
+
+    init { Units.apply(settings) }
+
+    fun updateSettings(v: Settings) {
+        val alertsChanged = v.alertsOn != settings.alertsOn
+        settings = v
+        store.saveSettings(v)
+        Units.apply(v)
+        if (alertsChanged) runCatching { Alerts.schedule(getApplication(), v.alertsOn) }
+    }
+
+    /** The wind range used for ranking and alerts: learned from the kites when possible. */
+    val rideRange: RideRange get() = rideRange(kites, sessions, settings)
+
+    // ---- Measured wind, official tides, ranking -------------------------------------------
+
+    /** Nearby station readings per spot id. An empty list means none were found. */
+    val observations = mutableStateMapOf<String, List<Observation>>()
+    private val obsAt = HashMap<String, Long>()
+
+    fun loadObservations(spot: Spot, force: Boolean = false) {
+        val t = System.currentTimeMillis()
+        if (!force && t - (obsAt[spot.id] ?: 0) < OBS_CACHE_MS) return
+        obsAt[spot.id] = t
+        viewModelScope.launch {
+            runCatching { Metar.fetch(spot.lat, spot.lon) }
+                .onSuccess { observations[spot.id] = it }
+                .onFailure { obsAt.remove(spot.id) }
+        }
+    }
+
+    val tides = mutableStateMapOf<String, TideTable>()
+    private val noaaStations by lazy {
+        runCatching {
+            NoaaTides.parseStations(getApplication<Application>().assets.open("noaa_stations.txt").bufferedReader().use { it.readText() })
+        }.getOrDefault(emptyList())
+    }
+
+    /** Loads official tide predictions when a NOAA station is close enough. USA only. */
+    fun loadTides(spot: Spot) {
+        if (tides[spot.id] != null) return
+        viewModelScope.launch {
+            val near = withContext(Dispatchers.Default) { NoaaTides.nearest(noaaStations, spot.lat, spot.lon) } ?: return@launch
+            runCatching { NoaaTides.fetch(near.first, near.second) }.onSuccess { if (it.points.size >= 2) tides[spot.id] = it }
+        }
+    }
+
+    /** Short hourly outlook per spot id, for ranking. */
+    val briefs = mutableStateMapOf<String, Brief>()
+    var rankStatus by mutableStateOf<String?>(null); private set
+    private var briefLoading = false
+
+    fun loadBriefs(wanted: List<Spot>) {
+        if (briefLoading) return
+        val t = System.currentTimeMillis()
+        val need = wanted.filter { s -> briefs[s.id]?.let { t - it.fetchedAtMs > BRIEF_CACHE_MS } ?: true }.take(OpenMeteo.MAX_BATCH)
+        if (need.isEmpty()) return
+        briefLoading = true
+        rankStatus = "Loading forecasts for ${need.size} spots…"
+        viewModelScope.launch {
+            runCatching { OpenMeteo.fetchBrief(need.map { it.lat to it.lon }) }
+                .onSuccess { r -> need.zip(r).forEach { (s, b) -> briefs[s.id] = b }; rankStatus = null }
+                .onFailure { rankStatus = "Could not load forecasts: ${it.message ?: it.javaClass.simpleName}" }
+            briefLoading = false
+        }
+    }
+
+    /** Works out where the water is around a point from terrain data. */
+    suspend fun shoreFixFor(lat: Double, lon: Double): ShoreFix? =
+        runCatching { val g = Terrain.around(lat, lon); withContext(Dispatchers.Default) { shoreFix(g, lat, lon) } }.getOrNull()
+
+    // ---- Wind shadow ----------------------------------------------------------------------
+
+    class Shadow(val mask: ShadowMask, val grid: ElevationGrid, val windFromDeg: Int)
+
+    var shadowOn by mutableStateOf(false)
+    /** Null follows the wind layer; a number is a direction chosen by hand. */
+    var shadowManualDir by mutableStateOf<Int?>(null)
+    var shadow by mutableStateOf<Shadow?>(null); private set
+    var shadowStatus by mutableStateOf<String?>(null); private set
+    private var shadowGrid: ElevationGrid? = null
+    private var shadowJob: kotlinx.coroutines.Job? = null
+
+    /** Recomputes the shadow for the visible box. [zoom] guards against asking for a whole state. */
+    fun loadShadow(south: Double, west: Double, north: Double, east: Double, zoom: Double) {
+        if (!shadowOn) { shadow = null; shadowStatus = null; return }
+        if (zoom < SHADOW_MIN_ZOOM) { shadow = null; shadowStatus = "Zoom in to see wind shadow"; return }
+        val lat = (south + north) / 2
+        val lon = (west + east) / 2
+        val dir = shadowManualDir ?: windField?.sample(lat, lon)?.let { (u, v) ->
+            // (u, v) is where the air goes; the shadow needs where it comes from.
+            ((Math.toDegrees(kotlin.math.atan2(-u, -v)) + 360) % 360).toInt()
+        }
+        if (dir == null) { shadow = null; shadowStatus = "Turn on the wind layer or set a direction"; return }
+        shadowJob?.cancel()
+        shadowJob = viewModelScope.launch {
+            shadowStatus = "Working out wind shadow…"
+            runCatching {
+                val held = shadowGrid?.takeIf { lat < it.north && lat > it.south && lon > it.west && lon < it.east &&
+                    south > it.south - 0.02 && north < it.north + 0.02 && west > it.west - 0.02 && east < it.east + 0.02 }
+                val g = held ?: Terrain.grid(south, west, north, east).also { shadowGrid = it }
+                Shadow(withContext(Dispatchers.Default) { windShadow(g, dir.toDouble()) }, g, dir)
+            }.onSuccess { shadow = it; shadowStatus = null }
+                .onFailure { if (it !is kotlinx.coroutines.CancellationException) shadowStatus = "Wind shadow: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
+    // ---- Backup ---------------------------------------------------------------------------
+
+    fun backupJson(): String = store.exportBackup(System.currentTimeMillis())
+    fun sessionsCsvText(): String = sessionsCsv(sessions, kites)
+
+    /** Merges a backup file in. Returns a line describing what happened. */
+    fun importBackup(text: String): String = runCatching {
+        val b: Backup = store.parseBackup(text)
+        store.importBackup(b)
+        userSpots = store.loadUserSpots(); osmSpots = store.loadOsmSpots(); kites = store.loadKites()
+        sessions = store.loadSessions(); favourites = store.loadFavourites()
+        updateSettings(store.loadSettings())
+        "Imported ${b.sessions.size} sessions, ${b.kites.size} kites and ${b.userSpots.size} spots."
+    }.getOrElse { it.message ?: "Import failed." }
     private var nowLoading = false
 
     // ---- Map wind layer -------------------------------------------------------------------
@@ -145,6 +288,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Test hook: installs station readings without a download. */
+    fun setObservationsForTest(spotId: String, v: List<Observation>) {
+        observations[spotId] = v; obsAt[spotId] = System.currentTimeMillis()
+    }
+
     /** Test hook: installs grid data directly. */
     fun setWindGridForTest(g: GridSpec, nodes: Map<NodeKey, NodeSeries>) {
         gridNodes.putAll(nodes); gridSpec = g; lastCompleteGrid = g; gridVersion++; rebuildField()
@@ -173,7 +321,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         nowLoading = true
         viewModelScope.launch {
             runCatching { OpenMeteo.fetchCurrent(need.map { it.lat to it.lon }) }
-                .onSuccess { r -> need.zip(r).forEach { (s, w) -> nowWind[s.id] = w } }
+                .onSuccess { r -> need.zip(r).forEach { (s, w) -> nowWind[s.id] = w }; store.saveNow(nowWind.toMap()) }
             nowLoading = false
         }
     }
@@ -184,14 +332,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadConditions(spot: Spot, force: Boolean = false) {
         val current = conditions[spot.id]
-        if (current is LoadState.Loading) return
+        if (current is LoadState.Loading || (current as? LoadState.Ready)?.offline == "Refreshing…") return
         if (!force && current is LoadState.Ready &&
             System.currentTimeMillis() - current.data.fetchedAtMs < CACHE_MS
         ) return
-        conditions[spot.id] = LoadState.Loading
+        // Show the copy kept on the phone straight away; it is replaced when the download lands.
+        val kept = (current as? LoadState.Ready)?.data ?: store.loadConditions(spot.id)
+        if (kept != null && !force && System.currentTimeMillis() - kept.fetchedAtMs < CACHE_MS) {
+            conditions[spot.id] = LoadState.Ready(kept)
+            return
+        }
+        conditions[spot.id] = if (kept != null) LoadState.Ready(kept, offline = "Refreshing…") else LoadState.Loading
         viewModelScope.launch {
             conditions[spot.id] = runCatching { OpenMeteo.fetch(spot.lat, spot.lon) }
-                .fold({ LoadState.Ready(it) }, { LoadState.Failed(it.message ?: it.javaClass.simpleName) })
+                .fold(
+                    { store.saveConditions(spot.id, it); LoadState.Ready(it) },
+                    { e ->
+                        val why = e.message ?: e.javaClass.simpleName
+                        if (kept != null) LoadState.Ready(kept, offline = why) else LoadState.Failed(why)
+                    },
+                )
         }
     }
 
@@ -201,6 +361,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (old != null && (old.lat != spot.lat || old.lon != spot.lon)) {
             conditions.remove(spot.id)
             nowWind.remove(spot.id)
+            store.dropConditions(spot.id)
+            observations.remove(spot.id); obsAt.remove(spot.id); tides.remove(spot.id); briefs.remove(spot.id)
         }
         userSpots = userSpots.filter { it.id != spot.id } + spot
         store.saveUserSpots(userSpots)
@@ -263,5 +425,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val NOW_CACHE_MS = 20 * 60 * 1000L
         const val GRID_CACHE_MS = 60 * 60 * 1000L
         const val GRID_CHUNK = 10
+        const val OBS_CACHE_MS = 10 * 60 * 1000L
+        const val BRIEF_CACHE_MS = 60 * 60 * 1000L
+        const val SHADOW_MIN_ZOOM = 10.5
     }
 }

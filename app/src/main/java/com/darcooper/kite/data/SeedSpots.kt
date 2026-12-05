@@ -3,49 +3,55 @@ package com.darcooper.kite.data
 /**
  * Starter spots for the four launch regions.
  *
- * These coordinates were entered from memory, not surveyed, so every one is flagged
- * [Spot.approx]. Expect errors of a kilometre or more. Check each against the map before
- * relying on it, and fix it in the app (an edited copy is saved and overrides the seed).
- * Sea bearings are left unset for the same reason: set them on the beach.
+ * How far to trust them (checked December 2026):
+ *  - Positions marked "web" were replaced with a pin quoted by a public source (kite spot
+ *    guides, council pages, place gazetteers). Most are single crowd-sourced pins.
+ *  - Positions marked "memory" had no usable source and are unchanged from the first guess.
+ *  - Every position was then compared with open terrain data; the comment gives the distance
+ *    from the pin to the nearest shoreline in that data (about 30 m per pixel).
+ *  - A beach direction is set only where the terrain data and a separate estimate from the
+ *    coast's general orientation agreed within about 30 degrees. It is still an estimate.
+ *
+ * None of this is a survey, so every spot stays flagged [Spot.approx]. Check each on the map.
  */
 object SeedSpots {
-    private fun s(id: String, name: String, lat: Double, lon: Double, region: String) =
-        Spot("seed-$id", name, lat, lon, source = Spot.SOURCE_SEED, approx = true, region = region)
+    private fun s(id: String, name: String, lat: Double, lon: Double, region: String, sea: Int? = null) =
+        Spot("seed-$id", name, lat, lon, seaBearing = sea, source = Spot.SOURCE_SEED, approx = true, region = region)
 
     val all: List<Spot> = listOf(
         // Australia: Victoria
-        s("vic-stkilda", "St Kilda West Beach", -37.8615, 144.9690, "AU-VIC"),
-        s("vic-brighton", "Brighton", -37.9180, 144.9850, "AU-VIC"),
-        s("vic-hampton", "Hampton", -37.9400, 144.9960, "AU-VIC"),
-        s("vic-aspendale", "Aspendale", -38.0280, 145.0980, "AU-VIC"),
-        s("vic-altona", "Altona", -37.8720, 144.8300, "AU-VIC"),
-        s("vic-rosebud", "Rosebud", -38.3560, 144.9000, "AU-VIC"),
-        s("vic-inverloch", "Inverloch", -38.6480, 145.7100, "AU-VIC"),
-        s("vic-sandypoint", "Sandy Point (Shallow Inlet)", -38.8200, 146.1300, "AU-VIC"),
+        s("vic-stkilda", "St Kilda West Beach", -37.8615, 144.9690, "AU-VIC", 239),          // memory, 60 m
+        s("vic-brighton", "Brighton", -37.9153, 144.9859, "AU-VIC", 264),                    // web, 70 m
+        s("vic-hampton", "Hampton", -37.9400, 144.9960, "AU-VIC", 264),                      // memory, 120 m
+        s("vic-aspendale", "Aspendale", -38.0298, 145.1018, "AU-VIC", 246),                  // web, 180 m
+        s("vic-altona", "Altona (Apex Park)", -37.8785, 144.8096, "AU-VIC"),                 // web, 30 m
+        s("vic-rosebud", "Rosebud", -38.3556, 144.8993, "AU-VIC", 340),                      // web, 150 m
+        s("vic-inverloch", "Inverloch", -38.6480, 145.7100, "AU-VIC"),                       // memory, 40 m
+        s("vic-sandypoint", "Sandy Point (Shallow Inlet)", -38.8407, 146.1522, "AU-VIC"),    // web, 220 m
         // Australia: other states
-        s("wa-safetybay", "Safety Bay", -32.3050, 115.7100, "AU"),
-        s("wa-woodman", "Woodman Point", -32.1300, 115.7400, "AU"),
-        s("wa-lancelin", "Lancelin", -31.0200, 115.3300, "AU"),
-        s("nsw-botany", "Botany Bay (Brighton-Le-Sands)", -33.9600, 151.1550, "AU"),
-        s("qld-portdouglas", "Port Douglas (Four Mile Beach)", -16.5000, 145.4700, "AU"),
+        s("wa-safetybay", "Safety Bay", -32.3076, 115.7136, "AU", 186),                      // web, 230 m
+        s("wa-woodman", "Woodman Point", -32.1350, 115.7451, "AU"),                          // web (headland, not the launch)
+        s("wa-lancelin", "Lancelin", -31.0200, 115.3300, "AU", 266),                         // memory, 70 m
+        s("nsw-botany", "Botany Bay (Brighton-Le-Sands)", -33.9600, 151.1550, "AU", 114),    // memory, 340 m
+        s("qld-portdouglas", "Port Douglas (Four Mile Beach)", -16.5233, 145.4755, "AU", 62), // web, 150 m
         // Dominican Republic
-        s("do-kitebeach", "Cabarete Kite Beach", 19.7570, -70.4270, "DO"),
-        s("do-bozo", "Cabarete Bozo Beach", 19.7530, -70.4140, "DO"),
-        s("do-lasterrenas", "Las Terrenas", 19.3250, -69.5400, "DO"),
+        s("do-kitebeach", "Cabarete Kite Beach", 19.7633, -70.4217, "DO"),                   // web (two sources), 200 m
+        s("do-bozo", "Cabarete Bozo Beach", 19.7586, -70.4186, "DO"),                        // web, 50 m
+        s("do-lasterrenas", "Las Terrenas (Punta Popy)", 19.3265, -69.5285, "DO", 353),      // web, 180 m
         // Brazil
-        s("br-cumbuco", "Cumbuco", -3.6250, -38.7350, "BR"),
-        s("br-taiba", "Taiba", -3.5100, -38.9000, "BR"),
-        s("br-paracuru", "Paracuru", -3.4000, -39.0300, "BR"),
-        s("br-prea", "Prea", -2.8150, -40.4200, "BR"),
-        s("br-jeri", "Jericoacoara", -2.7950, -40.5130, "BR"),
-        s("br-barragrande", "Barra Grande", -2.9050, -41.4100, "BR"),
-        s("br-atins", "Atins", -2.5700, -42.7400, "BR"),
+        s("br-cumbuco", "Cumbuco", -3.6269, -38.7283, "BR", 7),                              // web, 510 m inland
+        s("br-taiba", "Taiba", -3.5057, -38.9053, "BR", 22),                                 // web (town beach), 40 m
+        s("br-paracuru", "Paracuru (Quebra Mar)", -3.4015, -38.9903, "BR", 9),               // web, 190 m
+        s("br-prea", "Prea", -2.8126, -40.4163, "BR", 6),                                    // web, 190 m
+        s("br-jeri", "Jericoacoara", -2.7950, -40.5130, "BR", 304),                          // memory (village), 650 m inland
+        s("br-barragrande", "Barra Grande", -2.9050, -41.4100, "BR", 348),                   // memory, 230 m
+        s("br-atins", "Atins", -2.5700, -42.7400, "BR"),                                     // memory, 150 m
         // USA
-        s("us-hoodriver", "Hood River Event Site", 45.7150, -121.5270, "US"),
-        s("us-hatteras", "Cape Hatteras (Canadian Hole)", 35.3000, -75.5100, "US"),
-        s("us-spi", "South Padre Island", 26.1400, -97.1750, "US"),
-        s("us-crissy", "Crissy Field", 37.8060, -122.4650, "US"),
-        s("us-sherman", "Sherman Island", 38.0600, -121.7700, "US"),
-        s("us-kanaha", "Maui Kite Beach (Kanaha)", 20.8980, -156.4600, "US"),
+        s("us-hoodriver", "Hood River Event Site", 45.7150, -121.5270, "US"),                // memory, not checkable (river)
+        s("us-hatteras", "Cape Hatteras (Canadian Hole)", 35.2918, -75.5413, "US"),          // web, pin sits in the sound
+        s("us-spi", "South Padre Island (North Flats)", 26.1600, -97.1800, "US", 278),       // web, 30 m
+        s("us-crissy", "Crissy Field", 37.8066, -122.4542, "US", 355),                       // web, 30 m
+        s("us-sherman", "Sherman Island", 38.0570, -121.7921, "US"),                         // web, 90 m
+        s("us-kanaha", "Maui Kite Beach (Kanaha)", 20.8971, -156.4483, "US", 340),           // web, 220 m
     )
 }

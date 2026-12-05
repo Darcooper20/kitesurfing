@@ -35,21 +35,44 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.darcooper.kite.data.Spot
+import androidx.compose.material3.FilterChip
+import com.darcooper.kite.data.Brief
+import com.darcooper.kite.domain.RideRange
+import com.darcooper.kite.domain.RideWindow
+import com.darcooper.kite.domain.goScore
+import com.darcooper.kite.domain.hourOf
+import com.darcooper.kite.domain.indexForEpoch
+import com.darcooper.kite.domain.rankKites
+import com.darcooper.kite.domain.rideWindows
 import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.shoreRating
 
 /** Every spot as a list: favourites first, then nearest (or by name without a GPS fix). */
 @Composable
-fun SpotsScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
+fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
+    // 0 nearest, 1 best today, 2 best tomorrow.
+    var mode by rememberSaveable { mutableStateOf(initialMode) }
     val favs = vm.favourites
-    val sorted = vm.spots
+    val byDistance = vm.spots
         .filter { query.isBlank() || it.name.contains(query.trim(), ignoreCase = true) }
         .sortedWith(
             compareByDescending<Spot> { it.id in favs }
                 .thenBy { vm.distanceTo(it) ?: Double.MAX_VALUE }
                 .thenBy { it.name }
         )
+    // Ranking looks at favourites and at spots within reach; without a GPS fix, favourites only.
+    val candidates = byDistance.filter { s -> s.id in favs || (vm.distanceTo(s)?.let { it <= vm.settings.rankRadiusKm } ?: false) }
+    val range = vm.rideRange
+    val now = System.currentTimeMillis()
+    val ranked: Map<String, Ranked> = if (mode == 0) emptyMap() else candidates.mapNotNull { s ->
+        val b = vm.briefs[s.id] ?: return@mapNotNull null
+        bestWindow(s, b, range, now, dayOffset = mode - 1, minHours = vm.settings.minHours)
+            ?.let { w -> s.id to Ranked(w, b, goScore(w, vm.distanceTo(s))) }
+    }.toMap()
+    val sorted = if (mode == 0) byDistance else
+        candidates.sortedWith(compareByDescending<Spot> { ranked[it.id]?.score ?: -1 }.thenBy { vm.distanceTo(it) ?: Double.MAX_VALUE })
+    LaunchedEffect(mode, candidates.map { it.id }) { if (mode != 0) vm.loadBriefs(candidates) }
     // Wind for the top of the list; more loads as the cache fills on later visits.
     LaunchedEffect(sorted.take(40).map { it.id }) { vm.refreshNow(sorted) }
 
@@ -63,21 +86,44 @@ fun SpotsScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
             shape = RoundedCornerShape(50),
             modifier = Modifier.fillMaxWidth(),
         )
-        if (vm.myLocation == null) {
+        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Nearest", "Best today", "Best tomorrow").forEachIndexed { i, l ->
+                FilterChip(mode == i, { mode = i }, { Text(l) })
+            }
+        }
+        if (mode != 0) {
+            Text(
+                vm.rankStatus ?: when {
+                    candidates.isEmpty() -> "Nothing to rank yet. Star some spots, or open the map to get a GPS fix."
+                    ranked.isEmpty() && candidates.any { vm.briefs[it.id] != null } ->
+                        "No spot has a rideable window for ${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed}."
+                    else -> "Ranked for ${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed}" +
+                        (if (range.learned) " (learned from your kites)" else " (from Settings)") +
+                        ", less 1 point per 5 km of travel. Spots with no beach direction are not checked for offshore wind."
+                },
+                Modifier.padding(top = 4.dp, start = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (mode == 0 && vm.myLocation == null) {
             Text("No GPS fix yet, so spots are sorted by name. Open the map to get one.",
                 Modifier.padding(top = 8.dp, start = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Spacer(Modifier.height(4.dp)) }
-            items(sorted, key = { it.id }) { s -> SpotRow(vm, s, onOpenSpot) }
+            items(sorted, key = { it.id }) { s -> SpotRow(vm, s, onOpenSpot, ranked[s.id], ranking = mode != 0) }
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
 
 @Composable
-private fun SpotRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit) {
+private fun SpotRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, rank: Ranked? = null, ranking: Boolean = false) {
+    if (ranking) {
+        RankedRow(vm, spot, onOpen, rank)
+        return
+    }
     val w = vm.nowWind[spot.id]
     val fav = spot.id in vm.favourites
     Surface(
@@ -94,7 +140,7 @@ private fun SpotRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val rating = w?.dirDeg?.let { d -> spot.seaBearing?.let { shoreRating(d, it) } }
                 val bits = listOfNotNull(
-                    w?.speedKn?.let { "${fmtKn(it)} kn, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { d -> " ${compass(d)}" } ?: "") },
+                    w?.speedKn?.let { "${fmtKn(it)} ${Units.speed}, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { d -> " ${compass(d)}" } ?: "") },
                     rating?.label,
                     vm.distanceTo(spot)?.let(::fmtKm),
                 )
@@ -110,6 +156,61 @@ private fun SpotRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit) {
                     if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, "Favourite",
                     tint = if (fav) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline,
                 )
+            }
+        }
+    }
+}
+
+/** A spot's best window on the chosen day and its rank value. */
+class Ranked(val window: RideWindow, val brief: Brief, val score: Int)
+
+/** The highest scoring window on the day [dayOffset] days after today, in the spot's own time. */
+fun bestWindow(spot: Spot, b: Brief, range: RideRange, nowMs: Long, dayOffset: Int, minHours: Int): RideWindow? {
+    val nowIdx = indexForEpoch(b.times, b.utcOffsetSec, nowMs).coerceAtLeast(0)
+    val today = b.times.getOrNull(nowIdx)?.take(10) ?: return null
+    val day = java.time.LocalDate.parse(today).plusDays(dayOffset.toLong()).toString()
+    val first = b.times.indexOfFirst { it.startsWith(day) }
+    if (first < 0) return null
+    val last = b.times.indexOfLast { it.startsWith(day) }
+    return rideWindows(b.speedKn, b.gustKn, b.dirDeg, b.isDay, b.weatherCode, spot.seaBearing, range, maxOf(first, nowIdx), last + 1, minHours)
+        .maxByOrNull { goScore(it, null) }
+}
+
+@Composable
+private fun RankedRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, rank: Ranked?) {
+    Surface(
+        Modifier.fillMaxWidth().clickable { onOpen(spot.id) },
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            WindBadge(rank?.window?.avgKn, rank?.window?.avgDir)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val w = rank?.window
+                Text(
+                    when {
+                        vm.briefs[spot.id] == null -> "Loading…"
+                        w == null -> "No rideable window"
+                        else -> listOfNotNull(
+                            "%02d:00 to %02d:00".format(hourOf(rank.brief.times[w.start]), (hourOf(rank.brief.times[w.end]) + 1) % 24),
+                            "${fmtKn(w.avgKn)} ${Units.speed}" + (w.avgDir?.let { " ${compass(it)}" } ?: ""),
+                            rankKites(vm.kites, vm.sessions, w.avgKn).firstOrNull { (it.score ?: 0) >= 50 }?.kite?.name,
+                            vm.distanceTo(spot)?.let(::fmtKm),
+                        ).joinToString(" · ")
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (rank != null) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(rank.score.toString(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    ScoreBar(rank.score, Modifier.width(44.dp))
+                }
             }
         }
     }

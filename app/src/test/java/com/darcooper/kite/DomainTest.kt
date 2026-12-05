@@ -373,3 +373,207 @@ class WindFieldTest {
         assertEquals(20.0, com.darcooper.kite.ui.dailyOutlook(times, speed, dir, 30)[0].typicalKn, 1e-9)
     }
 }
+
+class V5Test {
+    private val range = com.darcooper.kite.domain.RideRange(15.0, 25.0, true)
+
+    @org.junit.Test fun hourScoreRulesOutUnsafeOrUnusableHours() {
+        val s = { kn: Double, dir: Double, day: Int, code: Int -> com.darcooper.kite.domain.hourScore(kn, kn * 1.2, dir, 225, day, code, range) }
+        org.junit.Assert.assertEquals(100, s(20.0, 270.0, 1, 2))   // mid range, cross-onshore
+        org.junit.Assert.assertEquals(0, s(12.0, 270.0, 1, 2))     // too light
+        org.junit.Assert.assertEquals(0, s(30.0, 270.0, 1, 2))     // too strong
+        org.junit.Assert.assertEquals(0, s(20.0, 45.0, 1, 2))      // dead offshore
+        org.junit.Assert.assertEquals(0, s(20.0, 270.0, 0, 2))     // dark
+        org.junit.Assert.assertEquals(0, s(20.0, 270.0, 1, 95))    // thunderstorm
+        org.junit.Assert.assertTrue(s(16.0, 270.0, 1, 2) in 1..99) // edge of range scores lower
+        // Gusty wind loses points.
+        val gusty = com.darcooper.kite.domain.hourScore(20.0, 34.0, 270.0, 225, 1, 2, range)
+        org.junit.Assert.assertTrue(gusty < 100)
+        // Without a beach direction, offshore cannot be judged and is not ruled out.
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.hourScore(20.0, 24.0, 45.0, null, 1, 2, range) > 0)
+    }
+
+    @org.junit.Test fun windowsAreRunsOfGoodHours() {
+        val speed = listOf(8.0, 16.0, 18.0, 20.0, 9.0, 17.0, 19.0, 19.0, 19.0, 5.0)
+        val n = speed.size
+        val w = com.darcooper.kite.domain.rideWindows(speed, speed.map { it * 1.2 }, List(n) { 240.0 }, List(n) { 1 }, List(n) { 1 }, 225, range, 0, n, 2)
+        org.junit.Assert.assertEquals(listOf(1 to 3, 5 to 8), w.map { it.start to it.end })
+        org.junit.Assert.assertEquals(18.0, w[0].avgKn, 1e-9)
+        // A single good hour is not a window when two are asked for.
+        val one = com.darcooper.kite.domain.rideWindows(listOf(5.0, 20.0, 5.0), listOf(6.0, 24.0, 6.0), List(3) { 240.0 }, List(3) { 1 }, List(3) { 1 }, 225, range, 0, 3, 2)
+        org.junit.Assert.assertTrue(one.isEmpty())
+        // Travel lowers the rank, a long window raises it.
+        val a = com.darcooper.kite.domain.goScore(w[1], 0.0)
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.goScore(w[1], 100.0) < a)
+        org.junit.Assert.assertEquals(350.0, com.darcooper.kite.domain.meanDirection(listOf(340.0, 0.0))!!, 1e-6)
+    }
+
+    @org.junit.Test fun rideRangeComesFromKitesWhenLearned() {
+        val settings = com.darcooper.kite.data.Settings(minKn = 14, maxKn = 28)
+        val kites = listOf(com.darcooper.kite.data.Kite("a", "9 m", 9.0))
+        val none = com.darcooper.kite.domain.rideRange(kites, emptyList(), settings)
+        org.junit.Assert.assertEquals(14.0, none.lowKn, 0.0); org.junit.Assert.assertFalse(none.learned)
+        fun s(w: Double, p: Int) = com.darcooper.kite.data.Session("$w", 0, null, "", "a", w, null, null, p)
+        val learned = com.darcooper.kite.domain.rideRange(kites, listOf(s(18.0, -1), s(22.0, 0), s(26.0, 1)), settings)
+        org.junit.Assert.assertTrue(learned.learned)
+        org.junit.Assert.assertEquals(18.0, learned.lowKn, 0.01); org.junit.Assert.assertEquals(26.0, learned.highKn, 0.01)
+    }
+
+    @org.junit.Test fun kiteFitWeightsBoardsAndConfidence() {
+        fun s(w: Double, p: Int, board: String = "Twintip", gust: Double? = null, src: String = "manual") =
+            com.darcooper.kite.data.Session("$w$p$board", 0, null, "", "k", w, gust, null, p, "", src, board)
+        val clean = listOf(s(14.0, -1), s(16.0, -1), s(18.0, 0), s(20.0, 0), s(22.0, 1), s(24.0, 1))
+        val r = com.darcooper.kite.domain.learnRange("k", clean)
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.KiteRange.Method.FIT, r.method)
+        org.junit.Assert.assertNotNull(r.plusMinusKn)
+        org.junit.Assert.assertTrue(r.plusMinusKn!! < 2.0)
+        // A gusty outlier copied from the forecast pulls the fit less than a clean manual one would.
+        val outlierClean = com.darcooper.kite.domain.learnRange("k", clean + s(26.0, -1))
+        val outlierWeak = com.darcooper.kite.domain.learnRange("k", clean + s(26.0, -1, gust = 50.0, src = "model"))
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.KiteRange.Method.FIT, outlierClean.method)
+        val base = r.sweetKn!!
+        org.junit.Assert.assertTrue(kotlin.math.abs(outlierWeak.sweetKn!! - base) < kotlin.math.abs(outlierClean.sweetKn!! - base))
+        org.junit.Assert.assertEquals(0.36, com.darcooper.kite.domain.sessionWeight(s(30.0, 0, gust = 50.0, src = "model")), 1e-9)
+        // Surfboard sessions get their own range once there are three of them.
+        val surf = listOf(s(20.0, -1, "Surfboard"), s(25.0, 0, "Surfboard"), s(30.0, 1, "Surfboard"))
+        val onSurf = com.darcooper.kite.domain.learnRange("k", clean + surf, "Surfboard")
+        org.junit.Assert.assertEquals(3, onSurf.sessions)
+        org.junit.Assert.assertEquals(25.0, onSurf.sweetKn!!, 0.01)
+        // Too few on a board: fall back to all sessions.
+        org.junit.Assert.assertEquals(7, com.darcooper.kite.domain.learnRange("k", clean + surf.take(1), "Surfboard").sessions)
+    }
+
+    @org.junit.Test fun windShadowFallsDownwindOfAHill() {
+        // 200 x 200 cells of 30 m. Sea everywhere except a 100 m ridge running east-west at row 60.
+        val w = 200; val h = 200
+        val m = FloatArray(w * h) { -5f }
+        for (y in 58..62) for (x in 0 until w) m[y * w + x] = 100f
+        // Bounds chosen so one pixel is close to 30 m at the equator.
+        val span = 30.0 * w / 111_320.0
+        val g = com.darcooper.kite.domain.ElevationGrid(w, h, m, span / 2, -span / 2, 0.0, span)
+        org.junit.Assert.assertEquals(30.0, g.metresPerPx, 0.5)
+        val north = com.darcooper.kite.domain.windShadow(g, 0.0, stride = 1)
+        fun at(mask: com.darcooper.kite.domain.ShadowMask, x: Int, y: Int) = mask.strength[y * mask.w + x]
+        // 300 m downwind (south) of a 100 m ridge is 3 heights away: full shadow.
+        org.junit.Assert.assertEquals(1f, at(north, 100, 72), 0f)
+        // 1500 m is 15 heights: partial. 3000 m is 30 heights: clear.
+        org.junit.Assert.assertTrue(at(north, 100, 112) in 0.3f..0.8f)
+        org.junit.Assert.assertEquals(0f, at(north, 100, 162), 0f)
+        // Upwind side is clear, and land is marked as land.
+        org.junit.Assert.assertEquals(0f, at(north, 100, 40), 0f)
+        org.junit.Assert.assertEquals(-1f, at(north, 100, 60), 0f)
+        // Turn the wind round and the shadow swaps sides.
+        val south = com.darcooper.kite.domain.windShadow(g, 180.0, stride = 1)
+        org.junit.Assert.assertEquals(1f, at(south, 100, 48), 0f)
+        org.junit.Assert.assertEquals(0f, at(south, 100, 72), 0f)
+        // A beach on the south side of the ridge faces south.
+        val fix = com.darcooper.kite.domain.shoreFix(g, g.north - (g.north - g.south) * 62.0 / h, span / 2)
+        org.junit.Assert.assertFalse(fix.onWater)
+        org.junit.Assert.assertEquals(30.0, fix.shorelineM!!, 1.0)
+    }
+
+    @org.junit.Test fun terrariumAndTileMath() {
+        // 32768 encodes sea level: R=128, G=0, B=0.
+        org.junit.Assert.assertEquals(0f, com.darcooper.kite.domain.TileMath.terrariumMetres(0xFF800000.toInt()), 0f)
+        org.junit.Assert.assertEquals(316f, com.darcooper.kite.domain.TileMath.terrariumMetres((0xFF shl 24) or (129 shl 16) or (60 shl 8)), 0f)
+        org.junit.Assert.assertEquals(3697, com.darcooper.kite.domain.TileMath.tileX(144.969, 12))
+        org.junit.Assert.assertEquals(2514, com.darcooper.kite.domain.TileMath.tileY(-37.8615, 12))
+    }
+
+    @org.junit.Test fun metarParsing() {
+        // Real response shape from aviationweather.gov, 5 Dec 2026, with a variable-wind row added.
+        val body = """[{"icaoId":"YMAV","obsTime":1796468400,"temp":16,"wdir":90,"wspd":3,"lat":-38.029,"lon":144.478,"name":"Avalon Arpt, VI, AU"},
+            {"icaoId":"YMML","obsTime":1796468400,"temp":17,"wdir":210,"wspd":14,"wgst":22,"lat":-37.666,"lon":144.832,"name":"Melbourne Intl, VI, AU"},
+            {"icaoId":"YMML","obsTime":1796464800,"temp":17,"wdir":200,"wspd":9,"lat":-37.666,"lon":144.832,"name":"Melbourne Intl, VI, AU"},
+            {"icaoId":"YMEN","obsTime":1796468400,"temp":17,"wdir":"VRB","wspd":2,"lat":-37.728,"lon":144.902,"name":"Essendon Arpt, VI, AU"}]"""
+        val obs = com.darcooper.kite.data.Metar.parse(body, -37.8615, 144.969)
+        org.junit.Assert.assertEquals(listOf("YMEN", "YMML", "YMAV"), obs.map { it.stationId })
+        org.junit.Assert.assertNull(obs[0].dirDeg)
+        org.junit.Assert.assertEquals(14.0, obs[1].windKn!!, 0.0)   // newest report for the station
+        org.junit.Assert.assertEquals(22.0, obs[1].gustKn!!, 0.0)
+        org.junit.Assert.assertEquals("Melbourne Intl", obs[1].stationName)
+        org.junit.Assert.assertTrue(obs[1].distanceKm in 20.0..30.0)
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.Metar.parse("", 0.0, 0.0).isEmpty())
+    }
+
+    @org.junit.Test fun noaaTides() {
+        // Real response from the NOAA CO-OPS API for station 8651370 (Duck, NC), GMT.
+        val body = """{ "predictions" : [ {"t":"2026-12-05 04:42", "v":"1.123", "type":"H"},{"t":"2026-12-05 11:12", "v":"0.11", "type":"L"},{"t":"2026-12-05 16:55", "v":"0.826", "type":"H"} ]}"""
+        val p = com.darcooper.kite.data.NoaaTides.parse(body)
+        org.junit.Assert.assertEquals(3, p.size)
+        org.junit.Assert.assertTrue(p[0].high); org.junit.Assert.assertFalse(p[1].high)
+        org.junit.Assert.assertEquals(java.time.Instant.parse("2026-12-05T04:42:00Z").toEpochMilli(), p[0].epochMs)
+        // Half way between a high and a low the half-cosine sits at the mean of the two.
+        val mid = (p[0].epochMs + p[1].epochMs) / 2
+        org.junit.Assert.assertEquals((1.123 + 0.11) / 2, com.darcooper.kite.domain.tideLevelAt(p, mid)!!, 1e-6)
+        org.junit.Assert.assertEquals(1.123, com.darcooper.kite.domain.tideLevelAt(p, p[0].epochMs + 1)!!, 1e-3)
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.tideLevelAt(p, p[0].epochMs - 1000))
+
+        val stations = com.darcooper.kite.data.NoaaTides.parseStations("8651370|Duck|36.1833|-75.7467\n9414290|San Francisco|37.8063|-122.4659\nbad line")
+        org.junit.Assert.assertEquals(2, stations.size)
+        val near = com.darcooper.kite.data.NoaaTides.nearest(stations, 37.8066, -122.4542)!!
+        org.junit.Assert.assertEquals("9414290", near.first.id)
+        org.junit.Assert.assertTrue(near.second < 2.0)
+        // Melbourne has no NOAA station.
+        org.junit.Assert.assertNull(com.darcooper.kite.data.NoaaTides.nearest(stations, -37.86, 144.97))
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.NoaaTides.url("8651370", 1796468400000).contains("begin_date=20261204"))
+    }
+
+    @org.junit.Test fun briefParsingUnitsAndWetsuit() {
+        val body = """[{"utc_offset_seconds":39600,"hourly":{"time":["2026-12-05T00:00","2026-12-05T01:00"],"wind_speed_10m":[12.0,null],"wind_gusts_10m":[18.0,20.0],"wind_direction_10m":[200,210],"is_day":[0,1],"weather_code":[3,95]}}]"""
+        val b = com.darcooper.kite.data.OpenMeteo.parseBrief(body, 5L).single()
+        org.junit.Assert.assertEquals(39600, b.utcOffsetSec)
+        org.junit.Assert.assertEquals(listOf(12.0, null), b.speedKn)
+        org.junit.Assert.assertEquals(listOf(0, 1), b.isDay)
+        org.junit.Assert.assertEquals(95, b.weatherCode[1])
+        org.junit.Assert.assertEquals(37.04, com.darcooper.kite.domain.knTo(20.0, "km/h"), 0.01)
+        org.junit.Assert.assertEquals(10.29, com.darcooper.kite.domain.knTo(20.0, "m/s"), 0.01)
+        org.junit.Assert.assertEquals(68.0, com.darcooper.kite.domain.celsiusTo(20.0, "F"), 1e-9)
+        org.junit.Assert.assertEquals("4/3 mm full suit", com.darcooper.kite.domain.wetsuitFor(15.0))
+        org.junit.Assert.assertEquals("Thunderstorm", com.darcooper.kite.domain.weatherWarning(96))
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.weatherWarning(2))
+    }
+
+    @org.junit.Test fun backupRoundTripAndOfflineCache() {
+        val a = java.nio.file.Files.createTempDirectory("kite-a").toFile()
+        val b = java.nio.file.Files.createTempDirectory("kite-b").toFile()
+        val from = com.darcooper.kite.data.Store(a)
+        from.saveKites(listOf(com.darcooper.kite.data.Kite("k1", "9 m", 9.0)))
+        from.saveSessions(listOf(com.darcooper.kite.data.Session("s1", 1000, null, "St Kilda, \"West\"", "k1", 22.0, 28.0, 210, 0, "good", "manual", "Twintip")))
+        from.saveFavourites(setOf("seed-vic-stkilda"))
+        from.saveSettings(com.darcooper.kite.data.Settings(speedUnit = "km/h", alertsOn = true))
+        val text = from.exportBackup(42)
+
+        val to = com.darcooper.kite.data.Store(b)
+        to.saveKites(listOf(com.darcooper.kite.data.Kite("k2", "12 m", 12.0)))
+        to.importBackup(to.parseBackup(text))
+        org.junit.Assert.assertEquals(listOf("k2", "k1"), to.loadKites().map { it.id })   // merged, biggest first
+        org.junit.Assert.assertEquals("Twintip", to.loadSessions().single().board)
+        org.junit.Assert.assertEquals("km/h", to.loadSettings().speedUnit)
+        org.junit.Assert.assertTrue("seed-vic-stkilda" in to.loadFavourites())
+        org.junit.Assert.assertTrue(runCatching { to.parseBackup("not json") }.isFailure)
+        // A file written by the older version, without the newer fields, still loads.
+        org.junit.Assert.assertEquals(1, to.parseBackup("""{"sessions":[{"id":"x","epochMs":1,"kiteId":"k","windKn":20.0,"power":0}]}""").sessions.size)
+
+        val csv = com.darcooper.kite.data.sessionsCsv(from.loadSessions(), from.loadKites())
+        org.junit.Assert.assertTrue(csv.lines()[1].contains("\"St Kilda, \"\"West\"\"\",\"9 m\",\"Twintip\",22.0,28.0,210,0,manual"))
+
+        val f = com.darcooper.kite.data.Forecast(listOf("2026-12-05T00:00"), 39600, listOf(18.0),
+            listOf(com.darcooper.kite.data.ModelSeries(com.darcooper.kite.data.WindModel.BEST, listOf(15.0), listOf(null), listOf(200.0))),
+            listOf(40.0), listOf(95), listOf(1))
+        to.saveConditions("user-a/b", com.darcooper.kite.data.SpotConditions(f, null, 7))
+        val back = to.loadConditions("user-a/b")!!
+        org.junit.Assert.assertEquals(7, back.fetchedAtMs)
+        org.junit.Assert.assertEquals(15.0, back.forecast.models.single().speedKn.single()!!, 0.0)
+        org.junit.Assert.assertNull(back.forecast.models.single().gustKn.single())
+        org.junit.Assert.assertEquals(95, back.forecast.weatherCode.single())
+        org.junit.Assert.assertNull(to.loadConditions("missing"))
+    }
+
+    @org.junit.Test fun seedSpotsAreSane() {
+        val all = com.darcooper.kite.data.SeedSpots.all
+        org.junit.Assert.assertEquals(29, all.size)
+        org.junit.Assert.assertEquals(all.size, all.map { it.id }.toSet().size)
+        org.junit.Assert.assertTrue(all.all { it.approx && (it.seaBearing == null || it.seaBearing in 0..359) })
+    }
+}

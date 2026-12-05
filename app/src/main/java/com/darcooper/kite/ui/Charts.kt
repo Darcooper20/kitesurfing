@@ -41,6 +41,10 @@ import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.WindModel
 import com.darcooper.kite.domain.KiteRange
+import com.darcooper.kite.data.TideTable
+import com.darcooper.kite.domain.celsiusTo
+import com.darcooper.kite.domain.isThunder
+import com.darcooper.kite.domain.tideLevelAt
 import com.darcooper.kite.domain.dayLabel
 import com.darcooper.kite.domain.hourOf
 import com.darcooper.kite.domain.indexForEpoch
@@ -160,11 +164,12 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
     val rows = buildList {
         add(GridRow("", 24.dp))
         add(GridRow("Hour", 20.dp))
-        add(GridRow("${main.model.label} kn", 32.dp))
+        add(GridRow("${main.model.label} ${Units.speed}", 32.dp))
         add(GridRow("Gust", 26.dp))
         add(GridRow("Dir", 28.dp))
         others.forEach { add(GridRow(it.model.label, 22.dp)) }
-        add(GridRow("Air °C", 24.dp))
+        add(GridRow("Air °${Units.temp}", 24.dp))
+        if (f.rainPct.any { it != null }) add(GridRow("Rain %", 22.dp))
         if (marine != null) {
             add(GridRow("Wave m", 22.dp))
             add(GridRow("Tide m", 22.dp))
@@ -178,6 +183,7 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
     val err = MaterialTheme.colorScheme.error
     val tideLo = MaterialTheme.colorScheme.surfaceContainerHighest
     val tideHi = Color(0xFF2979B8)
+    val rainBlue = Color(0xFF3F7FD0)
 
     Row {
         Column(Modifier.width(58.dp)) {
@@ -256,7 +262,20 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
                     }
 
                     val (tTop, tH) = next()
-                    drawLabel(f.airTempC.getOrNull(i)?.roundToInt()?.toString() ?: "", cx, tTop + tH / 2, plain)
+                    drawLabel(f.airTempC.getOrNull(i)?.let { celsiusTo(it, Units.temp).roundToInt().toString() } ?: "", cx, tTop + tH / 2, plain)
+
+                    if (f.rainPct.any { it != null }) {
+                        val (rTop, rH) = next()
+                        val storm = isThunder(f.weatherCode.getOrNull(i))
+                        val pct = f.rainPct.getOrNull(i)
+                        if (storm) {
+                            cell(x, rTop, rH, err)
+                            drawLabel("⚡", cx, rTop + rH / 2, small)
+                        } else if (pct != null && pct >= 20) {
+                            cell(x, rTop, rH, rainBlue.copy(alpha = (pct / 100).toFloat().coerceIn(0.2f, 0.9f)))
+                            drawLabel(pct.roundToInt().toString(), cx, rTop + rH / 2, plain)
+                        }
+                    }
 
                     if (marine != null) {
                         val mi = marineAt[f.times[i]] ?: -1
@@ -333,6 +352,64 @@ fun TideChart(data: SpotConditions, modifier: Modifier = Modifier) {
             drawCircle(curve, 3.5.dp.toPx(), Offset(x(e.index), ey))
             val time = timeLabelAt(m.times, e.index)?.takeLast(5) ?: ""
             val text = "$time  ${"%+.1f".format(e.heightM)}m"
+            drawLabel(text, ex, if (e.high) ey - 12.dp.toPx() else ey + 13.dp.toPx(), label)
+        }
+    }
+}
+
+/** Tide curve for the next 48 hours drawn from an official table of highs and lows. */
+@Composable
+fun TableTideChart(table: TideTable, utcOffsetSec: Int, modifier: Modifier = Modifier, nowMs: Long = System.currentTimeMillis()) {
+    val stepMs = 15 * 60_000L
+    val endMs = nowMs + 48 * 3_600_000L
+    val pts = generateSequence(nowMs) { it + stepMs }.takeWhile { it <= endMs }
+        .mapNotNull { t -> tideLevelAt(table.points, t)?.let { t to it } }.toList()
+    if (pts.size < 8) return
+    val events = table.points.filter { it.epochMs in nowMs..endMs }
+    val lo = pts.minOf { it.second }
+    val hi = pts.maxOf { it.second }
+    val curve = Color(0xFF4FC3F7)
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    val zone = java.time.ZoneOffset.ofTotalSeconds(utcOffsetSec)
+    fun local(ms: Long) = java.time.Instant.ofEpochMilli(ms).atOffset(zone)
+
+    Canvas(modifier.fillMaxWidth().height(176.dp)) {
+        val padTop = 30.dp.toPx()
+        val padBottom = 46.dp.toPx()
+        val h = size.height - padTop - padBottom
+        val span = (hi - lo).takeIf { it > 0.01 } ?: 1.0
+        fun x(ms: Long) = ((ms - nowMs).toDouble() / (endMs - nowMs) * size.width).toFloat()
+        fun y(v: Double) = (padTop + h - (v - lo) / span * h).toFloat()
+
+        val axis = textPaint(dim.toArgb(), 10.dp.toPx())
+        var t = local(nowMs).withMinute(0).withSecond(0).withNano(0).plusHours(1)
+        while (t.toInstant().toEpochMilli() <= endMs) {
+            if (t.hour % 6 == 0) {
+                val tx = x(t.toInstant().toEpochMilli())
+                drawLine(grid, Offset(tx, padTop), Offset(tx, padTop + h), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
+                val label = if (t.hour == 0) t.format(java.time.format.DateTimeFormatter.ofPattern("EEE")) else "%02d".format(t.hour)
+                if (tx > 12.dp.toPx() && tx < size.width - 12.dp.toPx()) drawLabel(label, tx, size.height - 8.dp.toPx(), axis)
+            }
+            t = t.plusHours(1)
+        }
+        val path = Path()
+        pts.forEachIndexed { n, (ms, v) -> if (n == 0) path.moveTo(x(ms), y(v)) else path.lineTo(x(ms), y(v)) }
+        val fill = Path().apply {
+            addPath(path)
+            lineTo(x(pts.last().first), padTop + h)
+            lineTo(x(pts.first().first), padTop + h)
+            close()
+        }
+        drawPath(fill, Brush.verticalGradient(listOf(curve.copy(alpha = 0.35f), curve.copy(alpha = 0.02f)), padTop, padTop + h))
+        drawPath(path, curve, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+        val label = textPaint(onSurface.toArgb(), 10.5.dp.toPx(), bold = true)
+        events.forEach { e ->
+            val ex = x(e.epochMs).coerceIn(34.dp.toPx(), size.width - 34.dp.toPx())
+            val ey = y(e.heightM.coerceIn(lo, hi))
+            drawCircle(curve, 3.5.dp.toPx(), Offset(x(e.epochMs), ey))
+            val text = "%02d:%02d  %.1fm".format(local(e.epochMs).hour, local(e.epochMs).minute, e.heightM)
             drawLabel(text, ex, if (e.high) ey - 12.dp.toPx() else ey + 13.dp.toPx(), label)
         }
     }
