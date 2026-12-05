@@ -3,16 +3,37 @@
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Dusk sky. -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
-            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108">
-                <item android:offset="0" android:color="#FF1FA7C9" />
-                <item android:offset="0.55" android:color="#FF0E5F8C" />
-                <item android:offset="1" android:color="#FF0A2A4A" />
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="0" android:endY="108">
+                <item android:offset="0" android:color="#FF090418" />
+                <item android:offset="0.5" android:color="#FF2A0B4A" />
+                <item android:offset="1" android:color="#FF6A1052" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Water: two soft swells along the bottom. -->
-    <path android:fillColor="#33FFFFFF" android:pathData="M0,84 C18,76 36,90 54,82 C72,74 90,88 108,80 L108,108 L0,108z" />
-    <path android:fillColor="#26FFFFFF" android:pathData="M0,92 C20,86 40,98 60,91 C78,85 94,95 108,90 L108,108 L0,108z" />
+    <!-- Setting sun. -->
+    <path android:pathData="M29,59a23,23 0 1,0 46,0a23,23 0 1,0 -46,0z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="36" android:endX="0" android:endY="82">
+                <item android:offset="0" android:color="#FFFFE85C" />
+                <item android:offset="0.5" android:color="#FFFF7A2F" />
+                <item android:offset="1" android:color="#FFFF1F7A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Slices through the lower sun. -->
+    <path android:fillColor="#FF3A0C4C" android:pathData="M27,66.5h50v1.3h-50z M27,70.5h50v1.7h-50z M27,74.6h50v2h-50z" />
+    <!-- Sea and reflections. -->
+    <path android:pathData="M0,78 C14,75.5 26,80 40,78 C54,76 66,80 80,77.5 C92,75.5 100,78 108,77 L108,108 L0,108z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="74" android:endX="0" android:endY="108">
+                <item android:offset="0" android:color="#FF150730" />
+                <item android:offset="1" android:color="#FF05020F" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:strokeColor="#99FF4F9A" android:strokeWidth="1" android:strokeLineCap="round"
+        android:pathData="M40,82.5 L64,82.5 M45,86 L59,86" />
 </vector>
