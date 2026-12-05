@@ -83,7 +83,7 @@ class ScreenField(val cols: Int, val rows: Int, val vx: FloatArray, val vy: Floa
 
     companion object {
         /** How fast streaks travel: dp per second for each knot of wind. */
-        const val DP_PER_SEC_PER_KN = 3.2f
+        const val DP_PER_SEC_PER_KN = 10f
 
         /**
          * Samples [field] on a screen lattice. [toLatLon] maps a screen fraction (0..1, 0..1) to
@@ -128,12 +128,12 @@ class Particles(val n: Int = 420, seed: Int = 7) {
         }
     }
 
-    companion object { const val LIFE = 3.2f }
+    companion object { const val LIFE = 2.6f }
 }
 
 /**
- * Animated streaks that drift with the wind, drawn over the map. Longer, brighter streaks mean
- * more wind. Touches pass straight through to the map below.
+ * Animated streaks that travel downwind over the map. Their speed and length are proportional
+ * to the wind speed: a 30 kn streak moves three times as fast as a 10 kn one. Touches pass straight through to the map below.
  */
 @Composable
 fun WindParticles(field: ScreenField, modifier: Modifier = Modifier, particles: Particles = remember { Particles() }, animate: Boolean = true) {
@@ -157,7 +157,7 @@ fun WindParticles(field: ScreenField, modifier: Modifier = Modifier, particles: 
         val wDp = this.size.width / density
         val hDp = this.size.height / density
         size = Offset(wDp, hDp)
-        val stroke = 1.6.dp.toPx()
+        val stroke = 1.8.dp.toPx()
         for (i in 0 until particles.n) {
             val v = field.at(particles.x[i], particles.y[i]) ?: continue
             val speed = sqrt(v.first * v.first + v.second * v.second)
@@ -166,14 +166,20 @@ fun WindParticles(field: ScreenField, modifier: Modifier = Modifier, particles: 
             val life = particles.age[i] / Particles.LIFE
             val fade = (if (life < 0.2f) life / 0.2f else if (life > 0.75f) (1 - life) / 0.25f else 1f).coerceIn(0f, 1f)
             val head = Offset(particles.x[i] * this.size.width, particles.y[i] * this.size.height)
-            // Tail is where the streak was a moment ago.
+            // The tail is where the streak was a moment ago. It fades out towards the tail and
+            // ends in a bright head, so the direction of travel reads even in a still frame.
             val tail = Offset(head.x - v.first * TRAIL_SEC * density, head.y - v.second * TRAIL_SEC * density)
-            drawLine(Color.White.copy(alpha = 0.85f * fade), tail, head, stroke, StrokeCap.Round)
+            drawLine(
+                Brush.linearGradient(listOf(Color.White.copy(alpha = 0f), Color.White.copy(alpha = 0.9f * fade)), tail, head),
+                tail, head, stroke, StrokeCap.Round,
+            )
+            drawCircle(Color.White.copy(alpha = fade), stroke * 0.95f, head)
         }
     }
 }
 
-private const val TRAIL_SEC = 0.42f
+/** Seconds of travel a streak's tail covers: stronger wind gives a longer streak. */
+private const val TRAIL_SEC = 0.26f
 
 /** Colour key for the wind layer. */
 @Composable
@@ -215,4 +221,5 @@ fun WindTimeBar(hoursAhead: Int, onChange: (Int) -> Unit, status: String?, modif
     }
 }
 
-const val MAX_HOURS_AHEAD = 42
+/** Two UTC days are loaded, so a day ahead is always covered whatever the hour. */
+const val MAX_HOURS_AHEAD = 24

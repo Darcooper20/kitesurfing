@@ -25,7 +25,7 @@ data class NodeKey(val stepDeg: Double, val i: Int, val j: Int)
 
 /** Grid steps to choose from. Finer than 0.125 degrees adds nothing: the models are coarser. */
 private val STEPS = listOf(0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0)
-private const val MAX_NODES = 70
+private const val MAX_NODES = 42
 
 /** Picks the finest grid that covers the box in a modest number of nodes. Null across the date line. */
 fun gridFor(south: Double, west: Double, north: Double, east: Double): GridSpec? {

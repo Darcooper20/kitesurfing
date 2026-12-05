@@ -25,6 +25,8 @@ import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.Store
 import com.darcooper.kite.data.mergeSpots
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -62,15 +64,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val gridNodes = HashMap<NodeKey, NodeSeries>()
     private var gridSpec by mutableStateOf<GridSpec?>(null)
+
+    /** The last grid whose nodes were all loaded. Shown while a newer area is still loading. */
+    private var lastCompleteGrid: GridSpec? = null
     private var gridVersion by mutableStateOf(0)
     private var gridLoading = false
 
-    /** The wind field for the visible area at the chosen hour, or null until it has loaded. */
+    /** A box asked for while a load was running; loaded as soon as that one finishes. */
+    private var pendingBox: DoubleArray? = null
+
+    /**
+     * The wind field at the chosen hour. While the visible area is still loading this falls back
+     * to the previous area's field, so the layer never blanks out during a pan.
+     */
     val windField: WindField?
         get() {
             gridVersion // read so Compose recomposes when nodes arrive
-            val g = gridSpec ?: return null
-            return buildField(g, gridNodes, System.currentTimeMillis() / 3_600_000 + windHoursAhead)
+            val hour = System.currentTimeMillis() / 3_600_000 + windHoursAhead
+            return gridSpec?.let { buildField(it, gridNodes, hour) }
+                ?: lastCompleteGrid?.let { buildField(it, gridNodes, hour) }
         }
 
     /** Makes sure wind is loaded for the visible box. Nodes already held are reused. */
@@ -79,36 +91,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val g = gridFor(south, west, north, east)
         if (g == null) {
             windLayerStatus = "Zoom in to see the wind layer"
-            gridSpec = null
             return
         }
         gridSpec = g
         val t = System.currentTimeMillis()
         val missing = ArrayList<Pair<NodeKey, Pair<Double, Double>>>()
+        var absent = 0
         for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
             val k = g.key(ix, iy)
             val have = gridNodes[k]
+            if (have == null) absent++
             if (have == null || t - have.fetchedAtMs > GRID_CACHE_MS) missing += k to (g.lat(iy) to g.lon(ix))
         }
+        if (absent == 0) lastCompleteGrid = g
         if (missing.isEmpty()) { windLayerStatus = null; return }
-        if (gridLoading) return
+        if (gridLoading) {
+            // Do not drop this request: the map has moved on while the last one was in flight.
+            pendingBox = doubleArrayOf(south, west, north, east)
+            return
+        }
         gridLoading = true
-        windLayerStatus = "Loading wind…"
+        if (absent > 0) windLayerStatus = "Loading wind…"
         viewModelScope.launch {
-            runCatching { OpenMeteo.fetchGrid(missing.map { it.second }) }
-                .onSuccess { r ->
-                    missing.zip(r).forEach { (m, series) -> gridNodes[m.first] = series }
-                    windLayerStatus = null
-                    gridVersion++
-                }
-                .onFailure { windLayerStatus = "Wind layer: ${it.message ?: it.javaClass.simpleName}" }
+            // Several small requests at once come back sooner than one big one.
+            val results = missing.chunked(GRID_CHUNK).map { chunk ->
+                async { chunk to runCatching { OpenMeteo.fetchGrid(chunk.map { it.second }) } }
+            }.awaitAll()
+            var failure: Throwable? = null
+            results.forEach { (chunk, r) ->
+                r.onSuccess { series -> chunk.zip(series).forEach { (m, n) -> gridNodes[m.first] = n } }
+                    .onFailure { failure = it }
+            }
+            if (failure == null) lastCompleteGrid = g
+            windLayerStatus = failure?.let { "Wind layer: ${it.message ?: it.javaClass.simpleName}" }
+            gridVersion++
             gridLoading = false
+            pendingBox?.let { b -> pendingBox = null; loadWindGrid(b[0], b[1], b[2], b[3]) }
         }
     }
 
     /** Test hook: installs grid data directly. */
     fun setWindGridForTest(g: GridSpec, nodes: Map<NodeKey, NodeSeries>) {
-        gridNodes.putAll(nodes); gridSpec = g; gridVersion++
+        gridNodes.putAll(nodes); gridSpec = g; lastCompleteGrid = g; gridVersion++
     }
 
     /** Model shown in the headline numbers and the main forecast rows. */
@@ -223,5 +247,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val CACHE_MS = 30 * 60 * 1000L
         const val NOW_CACHE_MS = 20 * 60 * 1000L
         const val GRID_CACHE_MS = 60 * 60 * 1000L
+        const val GRID_CHUNK = 10
     }
 }

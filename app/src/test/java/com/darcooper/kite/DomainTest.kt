@@ -257,9 +257,10 @@ class WindFieldTest {
 
     @Test fun gridSnapsToStepAndCoversTheBox() {
         val g = com.darcooper.kite.domain.gridFor(-38.4, 144.6, -37.7, 145.2)!!
-        assertEquals(0.125, g.stepDeg, 1e-9)
+        assertEquals(0.25, g.stepDeg, 1e-9)
+        assertEquals(0.125, com.darcooper.kite.domain.gridFor(-38.0, 144.8, -37.8, 145.0)!!.stepDeg, 1e-9)
         assertTrue(g.west <= 144.6 && g.east >= 145.2 && g.south <= -38.4 && g.north >= -37.7)
-        assertTrue(g.nx * g.ny <= 70)
+        assertTrue(g.nx * g.ny <= 42)
         // Panning slightly keeps the same node keys, so cached nodes are reused.
         val g2 = com.darcooper.kite.domain.gridFor(-38.38, 144.62, -37.68, 145.22)!!
         assertEquals(g.key(1, 1), g2.key(1 - (g2.i0 - g.i0), 1 - (g2.j0 - g.j0)))
@@ -322,5 +323,25 @@ class WindFieldTest {
         // Outside the loaded field there is nothing to draw.
         val outside = com.darcooper.kite.ui.ScreenField.build(f, 0.0, 3, 3) { _, _ -> 50.0 to 50.0 }
         assertNull(outside.at(0.5f, 0.5f))
+    }
+
+    @Test fun streaksTravelDownwindAndFasterInStrongerWind() {
+        val g = com.darcooper.kite.domain.GridSpec(1.0, 0, 0, 2, 2)
+        fun travel(kn: Double): Pair<Float, Float> {
+            // Uniform northerly: air moves south, which is down the screen.
+            val f = com.darcooper.kite.domain.WindField(g, DoubleArray(4) { 0.0 }, DoubleArray(4) { -kn })
+            val sf = com.darcooper.kite.ui.ScreenField.build(f, 0.0, 3, 3) { fx, fy -> (1.0 - fy) to fx.toDouble() }
+            val p = com.darcooper.kite.ui.Particles(n = 1)
+            p.x[0] = 0.5f; p.y[0] = 0.1f; p.age[0] = 0f
+            repeat(10) { p.step(sf, 0.016f, 400f, 800f) }
+            return (p.x[0] - 0.5f) to (p.y[0] - 0.1f)
+        }
+        val light = travel(10.0)
+        val strong = travel(30.0)
+        assertEquals(0f, light.first, 1e-4f)
+        assertTrue(light.second > 0f)                              // moved down the screen: southwards
+        assertEquals(3f, strong.second / light.second, 0.01f)      // three times the wind, three times the distance
+        // 10 kn covers 100 dp a second, so the motion is obvious at a glance.
+        assertEquals(10 * 10f * 0.16f / 800f, light.second, 1e-4f)
     }
 }
