@@ -1,5 +1,6 @@
 package com.darcooper.kite.data
 
+import com.darcooper.kite.domain.NodeSeries
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -59,6 +60,28 @@ object OpenMeteo {
             val c = o["current"]?.jsonObject
             fun d(k: String) = c?.get(k)?.takeIf { it !is JsonNull }?.jsonPrimitive?.doubleOrNull
             NowWind(d("wind_speed_10m"), d("wind_gusts_10m"), d("wind_direction_10m"), nowMs)
+        }
+    }
+
+    fun gridUrl(points: List<Pair<Double, Double>>): String =
+        "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
+            "&longitude=" + points.joinToString(",") { it.second.toString() } +
+            "&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=kn&forecast_days=3&timezone=GMT"
+
+    /** Hourly best-match wind (UTC) for several points in one request, in the order given. */
+    suspend fun fetchGrid(points: List<Pair<Double, Double>>): List<NodeSeries> = withContext(Dispatchers.IO) {
+        parseGrid(httpGet(gridUrl(points), 30_000), System.currentTimeMillis())
+    }
+
+    fun parseGrid(body: String, nowMs: Long): List<NodeSeries> {
+        val root = Json.parseToJsonElement(body)
+        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
+        return items.map { o ->
+            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+            val hourly = o["hourly"]!!.jsonObject
+            val first = strings(hourly, "time").firstOrNull() ?: error("Open-Meteo: empty grid response")
+            val startHour = java.time.LocalDateTime.parse(first).toEpochSecond(java.time.ZoneOffset.UTC) / 3600
+            NodeSeries(startHour, doubles(hourly, "wind_speed_10m"), doubles(hourly, "wind_direction_10m"), nowMs)
         }
     }
 

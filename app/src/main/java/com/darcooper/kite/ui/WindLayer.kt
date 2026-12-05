@@ -1,0 +1,218 @@
+package com.darcooper.kite.ui
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.darcooper.kite.domain.WindField
+import com.darcooper.kite.domain.windColor
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/** Opacity of the colour wash, 0..255. Low enough to keep the map readable underneath. */
+private const val WASH_ALPHA = 0x8C
+
+/**
+ * Colour image of a wind field: one pixel block per grid cell, bilinearly smoothed.
+ * Row 0 is the northern edge, so it maps straight onto a map image source.
+ */
+fun windFieldBitmap(field: WindField, scale: Int = 12): Bitmap {
+    val g = field.grid
+    val w = (g.nx - 1) * scale
+    val h = (g.ny - 1) * scale
+    val px = IntArray(w * h)
+    for (y in 0 until h) {
+        val lat = g.north - (y + 0.5) / h * (g.north - g.south)
+        for (x in 0 until w) {
+            val lon = g.west + (x + 0.5) / w * (g.east - g.west)
+            val c = windColor(field.speed(lat, lon))
+            px[y * w + x] = ((WASH_ALPHA shl 24) or (c.toInt() and 0xFFFFFF))
+        }
+    }
+    return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+}
+
+/**
+ * Wind as seen on screen: velocity in dp per second (x right, y down) on a coarse lattice,
+ * rebuilt whenever the camera settles. Null entries are outside the loaded field.
+ */
+class ScreenField(val cols: Int, val rows: Int, val vx: FloatArray, val vy: FloatArray, val known: BooleanArray) {
+    fun at(fx: Float, fy: Float): Pair<Float, Float>? {
+        val cx = (fx * (cols - 1)).coerceIn(0f, cols - 1.001f)
+        val cy = (fy * (rows - 1)).coerceIn(0f, rows - 1.001f)
+        val x0 = cx.toInt(); val y0 = cy.toInt()
+        val i00 = y0 * cols + x0; val i10 = i00 + 1; val i01 = i00 + cols; val i11 = i01 + 1
+        if (!known[i00] || !known[i10] || !known[i01] || !known[i11]) return null
+        val tx = cx - x0; val ty = cy - y0
+        fun mix(a: FloatArray) = (a[i00] * (1 - tx) + a[i10] * tx) * (1 - ty) + (a[i01] * (1 - tx) + a[i11] * tx) * ty
+        return mix(vx) to mix(vy)
+    }
+
+    companion object {
+        /** How fast streaks travel: dp per second for each knot of wind. */
+        const val DP_PER_SEC_PER_KN = 3.2f
+
+        /**
+         * Samples [field] on a screen lattice. [toLatLon] maps a screen fraction (0..1, 0..1) to
+         * latitude and longitude; [bearingDeg] is the map's rotation.
+         */
+        fun build(field: WindField, bearingDeg: Double, cols: Int = 14, rows: Int = 24, toLatLon: (Float, Float) -> Pair<Double, Double>): ScreenField {
+            val vx = FloatArray(cols * rows); val vy = FloatArray(cols * rows); val known = BooleanArray(cols * rows)
+            val b = Math.toRadians(bearingDeg)
+            for (r in 0 until rows) for (c in 0 until cols) {
+                val (lat, lon) = toLatLon(c / (cols - 1f), r / (rows - 1f))
+                val uv = field.sample(lat, lon) ?: continue
+                // East/north to screen right/down, then undo the map's rotation.
+                val ex = uv.first; val sy = -uv.second
+                val i = r * cols + c
+                vx[i] = ((ex * cos(b) + sy * sin(b)) * DP_PER_SEC_PER_KN).toFloat()
+                vy[i] = ((-ex * sin(b) + sy * cos(b)) * DP_PER_SEC_PER_KN).toFloat()
+                known[i] = true
+            }
+            return ScreenField(cols, rows, vx, vy, known)
+        }
+    }
+}
+
+/** Positions and ages of the animated streaks, in screen fractions. */
+class Particles(val n: Int = 420, seed: Int = 7) {
+    private val rnd = Random(seed)
+    val x = FloatArray(n) { rnd.nextFloat() }
+    val y = FloatArray(n) { rnd.nextFloat() }
+    val age = FloatArray(n) { rnd.nextFloat() * LIFE }
+
+    /** Moves every streak along the wind for [dt] seconds; ones that leave or expire respawn. */
+    fun step(field: ScreenField, dt: Float, widthDp: Float, heightDp: Float) {
+        for (i in 0 until n) {
+            val v = field.at(x[i], y[i])
+            age[i] += dt
+            if (v == null || age[i] > LIFE || x[i] !in 0f..1f || y[i] !in 0f..1f) {
+                x[i] = rnd.nextFloat(); y[i] = rnd.nextFloat(); age[i] = 0f
+                continue
+            }
+            x[i] += v.first * dt / widthDp
+            y[i] += v.second * dt / heightDp
+        }
+    }
+
+    companion object { const val LIFE = 3.2f }
+}
+
+/**
+ * Animated streaks that drift with the wind, drawn over the map. Longer, brighter streaks mean
+ * more wind. Touches pass straight through to the map below.
+ */
+@Composable
+fun WindParticles(field: ScreenField, modifier: Modifier = Modifier, particles: Particles = remember { Particles() }, animate: Boolean = true) {
+    var frame by remember { mutableLongStateOf(0L) }
+    var size by remember { mutableStateOf(Offset.Zero) }
+    if (animate) {
+        LaunchedEffect(field) {
+            var last = 0L
+            while (true) {
+                withFrameNanos { now ->
+                    val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f)
+                    last = now
+                    if (size.x > 0) particles.step(field, dt, size.x, size.y)
+                    frame = now
+                }
+            }
+        }
+    }
+    Canvas(modifier) {
+        frame // redraw every frame
+        val wDp = this.size.width / density
+        val hDp = this.size.height / density
+        size = Offset(wDp, hDp)
+        val stroke = 1.6.dp.toPx()
+        for (i in 0 until particles.n) {
+            val v = field.at(particles.x[i], particles.y[i]) ?: continue
+            val speed = sqrt(v.first * v.first + v.second * v.second)
+            if (speed < 1f) continue
+            // Fade in and out over the streak's life so respawns do not pop.
+            val life = particles.age[i] / Particles.LIFE
+            val fade = (if (life < 0.2f) life / 0.2f else if (life > 0.75f) (1 - life) / 0.25f else 1f).coerceIn(0f, 1f)
+            val head = Offset(particles.x[i] * this.size.width, particles.y[i] * this.size.height)
+            // Tail is where the streak was a moment ago.
+            val tail = Offset(head.x - v.first * TRAIL_SEC * density, head.y - v.second * TRAIL_SEC * density)
+            drawLine(Color.White.copy(alpha = 0.85f * fade), tail, head, stroke, StrokeCap.Round)
+        }
+    }
+}
+
+private const val TRAIL_SEC = 0.42f
+
+/** Colour key for the wind layer. */
+@Composable
+fun WindLegend(modifier: Modifier = Modifier) {
+    Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+        contentColor = MaterialTheme.colorScheme.onSurface) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            val dim = MaterialTheme.colorScheme.onSurfaceVariant
+            Canvas(Modifier.width(150.dp).height(26.dp)) {
+                val barH = 8.dp.toPx()
+                val stops = (0..40 step 2).map { Color(windColor(it.toDouble())) }
+                drawRoundRect(Brush.horizontalGradient(stops), size = androidx.compose.ui.geometry.Size(size.width, barH), cornerRadius = CornerRadius(barH / 2))
+                val p = textPaint(dim.toArgb(), 9.5.dp.toPx())
+                listOf(0, 10, 20, 30, 40).forEach { kn ->
+                    val x = (kn / 40f * size.width).coerceIn(6.dp.toPx(), size.width - 8.dp.toPx())
+                    drawLabel(if (kn == 40) "40 kn" else kn.toString(), if (kn == 40) x - 6.dp.toPx() else x, barH + 10.dp.toPx(), p)
+                }
+            }
+        }
+    }
+}
+
+private val SLIDER_FMT = DateTimeFormatter.ofPattern("EEE HH:00")
+
+/** Scrubs the wind layer forward in time. */
+@Composable
+fun WindTimeBar(hoursAhead: Int, onChange: (Int) -> Unit, status: String?, modifier: Modifier = Modifier) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
+        Row(Modifier.padding(start = 14.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.width(92.dp)) {
+                val t = Instant.ofEpochMilli(System.currentTimeMillis() + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
+                Text(if (hoursAhead == 0) "Now" else SLIDER_FMT.format(t), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(status ?: if (hoursAhead == 0) "Wind layer" else "+$hoursAhead h", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            Slider(hoursAhead.toFloat(), { onChange(it.roundToInt()) }, valueRange = 0f..MAX_HOURS_AHEAD.toFloat(), modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+const val MAX_HOURS_AHEAD = 42

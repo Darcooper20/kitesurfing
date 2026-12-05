@@ -5,8 +5,12 @@ tides and temperatures, plus a session log that learns the wind range of each of
 
 ## What it does
 
-- **Map** with your GPS position and kite spots. Tap a spot for its forecast. Long-press the
-  map to add your own spot. "Find spots here" loads OpenStreetMap kite spots for the visible area.
+- **Map** with your GPS position and kite spots as wind badges. Tap a spot for a summary and its
+  forecast. Long-press the map to add your own spot. The search button loads OpenStreetMap kite
+  spots for the visible area.
+- **Wind layer** on the map: a colour wash for speed and animated streaks for direction, with a
+  time slider up to 42 hours ahead.
+- **Move a spot** by dragging the map under a crosshair (Edit, then "Move on map").
 - **Forecast per spot**: wind, gusts and direction from several models side by side
   (Open-Meteo best match, ECMWF, GFS, ICON, GEM, UKMO, plus HRRR and NBM inside the contiguous USA),
   air temperature, water temperature, wave height and modelled tide highs and lows.

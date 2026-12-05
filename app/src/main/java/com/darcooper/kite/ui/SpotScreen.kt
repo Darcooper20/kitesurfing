@@ -64,7 +64,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> Unit) {
+fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> Unit, onMove: () -> Unit = {}) {
     var editing by remember { mutableStateOf(false) }
     LaunchedEffect(spot.id, spot.lat, spot.lon) { vm.loadConditions(spot) }
     val state = vm.conditions[spot.id]
@@ -105,7 +105,7 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
             Modifier.padding(pad).padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (spot.approx) Banner("Approximate location, not surveyed.", action = "Fix", onAction = { editing = true })
+            if (spot.approx) Banner("Approximate location, not surveyed.", action = "Move", onAction = onMove)
             if (spot.seaBearing == null) {
                 Banner("Set which way the beach faces to get onshore and offshore warnings.", action = "Set", onAction = { editing = true })
             }
@@ -148,7 +148,10 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
         }
     }
 
-    if (editing) EditSpotDialog(vm, spot, onClose = { editing = false }, onDeleted = { editing = false; onBack() })
+    if (editing) {
+        EditSpotDialog(vm, spot, onClose = { editing = false }, onDeleted = { editing = false; onBack() },
+            onMove = { editing = false; onMove() })
+    }
 }
 
 /** Headline conditions for the current hour from the chosen model. */
@@ -240,43 +243,37 @@ private fun KiteSuggestions(vm: MainViewModel, data: SpotConditions) {
 }
 
 @Composable
-private fun EditSpotDialog(vm: MainViewModel, spot: Spot, onClose: () -> Unit, onDeleted: () -> Unit) {
+private fun EditSpotDialog(vm: MainViewModel, spot: Spot, onClose: () -> Unit, onDeleted: () -> Unit, onMove: () -> Unit) {
     var name by remember { mutableStateOf(spot.name) }
-    var lat by remember { mutableStateOf(spot.lat.toString()) }
-    var lon by remember { mutableStateOf(spot.lon.toString()) }
     var bearing by remember { mutableStateOf(spot.seaBearing) }
     var notes by remember { mutableStateOf(spot.notes) }
-    var menu by remember { mutableStateOf(false) }
-    val latV = lat.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
-    val lonV = lon.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
+    fun save() = vm.saveSpot(spot.copy(name = name.trim().ifBlank { spot.name }, seaBearing = bearing, notes = notes.trim()))
 
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Edit spot") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        lat, { lat = it }, label = { Text("Latitude") }, singleLine = true, isError = latV == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text), modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        lon, { lon = it }, label = { Text("Longitude") }, singleLine = true, isError = lonV == null,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text), modifier = Modifier.weight(1f),
-                    )
-                }
-                OutlinedButton(onClick = { menu = true }) {
-                    Text("Beach faces: " + (bearing?.let { compass(it.toDouble()) } ?: "not set"))
-                }
-                DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text("Not set") }, { bearing = null; menu = false })
-                    compassNames.forEach { n ->
-                        DropdownMenuItem({ Text(n) }, { bearing = compassToDeg(n); menu = false })
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Text("Location", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("%.4f, %.4f".format(spot.lat, spot.lon))
+                        if (spot.approx) {
+                            Text("Approximate", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                        }
                     }
+                    // Keep any edits made so far, then hand over to the map.
+                    OutlinedButton(onClick = { save(); onMove() }) { Text("Move on map") }
                 }
-                Text("The direction you look when facing out to sea from the beach.", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(notes, { notes = it }, label = { Text("Notes (hazards, rules, tide)") })
+
+                Text("Beach faces", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                BearingPicker(bearing) { bearing = it }
+                Text("Tap the direction you look when facing out to sea. Tap it again to clear.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                OutlinedTextField(notes, { notes = it }, label = { Text("Notes (hazards, rules, tide)") }, modifier = Modifier.fillMaxWidth())
                 if (vm.isUserEdited(spot.id)) {
                     TextButton(onClick = { vm.deleteSpot(spot.id); onDeleted() }) {
                         Text(if (spot.id.startsWith("user-")) "Delete spot" else "Discard my edits", color = MaterialTheme.colorScheme.error)
@@ -284,22 +281,29 @@ private fun EditSpotDialog(vm: MainViewModel, spot: Spot, onClose: () -> Unit, o
                 }
             }
         },
-        confirmButton = {
-            TextButton(
-                enabled = name.isNotBlank() && latV != null && lonV != null,
-                onClick = {
-                    val moved = latV != spot.lat || lonV != spot.lon
-                    vm.saveSpot(
-                        spot.copy(
-                            name = name.trim(), lat = latV!!, lon = lonV!!, seaBearing = bearing, notes = notes.trim(),
-                            // Only a corrected position clears the "approximate" flag.
-                            approx = spot.approx && !moved,
-                        )
-                    )
-                    onClose()
-                },
-            ) { Text("Save") }
-        },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { save(); onClose() }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
+}
+
+/** Eight compass points laid out as a compass, for choosing which way the beach faces. */
+@Composable
+private fun BearingPicker(selected: Int?, onPick: (Int?) -> Unit) {
+    val grid = listOf(listOf("NW", "N", "NE"), listOf("W", "", "E"), listOf("SW", "S", "SE"))
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        grid.forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { label ->
+                    if (label.isEmpty()) {
+                        Text(selected?.let { "${it}°" } ?: "–", Modifier.width(64.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        val deg = compassToDeg(label)!!
+                        FilterChip(selected == deg, { onPick(if (selected == deg) null else deg) },
+                            { Text(label, Modifier.width(32.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) })
+                    }
+                }
+            }
+        }
+    }
 }

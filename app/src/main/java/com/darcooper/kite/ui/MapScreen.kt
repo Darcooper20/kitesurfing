@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Close
@@ -32,11 +33,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import org.maplibre.android.geometry.LatLngQuad
+import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.sources.ImageSource
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -83,6 +94,8 @@ private const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
 private const val SRC = "spots"
 private const val LAYER_CIRCLE = "spots-circle"
 private const val LAYER_LABEL = "spots-label"
+private const val WIND_SRC = "wind"
+private const val WIND_LAYER = "wind-wash"
 
 // Port Phillip Bay, used until a GPS fix arrives.
 private val DEFAULT_CENTRE = Triple(-37.95, 144.95, 8.5)
@@ -125,26 +138,40 @@ private fun enableLocation(ctx: Context, map: MapLibreMap, style: Style, follow:
     lc.cameraMode = if (follow) CameraMode.TRACKING else CameraMode.NONE
 }
 
+/**
+ * The map. Normally it shows spots and the wind layer. With [pick] set it becomes a location
+ * picker: the map is dragged under a fixed crosshair and [onPicked] gets the centre.
+ */
 @Composable
-fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String) -> Unit) {
+fun MapScreen(
+    vm: MainViewModel,
+    onOpenSpot: (String) -> Unit,
+    onLogAt: (String) -> Unit,
+    pick: Spot? = null,
+    onPicked: (Double, Double) -> Unit = { _, _ -> },
+    onPickCancel: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val spots = vm.spots
     val openSpot by rememberUpdatedState(onOpenSpot)
+    val picking = pick != null
 
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
     var granted by remember { mutableStateOf(hasLocationPermission(ctx)) }
     var newSpotAt by remember { mutableStateOf<LatLng?>(null) }
     var peekId by remember { mutableStateOf<String?>(null) }
-    // Bumped whenever the camera settles, to refresh wind for the spots now in view.
+    // Bumped whenever the camera settles, to refresh what depends on the visible area.
     var idleTick by remember { mutableStateOf(0) }
+    var moving by remember { mutableStateOf(false) }
+    var screenField by remember { mutableStateOf<ScreenField?>(null) }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         granted = r.values.any { it }
     }
     LaunchedEffect(Unit) {
-        if (!granted) {
+        if (!granted && !picking) {
             permission.launch(
                 arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             )
@@ -155,7 +182,7 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String)
         MapView(ctx).apply {
             onCreate(null)
             getMapAsync { m ->
-                val (lat, lon, zoom) = vm.camera ?: DEFAULT_CENTRE
+                val (lat, lon, zoom) = pick?.let { Triple(it.lat, it.lon, 14.0) } ?: vm.camera ?: DEFAULT_CENTRE
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
                 m.setStyle(Style.Builder().fromUri(STYLE_URL)) { st ->
                     st.addSource(GeoJsonSource(SRC, toFeatures(null, emptyList(), emptyMap())))
@@ -182,15 +209,17 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String)
                     style = st
                 }
                 m.addOnMapClickListener { p ->
+                    if (picking) return@addOnMapClickListener false
                     val pt: PointF = m.projection.toScreenLocation(p)
-                    // A finger is fatter than a 7 px dot, so search a box around the tap.
+                    // A finger is fatter than a marker, so search a box around the tap.
                     val box = RectF(pt.x - 28, pt.y - 28, pt.x + 28, pt.y + 28)
                     val hit = m.queryRenderedFeatures(box, LAYER_CIRCLE).firstOrNull()
                     peekId = hit?.getStringProperty("id")
                     hit != null
                 }
-                m.addOnMapLongClickListener { p -> newSpotAt = p; true }
-                m.addOnCameraIdleListener { idleTick++ }
+                m.addOnMapLongClickListener { p -> if (!picking) newSpotAt = p; true }
+                m.addOnCameraMoveStartedListener { moving = true }
+                m.addOnCameraIdleListener { moving = false; idleTick++ }
                 map = m
             }
         }
@@ -209,7 +238,7 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String)
         lifecycle.addObserver(obs)
         onDispose {
             lifecycle.removeObserver(obs)
-            map?.cameraPosition?.let { c ->
+            if (!picking) map?.cameraPosition?.let { c ->
                 c.target?.let { t -> vm.camera = Triple(t.latitude, t.longitude, c.zoom) }
             }
             // Leaving the tab while resumed: wind the view down in order before destroying it.
@@ -223,35 +252,86 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String)
     LaunchedEffect(style, spots, nowSnapshot) {
         style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(style, spots, nowSnapshot))
     }
-    LaunchedEffect(map, spots, idleTick) {
+    LaunchedEffect(map, spots, idleTick, vm.windLayerOn) {
         val m = map ?: return@LaunchedEffect
         val b = m.projection.visibleRegion.latLngBounds
         val centre = b.center
         m.locationComponent.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
             ?.let { vm.myLocation = it.latitude to it.longitude }
+        if (picking) return@LaunchedEffect
         // Only spots on screen, nearest the centre first, so one request covers what is visible.
         vm.refreshNow(
             spots.filter { b.contains(LatLng(it.lat, it.lon)) }
                 .sortedBy { (it.lat - centre.latitude).let { d -> d * d } + (it.lon - centre.longitude).let { d -> d * d } }
         )
+        vm.loadWindGrid(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
     }
+
+    // Wind layer: a colour wash inside the map (under the markers) plus streaks drawn on top.
+    val field = if (vm.windLayerOn && !picking) vm.windField else null
+    LaunchedEffect(style, field) {
+        val st = style ?: return@LaunchedEffect
+        if (field == null) {
+            st.getLayer(WIND_LAYER)?.setProperties(PropertyFactory.visibility(Property.NONE))
+            return@LaunchedEffect
+        }
+        val g = field.grid
+        val quad = LatLngQuad(
+            LatLng(g.north, g.west), LatLng(g.north, g.east), LatLng(g.south, g.east), LatLng(g.south, g.west),
+        )
+        val bmp = windFieldBitmap(field)
+        val src = st.getSourceAs<ImageSource>(WIND_SRC)
+        if (src == null) {
+            st.addSource(ImageSource(WIND_SRC, quad, bmp))
+            st.addLayerBelow(RasterLayer(WIND_LAYER, WIND_SRC), LAYER_CIRCLE)
+        } else {
+            src.setImage(bmp)
+            src.setCoordinates(quad)
+            st.getLayer(WIND_LAYER)?.setProperties(PropertyFactory.visibility(Property.VISIBLE))
+        }
+    }
+    LaunchedEffect(map, field, idleTick) {
+        val m = map
+        screenField = if (m == null || field == null || m.width <= 0f) null else {
+            val w = m.width; val h = m.height
+            ScreenField.build(field, m.cameraPosition.bearing) { fx, fy ->
+                val ll = m.projection.fromScreenLocation(PointF(fx * w, fy * h))
+                ll.latitude to ll.longitude
+            }
+        }
+    }
+
     LaunchedEffect(style, granted) {
         val m = map
         val st = style
         // Follow the GPS only on first open; afterwards keep wherever the user left the map.
-        if (m != null && st != null && granted) enableLocation(ctx, m, st, follow = vm.camera == null)
+        if (m != null && st != null && granted) enableLocation(ctx, m, st, follow = vm.camera == null && !picking)
     }
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 
-        vm.osmStatus?.let {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 4.dp,
-                modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
-            ) { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge) }
+        // Streaks are in screen space, so they are hidden while the map is being dragged.
+        val sf = screenField
+        if (sf != null && !moving) WindParticles(sf, Modifier.fillMaxSize())
+
+        if (picking) {
+            PickOverlay(
+                name = pick!!.name,
+                onSet = { map?.cameraPosition?.target?.let { onPicked(it.latitude, it.longitude) } },
+                onCancel = onPickCancel,
+            )
+            return@Box
+        }
+
+        Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (vm.windLayerOn) WindLegend()
+            vm.osmStatus?.let {
+                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
+                    Text(it, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+                }
+            }
         }
 
         val peek = peekId?.let { id -> spots.firstOrNull { it.id == id } }
@@ -263,36 +343,38 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String)
                 onClose = { peekId = null },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
             )
-        }
-
-        if (peek == null) Column(
-            Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    map?.projection?.visibleRegion?.latLngBounds?.let { b ->
-                        vm.loadOsm(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
-                    }
-                },
-                icon = { Icon(Icons.Filled.TravelExplore, contentDescription = null) },
-                text = { Text("Find spots here") },
-            )
-            FloatingActionButton(onClick = {
-                val m = map
-                val st = style
-                if (!granted) {
-                    permission.launch(
-                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                    )
-                } else if (m != null && st != null) {
-                    enableLocation(ctx, m, st, follow = true)
-                    m.locationComponent.lastKnownLocation?.let { l ->
-                        m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(l.latitude, l.longitude), 11.0))
-                    }
+        } else {
+            Column(Modifier.align(Alignment.BottomCenter).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.align(Alignment.End), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SmallFloatingActionButton(
+                        onClick = { vm.windLayerOn = !vm.windLayerOn; idleTick++ },
+                        containerColor = if (vm.windLayerOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = if (vm.windLayerOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    ) { Icon(Icons.Filled.Air, contentDescription = "Wind layer") }
+                    SmallFloatingActionButton(
+                        onClick = {
+                            map?.projection?.visibleRegion?.latLngBounds?.let { b ->
+                                vm.loadOsm(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
+                            }
+                        },
+                    ) { Icon(Icons.Filled.TravelExplore, contentDescription = "Find OpenStreetMap spots here") }
+                    FloatingActionButton(onClick = {
+                        val m = map
+                        val st = style
+                        if (!granted) {
+                            permission.launch(
+                                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                            )
+                        } else if (m != null && st != null) {
+                            enableLocation(ctx, m, st, follow = true)
+                            m.locationComponent.lastKnownLocation?.let { l ->
+                                m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(l.latitude, l.longitude), 11.0))
+                            }
+                        }
+                    }) { Icon(Icons.Filled.MyLocation, contentDescription = "My location") }
                 }
-            }) { Icon(Icons.Filled.MyLocation, contentDescription = "My location") }
+                if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { vm.windHoursAhead = it }, vm.windLayerStatus)
+            }
         }
     }
 
@@ -316,6 +398,41 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String)
             },
             dismissButton = { TextButton(onClick = { newSpotAt = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** Crosshair and controls shown while a spot is being repositioned. */
+@Composable
+fun PickOverlay(name: String, onSet: () -> Unit, onCancel: () -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        val ring = MaterialTheme.colorScheme.primary
+        Canvas(Modifier.align(Alignment.Center).size(56.dp)) {
+            val c = center
+            val r = size.minDimension / 2
+            drawCircle(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), r * 0.62f, style = Stroke(5.dp.toPx()))
+            drawCircle(ring, r * 0.62f, style = Stroke(2.5.dp.toPx()))
+            listOf(Offset(0f, -1f), Offset(0f, 1f), Offset(-1f, 0f), Offset(1f, 0f)).forEach { d ->
+                drawLine(ring, Offset(c.x + d.x * r * 0.3f, c.y + d.y * r * 0.3f), Offset(c.x + d.x * r, c.y + d.y * r), 2.5.dp.toPx())
+            }
+            drawCircle(ring, 2.5.dp.toPx())
+        }
+        Surface(
+            Modifier.align(Alignment.TopCenter).padding(12.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 6.dp,
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("Move $name", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Drag and zoom the map until the crosshair is on the launch.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Row(Modifier.align(Alignment.BottomCenter).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp),
+                colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) { Text("Cancel") }
+            Button(onClick = onSet, modifier = Modifier.weight(1f).height(52.dp)) { Text("Set location") }
+        }
     }
 }
 

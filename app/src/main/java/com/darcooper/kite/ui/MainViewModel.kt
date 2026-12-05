@@ -10,7 +10,13 @@ import androidx.lifecycle.viewModelScope
 import com.darcooper.kite.data.Kite
 import com.darcooper.kite.data.NowWind
 import com.darcooper.kite.data.WindModel
+import com.darcooper.kite.domain.GridSpec
+import com.darcooper.kite.domain.NodeKey
+import com.darcooper.kite.domain.NodeSeries
+import com.darcooper.kite.domain.WindField
+import com.darcooper.kite.domain.buildField
 import com.darcooper.kite.domain.distanceKm
+import com.darcooper.kite.domain.gridFor
 import com.darcooper.kite.data.OpenMeteo
 import com.darcooper.kite.data.Overpass
 import com.darcooper.kite.data.SeedSpots
@@ -45,6 +51,65 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Current wind per spot id, for map badges and the spot list. */
     val nowWind = mutableStateMapOf<String, NowWind>()
     private var nowLoading = false
+
+    // ---- Map wind layer -------------------------------------------------------------------
+
+    var windLayerOn by mutableStateOf(true)
+
+    /** Hours ahead of now shown by the wind layer. */
+    var windHoursAhead by mutableStateOf(0)
+    var windLayerStatus by mutableStateOf<String?>(null); private set
+
+    private val gridNodes = HashMap<NodeKey, NodeSeries>()
+    private var gridSpec by mutableStateOf<GridSpec?>(null)
+    private var gridVersion by mutableStateOf(0)
+    private var gridLoading = false
+
+    /** The wind field for the visible area at the chosen hour, or null until it has loaded. */
+    val windField: WindField?
+        get() {
+            gridVersion // read so Compose recomposes when nodes arrive
+            val g = gridSpec ?: return null
+            return buildField(g, gridNodes, System.currentTimeMillis() / 3_600_000 + windHoursAhead)
+        }
+
+    /** Makes sure wind is loaded for the visible box. Nodes already held are reused. */
+    fun loadWindGrid(south: Double, west: Double, north: Double, east: Double) {
+        if (!windLayerOn) return
+        val g = gridFor(south, west, north, east)
+        if (g == null) {
+            windLayerStatus = "Zoom in to see the wind layer"
+            gridSpec = null
+            return
+        }
+        gridSpec = g
+        val t = System.currentTimeMillis()
+        val missing = ArrayList<Pair<NodeKey, Pair<Double, Double>>>()
+        for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
+            val k = g.key(ix, iy)
+            val have = gridNodes[k]
+            if (have == null || t - have.fetchedAtMs > GRID_CACHE_MS) missing += k to (g.lat(iy) to g.lon(ix))
+        }
+        if (missing.isEmpty()) { windLayerStatus = null; return }
+        if (gridLoading) return
+        gridLoading = true
+        windLayerStatus = "Loading wind…"
+        viewModelScope.launch {
+            runCatching { OpenMeteo.fetchGrid(missing.map { it.second }) }
+                .onSuccess { r ->
+                    missing.zip(r).forEach { (m, series) -> gridNodes[m.first] = series }
+                    windLayerStatus = null
+                    gridVersion++
+                }
+                .onFailure { windLayerStatus = "Wind layer: ${it.message ?: it.javaClass.simpleName}" }
+            gridLoading = false
+        }
+    }
+
+    /** Test hook: installs grid data directly. */
+    fun setWindGridForTest(g: GridSpec, nodes: Map<NodeKey, NodeSeries>) {
+        gridNodes.putAll(nodes); gridSpec = g; gridVersion++
+    }
 
     /** Model shown in the headline numbers and the main forecast rows. */
     var primaryModel by mutableStateOf(WindModel.BEST)
@@ -157,5 +222,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val CACHE_MS = 30 * 60 * 1000L
         const val NOW_CACHE_MS = 20 * 60 * 1000L
+        const val GRID_CACHE_MS = 60 * 60 * 1000L
     }
 }

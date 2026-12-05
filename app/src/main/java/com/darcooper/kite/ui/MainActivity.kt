@@ -47,6 +47,7 @@ private fun App(vm: MainViewModel = viewModel()) {
     var openSpotId by rememberSaveable { mutableStateOf<String?>(null) }
     // Null: not logging. Empty string: logging without a spot. Otherwise the spot id.
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var movingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val openSpot = openSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
 
@@ -56,9 +57,24 @@ private fun App(vm: MainViewModel = viewModel()) {
         LogSessionScreen(vm, spot, onClose = { loggingFor = null })
         return
     }
+    val movingSpot = movingSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
+    if (movingSpot != null) {
+        BackHandler { movingSpotId = null }
+        MapScreen(
+            vm, onOpenSpot = {}, onLogAt = {}, pick = movingSpot,
+            onPicked = { lat, lon ->
+                // A position chosen by eye on the map is no longer "approximate".
+                vm.saveSpot(movingSpot.copy(lat = lat, lon = lon, approx = false))
+                movingSpotId = null
+            },
+            onPickCancel = { movingSpotId = null },
+        )
+        return
+    }
     if (openSpot != null) {
         BackHandler { openSpotId = null }
-        SpotScreen(vm, openSpot, onBack = { openSpotId = null }, onLog = { loggingFor = openSpot.id })
+        SpotScreen(vm, openSpot, onBack = { openSpotId = null }, onLog = { loggingFor = openSpot.id },
+            onMove = { movingSpotId = openSpot.id })
         return
     }
 

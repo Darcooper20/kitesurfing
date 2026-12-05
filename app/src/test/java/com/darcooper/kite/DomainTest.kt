@@ -250,3 +250,77 @@ class UxDomainTest {
         assertEquals(com.darcooper.kite.domain.Agreement.POOR, com.darcooper.kite.domain.agreement(listOf(10.0, 22.0)))
     }
 }
+
+class WindFieldTest {
+    private fun series(speed: Double, dir: Double) =
+        com.darcooper.kite.domain.NodeSeries(100, listOf(speed, speed * 2), listOf(dir, dir), 0)
+
+    @Test fun gridSnapsToStepAndCoversTheBox() {
+        val g = com.darcooper.kite.domain.gridFor(-38.4, 144.6, -37.7, 145.2)!!
+        assertEquals(0.125, g.stepDeg, 1e-9)
+        assertTrue(g.west <= 144.6 && g.east >= 145.2 && g.south <= -38.4 && g.north >= -37.7)
+        assertTrue(g.nx * g.ny <= 70)
+        // Panning slightly keeps the same node keys, so cached nodes are reused.
+        val g2 = com.darcooper.kite.domain.gridFor(-38.38, 144.62, -37.68, 145.22)!!
+        assertEquals(g.key(1, 1), g2.key(1 - (g2.i0 - g.i0), 1 - (g2.j0 - g.j0)))
+    }
+
+    @Test fun gridCoarsensForLargeAreasAndRejectsBadBoxes() {
+        val g = com.darcooper.kite.domain.gridFor(-44.0, 112.0, -10.0, 154.0)!!
+        assertTrue(g.stepDeg >= 4.0)
+        assertNull(com.darcooper.kite.domain.gridFor(-10.0, 170.0, 10.0, -170.0))
+        assertNull(com.darcooper.kite.domain.gridFor(-85.0, -180.0, 85.0, 180.0))
+    }
+
+    @Test fun windComponentsPointDownwind() {
+        // A 10 kn northerly blows towards the south: no eastward part, 10 kn southward.
+        val (u, v) = series(10.0, 0.0).uv(100)!!
+        assertEquals(0.0, u, 1e-9); assertEquals(-10.0, v, 1e-9)
+        // A westerly blows towards the east.
+        val (u2, v2) = series(10.0, 270.0).uv(100)!!
+        assertEquals(10.0, u2, 1e-9); assertEquals(0.0, v2, 1e-9)
+        assertEquals(20.0, series(10.0, 270.0).uv(101)!!.first, 1e-9)
+        assertNull(series(10.0, 0.0).uv(99))
+        assertNull(series(10.0, 0.0).uv(102))
+    }
+
+    @Test fun fieldInterpolatesAndWaitsForAllNodes() {
+        val g = com.darcooper.kite.domain.GridSpec(1.0, 10, 20, 2, 2)
+        val nodes = HashMap<com.darcooper.kite.domain.NodeKey, com.darcooper.kite.domain.NodeSeries>()
+        nodes[g.key(0, 0)] = series(10.0, 270.0); nodes[g.key(1, 0)] = series(20.0, 270.0)
+        nodes[g.key(0, 1)] = series(10.0, 270.0)
+        assertNull(com.darcooper.kite.domain.buildField(g, nodes, 100))
+        nodes[g.key(1, 1)] = series(20.0, 270.0)
+        val f = com.darcooper.kite.domain.buildField(g, nodes, 100)!!
+        assertEquals(15.0, f.speed(20.5, 10.5)!!, 1e-9)
+        assertEquals(10.0, f.speed(20.0, 10.0)!!, 1e-9)
+        assertEquals(20.0, f.speed(21.0, 11.0)!!, 1e-9)
+        assertNull(f.sample(19.9, 10.5))
+    }
+
+    @Test fun parsesGridResponse() {
+        val body = """[{"hourly":{"time":["2026-12-05T00:00","2026-12-05T01:00"],"wind_speed_10m":[12.0,null],"wind_direction_10m":[200,210]}},
+            {"hourly":{"time":["2026-12-05T00:00","2026-12-05T01:00"],"wind_speed_10m":[8.0,9.0],"wind_direction_10m":[90,95]}}]"""
+        val r = OpenMeteo.parseGrid(body, 7)
+        assertEquals(2, r.size)
+        assertEquals(java.time.LocalDateTime.parse("2026-12-05T00:00").toEpochSecond(java.time.ZoneOffset.UTC) / 3600, r[0].startHour)
+        assertNull(r[0].uv(r[0].startHour + 1))
+        assertEquals(-8.0, r[1].uv(r[1].startHour)!!.first, 1e-6)
+        assertTrue(OpenMeteo.gridUrl(listOf(1.0 to 2.0, 3.0 to 4.0)).contains("latitude=1.0,3.0&longitude=2.0,4.0"))
+    }
+
+    @Test fun screenFieldFollowsMapRotation() {
+        val g = com.darcooper.kite.domain.GridSpec(1.0, 0, 0, 2, 2)
+        // Uniform westerly: air moves east.
+        val f = com.darcooper.kite.domain.WindField(g, DoubleArray(4) { 10.0 }, DoubleArray(4) { 0.0 })
+        val north = com.darcooper.kite.ui.ScreenField.build(f, 0.0, 3, 3) { fx, fy -> (1.0 - fy) to fx.toDouble() }
+        val v = north.at(0.5f, 0.5f)!!
+        assertTrue(v.first > 0 && kotlin.math.abs(v.second) < 1e-3)   // moves right on a north-up map
+        val rotated = com.darcooper.kite.ui.ScreenField.build(f, 90.0, 3, 3) { fx, fy -> (1.0 - fy) to fx.toDouble() }
+        val r = rotated.at(0.5f, 0.5f)!!
+        assertTrue(kotlin.math.abs(r.first) < 1e-3 && r.second < 0)   // east is up when the map faces east
+        // Outside the loaded field there is nothing to draw.
+        val outside = com.darcooper.kite.ui.ScreenField.build(f, 0.0, 3, 3) { _, _ -> 50.0 to 50.0 }
+        assertNull(outside.at(0.5f, 0.5f))
+    }
+}

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -151,4 +152,40 @@ class ScreenshotTest {
             }
         }
     }
+
+    /** A sea breeze curling round a point: synthetic, to check the wind layer drawing. */
+    private fun fakeField(): com.darcooper.kite.domain.WindField {
+        val g = com.darcooper.kite.domain.GridSpec(0.25, 578, -154, 5, 8)
+        val u = DoubleArray(g.nx * g.ny); val v = DoubleArray(g.nx * g.ny)
+        for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
+            val s = 6.0 + 3.2 * iy + 1.5 * ix
+            val a = Math.toRadians(200.0 + 14 * ix - 6 * iy)
+            u[iy * g.nx + ix] = -s * sin(a); v[iy * g.nx + ix] = -s * cos(a)
+        }
+        return com.darcooper.kite.domain.WindField(g, u, v)
+    }
+
+    @Test fun windLayer() {
+        val field = fakeField()
+        val g = field.grid
+        val sf = com.darcooper.kite.ui.ScreenField.build(field, 0.0) { fx, fy ->
+            (g.north - fy * (g.north - g.south)) to (g.west + fx * (g.east - g.west))
+        }
+        val particles = com.darcooper.kite.ui.Particles()
+        repeat(90) { particles.step(sf, 0.016f, 411f, 900f) }
+        val wash = com.darcooper.kite.ui.windFieldBitmap(field)
+        shot("wind_layer") {
+            Box(Modifier.fillMaxSize()) {
+                androidx.compose.foundation.Image(
+                    wash.asImageBitmap(), null, Modifier.fillMaxSize(),
+                    contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+                )
+                com.darcooper.kite.ui.WindParticles(sf, Modifier.fillMaxSize(), particles, animate = false)
+                com.darcooper.kite.ui.WindLegend(Modifier.padding(12.dp))
+                com.darcooper.kite.ui.WindTimeBar(6, {}, null, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+            }
+        }
+    }
+
+    @Test fun pickOverlay() { shot("pick") { com.darcooper.kite.ui.PickOverlay("Sandy Point (Shallow Inlet)", {}, {}) } }
 }
