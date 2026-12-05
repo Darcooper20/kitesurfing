@@ -1,0 +1,120 @@
+package com.darcooper.kite.ui
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.darcooper.kite.data.Kite
+import com.darcooper.kite.data.OpenMeteo
+import com.darcooper.kite.data.Overpass
+import com.darcooper.kite.data.SeedSpots
+import com.darcooper.kite.data.Session
+import com.darcooper.kite.data.Spot
+import com.darcooper.kite.data.SpotConditions
+import com.darcooper.kite.data.Store
+import com.darcooper.kite.data.mergeSpots
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+sealed interface LoadState {
+    data object Loading : LoadState
+    data class Ready(val data: SpotConditions) : LoadState
+    data class Failed(val message: String) : LoadState
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = Store(app.filesDir)
+
+    var userSpots by mutableStateOf(store.loadUserSpots()); private set
+    var osmSpots by mutableStateOf(store.loadOsmSpots()); private set
+    var kites by mutableStateOf(store.loadKites()); private set
+    var sessions by mutableStateOf(store.loadSessions()); private set
+
+    val spots: List<Spot> get() = mergeSpots(SeedSpots.all, osmSpots, userSpots)
+
+    val conditions = mutableStateMapOf<String, LoadState>()
+    var osmStatus by mutableStateOf<String?>(null)
+
+    /** Last map camera (lat, lon, zoom), kept so the map reopens where it was left. */
+    var camera: Triple<Double, Double, Double>? = null
+
+    fun loadConditions(spot: Spot, force: Boolean = false) {
+        val current = conditions[spot.id]
+        if (current is LoadState.Loading) return
+        if (!force && current is LoadState.Ready &&
+            System.currentTimeMillis() - current.data.fetchedAtMs < CACHE_MS
+        ) return
+        conditions[spot.id] = LoadState.Loading
+        viewModelScope.launch {
+            conditions[spot.id] = runCatching { OpenMeteo.fetch(spot.lat, spot.lon) }
+                .fold({ LoadState.Ready(it) }, { LoadState.Failed(it.message ?: it.javaClass.simpleName) })
+        }
+    }
+
+    fun saveSpot(spot: Spot) {
+        // Moving a spot makes its cached forecast wrong.
+        val old = spots.firstOrNull { it.id == spot.id }
+        if (old != null && (old.lat != spot.lat || old.lon != spot.lon)) conditions.remove(spot.id)
+        userSpots = userSpots.filter { it.id != spot.id } + spot
+        store.saveUserSpots(userSpots)
+    }
+
+    fun newSpot(name: String, lat: Double, lon: Double): Spot =
+        Spot("user-${UUID.randomUUID()}", name, lat, lon, source = Spot.SOURCE_USER).also(::saveSpot)
+
+    /** Removes a user spot, or discards the user's edits to a seed or OSM spot. */
+    fun deleteSpot(id: String) {
+        userSpots = userSpots.filter { it.id != id }
+        store.saveUserSpots(userSpots)
+        conditions.remove(id)
+    }
+
+    fun isUserEdited(id: String) = userSpots.any { it.id == id }
+
+    fun loadOsm(south: Double, west: Double, north: Double, east: Double) {
+        if (north - south > Overpass.MAX_SPAN_DEG || east - west > Overpass.MAX_SPAN_DEG || east < west) {
+            osmStatus = "Zoom in further to load OpenStreetMap spots."
+            return
+        }
+        osmStatus = "Loading OpenStreetMap spots…"
+        viewModelScope.launch {
+            runCatching { Overpass.fetch(south, west, north, east) }
+                .onSuccess { found ->
+                    val known = osmSpots.map { it.id }.toSet()
+                    val fresh = found.filter { it.id !in known }
+                    osmSpots = osmSpots + fresh
+                    store.saveOsmSpots(osmSpots)
+                    osmStatus = "OpenStreetMap: ${found.size} spots here, ${fresh.size} new."
+                }
+                .onFailure { osmStatus = "OpenStreetMap load failed: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
+    fun addKite(name: String, sizeM2: Double) {
+        kites = (kites + Kite(UUID.randomUUID().toString(), name, sizeM2)).sortedByDescending { it.sizeM2 }
+        store.saveKites(kites)
+    }
+
+    /** Deletes a kite. Its sessions are kept so the history is not lost. */
+    fun deleteKite(id: String) {
+        kites = kites.filter { it.id != id }
+        store.saveKites(kites)
+    }
+
+    fun addSession(s: Session) {
+        sessions = (sessions + s).sortedByDescending { it.epochMs }
+        store.saveSessions(sessions)
+    }
+
+    fun deleteSession(id: String) {
+        sessions = sessions.filter { it.id != id }
+        store.saveSessions(sessions)
+    }
+
+    private companion object {
+        const val CACHE_MS = 30 * 60 * 1000L
+    }
+}
