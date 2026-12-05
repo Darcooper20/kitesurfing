@@ -74,6 +74,9 @@ data class Marine(
     val waveHeightM: List<Double?>,
 )
 
+/** Current wind at a spot, for map badges and lists. */
+data class NowWind(val speedKn: Double?, val gustKn: Double?, val dirDeg: Double?, val fetchedAtMs: Long)
+
 data class SpotConditions(val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long)
 
 /**

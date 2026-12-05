@@ -10,6 +10,23 @@ import android.graphics.RectF
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import com.darcooper.kite.data.NowWind
+import com.darcooper.kite.domain.compass
+import com.darcooper.kite.domain.rankKites
+import com.darcooper.kite.domain.shoreRating
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,7 +70,6 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
-import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
@@ -75,12 +91,28 @@ private fun hasLocationPermission(ctx: Context) =
     ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-private fun toFeatures(spots: List<Spot>): FeatureCollection =
+private const val BADGE_PX = 132
+
+/** Badge image id for a wind reading. Direction is bucketed to 10 degrees to limit images. */
+private fun badgeId(w: NowWind?): String {
+    val kn = w?.speedKn?.roundToInt() ?: return "badge-none"
+    val dir = w.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
+    return "badge-$kn-${dir ?: "x"}"
+}
+
+/** Builds the marker features and makes sure every badge image they use exists in the style. */
+private fun toFeatures(style: Style?, spots: List<Spot>, now: Map<String, NowWind>): FeatureCollection =
     FeatureCollection.fromFeatures(spots.map { s ->
+        val w = now[s.id]
+        val id = badgeId(w)
+        if (style != null && style.getImage(id) == null) {
+            val dir = w?.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
+            style.addImage(id, windBadgeBitmap(w?.speedKn?.roundToInt(), dir, BADGE_PX))
+        }
         Feature.fromGeometry(Point.fromLngLat(s.lon, s.lat)).apply {
             addStringProperty("id", s.id)
             addStringProperty("name", s.name)
-            addStringProperty("src", s.source)
+            addStringProperty("icon", id)
         }
     })
 
@@ -94,7 +126,7 @@ private fun enableLocation(ctx: Context, map: MapLibreMap, style: Style, follow:
 }
 
 @Composable
-fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
+fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit, onLogAt: (String) -> Unit) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val spots = vm.spots
@@ -104,6 +136,9 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
     var style by remember { mutableStateOf<Style?>(null) }
     var granted by remember { mutableStateOf(hasLocationPermission(ctx)) }
     var newSpotAt by remember { mutableStateOf<LatLng?>(null) }
+    var peekId by remember { mutableStateOf<String?>(null) }
+    // Bumped whenever the camera settles, to refresh wind for the spots now in view.
+    var idleTick by remember { mutableStateOf(0) }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         granted = r.values.any { it }
@@ -123,20 +158,13 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
                 val (lat, lon, zoom) = vm.camera ?: DEFAULT_CENTRE
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
                 m.setStyle(Style.Builder().fromUri(STYLE_URL)) { st ->
-                    st.addSource(GeoJsonSource(SRC, toFeatures(emptyList())))
+                    st.addSource(GeoJsonSource(SRC, toFeatures(null, emptyList(), emptyMap())))
                     st.addLayer(
-                        CircleLayer(LAYER_CIRCLE, SRC).withProperties(
-                            PropertyFactory.circleRadius(7f),
-                            PropertyFactory.circleColor(
-                                Expression.match(
-                                    Expression.get("src"),
-                                    Expression.literal(Spot.SOURCE_USER), Expression.color(Color.parseColor("#E65100")),
-                                    Expression.literal(Spot.SOURCE_OSM), Expression.color(Color.parseColor("#2E7D32")),
-                                    Expression.color(Color.parseColor("#0B6E99")),
-                                )
-                            ),
-                            PropertyFactory.circleStrokeColor(Color.WHITE),
-                            PropertyFactory.circleStrokeWidth(2f),
+                        SymbolLayer(LAYER_CIRCLE, SRC).withProperties(
+                            PropertyFactory.iconImage(Expression.get("icon")),
+                            PropertyFactory.iconSize(0.36f),
+                            PropertyFactory.iconAllowOverlap(true),
+                            PropertyFactory.iconIgnorePlacement(true),
                         )
                     )
                     st.addLayer(
@@ -145,11 +173,11 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
                             PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
                             PropertyFactory.textSize(12f),
                             PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                            PropertyFactory.textOffset(arrayOf(0f, 0.9f)),
+                            PropertyFactory.textOffset(arrayOf(0f, 1.5f)),
                             PropertyFactory.textHaloColor(Color.WHITE),
                             PropertyFactory.textHaloWidth(1.5f),
                             PropertyFactory.textOptional(true),
-                        )
+                        ).apply { minZoom = 8f }
                     )
                     style = st
                 }
@@ -158,10 +186,11 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
                     // A finger is fatter than a 7 px dot, so search a box around the tap.
                     val box = RectF(pt.x - 28, pt.y - 28, pt.x + 28, pt.y + 28)
                     val hit = m.queryRenderedFeatures(box, LAYER_CIRCLE).firstOrNull()
-                    hit?.getStringProperty("id")?.let { openSpot(it) }
+                    peekId = hit?.getStringProperty("id")
                     hit != null
                 }
                 m.addOnMapLongClickListener { p -> newSpotAt = p; true }
+                m.addOnCameraIdleListener { idleTick++ }
                 map = m
             }
         }
@@ -190,8 +219,21 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
         }
     }
 
-    LaunchedEffect(style, spots) {
-        style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(spots))
+    val nowSnapshot = vm.nowWind.toMap()
+    LaunchedEffect(style, spots, nowSnapshot) {
+        style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(style, spots, nowSnapshot))
+    }
+    LaunchedEffect(map, spots, idleTick) {
+        val m = map ?: return@LaunchedEffect
+        val b = m.projection.visibleRegion.latLngBounds
+        val centre = b.center
+        m.locationComponent.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
+            ?.let { vm.myLocation = it.latitude to it.longitude }
+        // Only spots on screen, nearest the centre first, so one request covers what is visible.
+        vm.refreshNow(
+            spots.filter { b.contains(LatLng(it.lat, it.lon)) }
+                .sortedBy { (it.lat - centre.latitude).let { d -> d * d } + (it.lon - centre.longitude).let { d -> d * d } }
+        )
     }
     LaunchedEffect(style, granted) {
         val m = map
@@ -205,13 +247,25 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
 
         vm.osmStatus?.let {
             Surface(
-                tonalElevation = 3.dp,
-                shadowElevation = 3.dp,
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 4.dp,
                 modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
-            ) { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) }
+            ) { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge) }
         }
 
-        Column(
+        val peek = peekId?.let { id -> spots.firstOrNull { it.id == id } }
+        if (peek != null) {
+            SpotPeek(
+                vm, peek,
+                onOpen = { openSpot(peek.id) },
+                onLog = { onLogAt(peek.id) },
+                onClose = { peekId = null },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+            )
+        }
+
+        if (peek == null) Column(
             Modifier.align(Alignment.BottomEnd).padding(16.dp),
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -262,5 +316,53 @@ fun MapScreen(vm: MainViewModel, onOpenSpot: (String) -> Unit) {
             },
             dismissButton = { TextButton(onClick = { newSpotAt = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** Summary card shown over the map when a spot is tapped. */
+@Composable
+fun SpotPeek(vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val w = vm.nowWind[spot.id]
+    Surface(
+        modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shadowElevation = 8.dp,
+    ) {
+        Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                WindBadge(w?.speedKn, w?.dirDeg, 56.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (w?.speedKn == null) "Loading wind…"
+                        else "${fmtKn(w.speedKn)} kn, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { " · ${compass(it)}" } ?: ""),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    val rating = w?.dirDeg?.let { d -> spot.seaBearing?.let { shoreRating(d, it) } }
+                    val bits = listOfNotNull(
+                        vm.distanceTo(spot)?.let(::fmtKm),
+                        rating?.label,
+                        w?.speedKn?.let { kn ->
+                            rankKites(vm.kites, vm.sessions, kn).firstOrNull { it.score != null && it.score >= 50 }
+                                ?.let { "Take the ${it.kite.name}" }
+                        },
+                    )
+                    if (bits.isNotEmpty()) {
+                        Text(bits.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                            color = if (rating?.caution == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
+            }
+            Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("Forecast") }
+                OutlinedButton(onClick = onLog, modifier = Modifier.weight(1f)) { Text("Log session") }
+            }
+        }
     }
 }

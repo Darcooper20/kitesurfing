@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,8 +13,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -31,13 +32,14 @@ import org.maplibre.android.MapLibre
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
         MapLibre.getInstance(this)
-        setContent { MaterialTheme { Surface(Modifier.fillMaxSize()) { App() } } }
+        setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App() } } }
     }
 }
 
-private enum class Tab(val label: String) { MAP("Map"), SESSIONS("Sessions"), KITES("Kites") }
+private enum class Tab(val label: String) { MAP("Map"), SPOTS("Spots"), SESSIONS("Sessions"), KITES("Kites") }
 
 @Composable
 private fun App(vm: MainViewModel = viewModel()) {
@@ -71,6 +73,7 @@ private fun App(vm: MainViewModel = viewModel()) {
                             Icon(
                                 when (t) {
                                     Tab.MAP -> Icons.Filled.Map
+                                    Tab.SPOTS -> Icons.Filled.Place
                                     Tab.SESSIONS -> Icons.Filled.History
                                     Tab.KITES -> Icons.Filled.Air
                                 },
@@ -85,7 +88,8 @@ private fun App(vm: MainViewModel = viewModel()) {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it })
+                Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it })
+                Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
                 Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" })
                 Tab.KITES -> KitesScreen(vm)
             }

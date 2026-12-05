@@ -1,6 +1,5 @@
 package com.darcooper.kite.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,16 +14,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,26 +46,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
+import com.darcooper.kite.domain.Agreement
+import com.darcooper.kite.domain.agreement
 import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.compassNames
 import com.darcooper.kite.domain.compassToDeg
-import com.darcooper.kite.domain.dayLabel
-import com.darcooper.kite.domain.hourOf
 import com.darcooper.kite.domain.indexForEpoch
 import com.darcooper.kite.domain.rankKites
 import com.darcooper.kite.domain.shoreRating
-import com.darcooper.kite.domain.tideEvents
-import com.darcooper.kite.domain.timeLabelAt
-import com.darcooper.kite.domain.windArrow
 import com.darcooper.kite.domain.windColor
 import kotlin.math.roundToInt
-
-private fun kn(v: Double?) = v?.roundToInt()?.toString() ?: "–"
-private fun one(v: Double?) = v?.let { "%.1f".format(it) } ?: "–"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,15 +68,33 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
     var editing by remember { mutableStateOf(false) }
     LaunchedEffect(spot.id, spot.lat, spot.lon) { vm.loadConditions(spot) }
     val state = vm.conditions[spot.id]
+    val fav = spot.id in vm.favourites
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(spot.name) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                title = {
+                    Column {
+                        Text(spot.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val sub = listOfNotNull(
+                            vm.distanceTo(spot)?.let(::fmtKm),
+                            when (spot.source) {
+                                Spot.SOURCE_OSM -> "OpenStreetMap"
+                                Spot.SOURCE_SEED -> "Starter spot"
+                                else -> "My spot"
+                            },
+                        ).joinToString(" · ")
+                        Text(sub, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
+                    IconButton(onClick = { vm.toggleFavourite(spot.id) }) {
+                        Icon(
+                            if (fav) Icons.Filled.Star else Icons.Filled.StarBorder, "Favourite",
+                            tint = if (fav) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     IconButton(onClick = { vm.loadConditions(spot, force = true) }) { Icon(Icons.Filled.Refresh, "Refresh") }
                     IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, "Edit spot") }
                 },
@@ -91,33 +105,44 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
             Modifier.padding(pad).padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (spot.approx) {
-                Note("Approximate location. This starter spot was not surveyed. Check it on the map and correct it with the edit button.")
-            }
+            if (spot.approx) Banner("Approximate location, not surveyed.", action = "Fix", onAction = { editing = true })
             if (spot.seaBearing == null) {
-                Note("Sea bearing not set, so onshore and offshore wind cannot be rated. Set it with the edit button.")
+                Banner("Set which way the beach faces to get onshore and offshore warnings.", action = "Set", onAction = { editing = true })
             }
             when (state) {
-                null, LoadState.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.padding(8.dp))
-                    Text("Loading forecast…")
+                null, LoadState.Loading -> Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator()
+                    Text("  Loading forecast…")
                 }
                 is LoadState.Failed -> {
-                    Note("Could not load the forecast: ${state.message}")
-                    Button(onClick = { vm.loadConditions(spot, force = true) }) { Text("Try again") }
+                    Banner("Could not load the forecast: ${state.message}", action = "Retry", onAction = { vm.loadConditions(spot, force = true) })
                 }
                 is LoadState.Ready -> {
-                    NowCard(vm, spot, state.data)
-                    Button(onClick = onLog, modifier = Modifier.fillMaxWidth()) { Text("Log a session here") }
-                    TideCard(state.data)
-                    ForecastTable(spot, state.data)
+                    Hero(vm, spot, state.data)
+                    ModelChips(vm, state.data)
+                    KiteSuggestions(vm, state.data)
+                    Button(onClick = onLog, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Text("  Log a session here")
+                    }
+                    SectionCard("Forecast", trailing = "kn · swipe →") { ForecastGrid(spot, state.data, vm.primaryModel) }
+                    if (state.data.marine != null) {
+                        SectionCard("Tide, next 48 h", trailing = "m above mean sea level") {
+                            TideChart(state.data)
+                            Text(
+                                "From an 8 km ocean model. Timing and height can be well off inside bays and inlets. " +
+                                    "Check official tide tables where it matters.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
-            if (spot.notes.isNotBlank()) Text(spot.notes)
+            if (spot.notes.isNotBlank()) SectionCard("Notes") { Text(spot.notes) }
             Text(
                 "Weather and marine data: Open-Meteo.com (CC BY 4.0). Map: OpenFreeMap, © OpenStreetMap contributors. " +
                     "Forecasts are model output, not observations. Not for navigation.",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
         }
@@ -126,133 +151,90 @@ fun SpotScreen(vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> U
     if (editing) EditSpotDialog(vm, spot, onClose = { editing = false }, onDeleted = { editing = false; onBack() })
 }
 
+/** Headline conditions for the current hour from the chosen model. */
 @Composable
-private fun Note(text: String) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
-        Text(text, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
-    }
-}
-
-@Composable
-private fun NowCard(vm: MainViewModel, spot: Spot, data: SpotConditions) {
+private fun Hero(vm: MainViewModel, spot: Spot, data: SpotConditions) {
     val f = data.forecast
     val i = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis())
-    val best = f.models.firstOrNull()
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Now (forecast)", style = MaterialTheme.typography.titleMedium)
-            if (i < 0 || best == null) {
-                Text("No forecast for the current hour.")
-                return@Column
-            }
-            val speed = best.speedKn.getOrNull(i)
-            val gust = best.gustKn.getOrNull(i)
-            val dir = best.dirDeg.getOrNull(i)
-            Text(
-                "${kn(speed)} kn, gusting ${kn(gust)} kn" + (dir?.let { "  ${windArrow(it)} ${compass(it)}" } ?: ""),
-                style = MaterialTheme.typography.headlineSmall,
-            )
-            if (dir != null && spot.seaBearing != null) {
-                val r = shoreRating(dir, spot.seaBearing)
-                Text(
-                    r.label + if (r.caution) ": wind blows out to sea" else "",
-                    color = if (r.caution) MaterialTheme.colorScheme.error else Color.Unspecified,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            // How far apart the models are right now: a rough confidence signal.
-            val all = f.models.mapNotNull { it.speedKn.getOrNull(i) }
-            if (all.size >= 2) {
-                Text("Models range ${kn(all.min())} to ${kn(all.max())} kn across ${all.size} models")
-            }
-            val m = data.marine
-            val mi = m?.let { indexForEpoch(it.times, f.utcOffsetSec, System.currentTimeMillis()) } ?: -1
-            Text(
-                "Air ${one(f.airTempC.getOrNull(i))} °C" +
-                    "   Water ${one(m?.seaTempC?.getOrNull(mi))} °C" +
-                    "   Waves ${one(m?.waveHeightM?.getOrNull(mi))} m"
-            )
-            if (speed != null && vm.kites.isNotEmpty()) {
-                Text("Your kites at ${kn(speed)} kn", style = MaterialTheme.typography.titleSmall)
-                rankKites(vm.kites, vm.sessions, speed).forEach { k ->
-                    Text("${k.kite.name}: ${k.label}" + (k.score?.let { " ($it/100)" } ?: ""))
+    val model = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull()
+    SectionCard(null) {
+        if (i < 0 || model == null) {
+            Text("No forecast for the current hour.")
+            return@SectionCard
+        }
+        val speed = model.speedKn.getOrNull(i)
+        val gust = model.gustKn.getOrNull(i)
+        val dir = model.dirDeg.getOrNull(i)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("NOW · ${model.model.label.uppercase()}", style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(fmtKn(speed), fontSize = 64.sp, lineHeight = 64.sp, fontWeight = FontWeight.Bold, color = Color(windColor(speed)))
+                    Text(" kn", Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("Gusts ${fmtKn(gust)} kn" + (dir?.let { " · ${compass(it)} ${it.roundToInt()}°" } ?: ""),
+                    style = MaterialTheme.typography.titleMedium)
+                if (dir != null && spot.seaBearing != null) {
+                    val r = shoreRating(dir, spot.seaBearing)
+                    if (r.caution) {
+                        Pill("${r.label} · blows out to sea", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                    } else {
+                        Pill(r.label, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
                 }
             }
+            CompassDial(dir, speed, spot.seaBearing)
+        }
+        val all = f.models.mapNotNull { it.speedKn.getOrNull(i) }
+        agreement(all)?.let { a ->
+            val (bg, fg) = when (a) {
+                Agreement.GOOD -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+                Agreement.FAIR -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                Agreement.POOR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill(a.label, bg, fg)
+                Text("${fmtKn(all.min())} to ${fmtKn(all.max())} kn across ${all.size} models",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        val m = data.marine
+        val mi = m?.let { indexForEpoch(it.times, f.utcOffsetSec, System.currentTimeMillis()) } ?: -1
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatTile("Air", fmtOne(f.airTempC.getOrNull(i)), "°C", Modifier.weight(1f))
+            StatTile("Water", fmtOne(m?.seaTempC?.getOrNull(mi)), "°C", Modifier.weight(1f))
+            StatTile("Waves", fmtOne(m?.waveHeightM?.getOrNull(mi)), "m", Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun TideCard(data: SpotConditions) {
-    val m = data.marine ?: return
-    val nowIdx = indexForEpoch(m.times, data.forecast.utcOffsetSec, System.currentTimeMillis())
-    val events = tideEvents(m.seaLevelM).filter { it.index >= nowIdx }.take(6)
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Tides (modelled)", style = MaterialTheme.typography.titleMedium)
-            if (events.isEmpty()) {
-                Text("No tide data for this location.")
-            } else {
-                events.forEach { e ->
-                    Text("${if (e.high) "High" else "Low "}  ${timeLabelAt(m.times, e.index)}   ${"%+.2f".format(e.heightM)} m")
-                }
-                Text(
-                    "Heights are relative to mean sea level, from an 8 km ocean model. Timing and height can be " +
-                        "well off in bays, inlets and estuaries. Use official tide tables where it matters.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+private fun ModelChips(vm: MainViewModel, data: SpotConditions) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        data.forecast.models.forEach { m ->
+            FilterChip(vm.primaryModel == m.model, { vm.primaryModel = m.model }, { Text(m.model.label) })
         }
     }
 }
 
+/** The quiver ranked for the current wind, from logged sessions. */
 @Composable
-private fun ForecastTable(spot: Spot, data: SpotConditions) {
+private fun KiteSuggestions(vm: MainViewModel, data: SpotConditions) {
     val f = data.forecast
-    val start = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis()).coerceAtLeast(0)
-    // Daylight-ish hours only, from now on.
-    val rows = (start until f.times.size).filter { hourOf(f.times[it]) in 6..21 }
-    val cell = 76.dp
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(vertical = 12.dp)) {
-            Text("Wind by model: speed/gust kn", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
-            Column(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
-                var lastDay = ""
-                rows.forEach { i ->
-                    val day = dayLabel(f.times[i])
-                    if (day != lastDay) {
-                        lastDay = day
-                        Row(Modifier.padding(top = 10.dp, bottom = 2.dp)) {
-                            Text(day, Modifier.width(52.dp + cell), fontWeight = FontWeight.Bold, maxLines = 1)
-                            f.models.drop(1).forEach {
-                                Text(it.model.label, Modifier.width(cell), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("%02d:00".format(hourOf(f.times[i])), Modifier.width(52.dp))
-                        f.models.forEach { m ->
-                            val s = m.speedKn.getOrNull(i)
-                            val d = m.dirDeg.getOrNull(i)
-                            val offshore = d != null && spot.seaBearing != null && shoreRating(d, spot.seaBearing).caution
-                            Text(
-                                if (s == null) "–" else "${kn(s)}/${kn(m.gustKn.getOrNull(i))} ${d?.let(::windArrow) ?: ""}" +
-                                    if (offshore) "!" else "",
-                                Modifier.width(cell).padding(1.dp).background(Color(windColor(s))).padding(vertical = 4.dp),
-                                textAlign = TextAlign.Center,
-                                color = Color.Black,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
+    val i = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis())
+    val model = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull()
+    val speed = model?.speedKn?.getOrNull(i) ?: return
+    if (vm.kites.isEmpty()) return
+    SectionCard("Your kites at ${fmtKn(speed)} kn") {
+        rankKites(vm.kites, vm.sessions, speed).forEach { k ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(k.kite.name, Modifier.width(96.dp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                ScoreBar(k.score, Modifier.weight(1f))
+                Text(k.label, Modifier.width(112.dp), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
-            Text(
-                "First column is Open-Meteo's best-match blend. Arrows show where the wind blows to. " +
-                    "\"!\" marks offshore or cross-offshore wind.",
-                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }

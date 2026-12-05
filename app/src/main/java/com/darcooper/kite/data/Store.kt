@@ -1,6 +1,7 @@
 package com.darcooper.kite.data
 
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.io.File
 
@@ -20,6 +21,9 @@ class Store(private val dir: File) {
 
     fun loadSessions(): List<Session> = read("sessions.json", Session.serializer())
     fun saveSessions(v: List<Session>) = write("sessions.json", Session.serializer(), v)
+
+    fun loadFavourites(): Set<String> = read("favourites.json", String.serializer()).toSet()
+    fun saveFavourites(v: Set<String>) = write("favourites.json", String.serializer(), v.toList())
 
     private fun <T> read(name: String, s: kotlinx.serialization.KSerializer<T>): List<T> {
         val f = File(dir, name)

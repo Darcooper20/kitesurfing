@@ -1,0 +1,350 @@
+package com.darcooper.kite.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.darcooper.kite.data.Forecast
+import com.darcooper.kite.data.Marine
+import com.darcooper.kite.data.Session
+import com.darcooper.kite.data.Spot
+import com.darcooper.kite.data.SpotConditions
+import com.darcooper.kite.data.WindModel
+import com.darcooper.kite.domain.KiteRange
+import com.darcooper.kite.domain.dayLabel
+import com.darcooper.kite.domain.hourOf
+import com.darcooper.kite.domain.indexForEpoch
+import com.darcooper.kite.domain.shoreRating
+import com.darcooper.kite.domain.tideEvents
+import com.darcooper.kite.domain.timeLabelAt
+import com.darcooper.kite.domain.windColor
+import android.graphics.Paint
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Compass showing where the wind comes from and, when the beach bearing is known,
+ * which half is sea (blue) and which is land (sand).
+ */
+@Composable
+fun CompassDial(windFrom: Double?, kn: Double?, seaBearing: Int?, size: Dp = 124.dp) {
+    val onSurface = MaterialTheme.colorScheme.onSurfaceVariant
+    val ring = MaterialTheme.colorScheme.outline
+    val sea = Color(0xFF2979B8)
+    val land = Color(0xFFC9A66B)
+    Canvas(Modifier.size(size)) {
+        val r = this.size.minDimension / 2
+        val ringR = r * 0.80f
+        val stroke = r * 0.09f
+        if (seaBearing != null) {
+            // Compose angles start at 3 o'clock; compass bearings start at 12.
+            val start = seaBearing - 90f - 90f
+            val box = Size(ringR * 2, ringR * 2)
+            val tl = Offset(center.x - ringR, center.y - ringR)
+            drawArc(sea, start, 180f, false, tl, box, style = Stroke(stroke, cap = StrokeCap.Butt))
+            drawArc(land, start + 180f, 180f, false, tl, box, style = Stroke(stroke, cap = StrokeCap.Butt))
+        } else {
+            drawCircle(ring, ringR, style = Stroke(stroke))
+        }
+        val p = textPaint(onSurface.toArgb(), r * 0.2f, bold = true)
+        listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0).forEach { (l, deg) ->
+            val a = Math.toRadians(deg - 90)
+            drawLabel(l, center.x + (r * 0.95f * cos(a)).toFloat(), center.y + (r * 0.95f * sin(a)).toFloat(), p)
+        }
+        if (windFrom != null) drawWindArrow(windFrom.toFloat(), center, ringR * 1.25f, Color(windColor(kn)))
+    }
+}
+
+private class GridRow(val label: String, val height: Dp)
+
+/**
+ * Hour-by-hour forecast table. Columns are daylight hours from now on; rows are the chosen
+ * model's wind, gust and direction, then every other model for comparison, then air, waves and tide.
+ * Drawn on one canvas so five days of cells scroll smoothly.
+ */
+@Composable
+fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
+    val f: Forecast = data.forecast
+    val now = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis()).coerceAtLeast(0)
+    val cols = remember(f, now) { (now until f.times.size).filter { hourOf(f.times[it]) in 6..21 } }
+    if (cols.isEmpty() || f.models.isEmpty()) return
+    val main = f.models.firstOrNull { it.model == primary } ?: f.models.first()
+    val others = f.models.filter { it !== main }
+    val marine: Marine? = data.marine
+    val marineAt = remember(marine) { marine?.times?.withIndex()?.associate { it.value to it.index } ?: emptyMap() }
+    val tideRange = remember(marine) {
+        val v = marine?.seaLevelM?.filterNotNull().orEmpty()
+        if (v.isEmpty()) null else v.min() to v.max()
+    }
+
+    val rows = buildList {
+        add(GridRow("", 24.dp))
+        add(GridRow("Hour", 20.dp))
+        add(GridRow("${main.model.label} kn", 32.dp))
+        add(GridRow("Gust", 26.dp))
+        add(GridRow("Dir", 28.dp))
+        others.forEach { add(GridRow(it.model.label, 22.dp)) }
+        add(GridRow("Air °C", 24.dp))
+        if (marine != null) {
+            add(GridRow("Wave m", 22.dp))
+            add(GridRow("Tide m", 22.dp))
+        }
+    }
+    val cellW = 36.dp
+    val total = rows.fold(0.dp) { a, r -> a + r.height }
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val line = MaterialTheme.colorScheme.outlineVariant
+    val err = MaterialTheme.colorScheme.error
+    val tideLo = MaterialTheme.colorScheme.surfaceContainerHighest
+    val tideHi = Color(0xFF2979B8)
+
+    Row {
+        Column(Modifier.width(58.dp)) {
+            rows.forEach { r ->
+                Box(Modifier.height(r.height), contentAlignment = Alignment.CenterStart) {
+                    Text(r.label, style = MaterialTheme.typography.labelSmall, color = dim, maxLines = 1)
+                }
+            }
+        }
+        Box(Modifier.horizontalScroll(rememberScrollState())) {
+            Canvas(Modifier.size(cellW * cols.size, total)) {
+                val w = cellW.toPx()
+                val gap = 1.dp.toPx()
+                val radius = CornerRadius(4.dp.toPx())
+                val black = android.graphics.Color.BLACK
+                val big = textPaint(black, 14.dp.toPx(), bold = true)
+                val mid = textPaint(black, 12.dp.toPx())
+                val small = textPaint(black, 11.dp.toPx())
+                val plain = textPaint(onSurface.toArgb(), 11.dp.toPx())
+                val faint = textPaint(dim.toArgb(), 10.dp.toPx())
+                val dayPaint = textPaint(onSurface.toArgb(), 12.dp.toPx(), bold = true, align = Paint.Align.LEFT)
+
+                fun cell(x: Float, y: Float, h: Float, c: Color) =
+                    drawRoundRect(c, Offset(x + gap, y + gap), Size(w - 2 * gap, h - 2 * gap), radius)
+
+                var lastDay = ""
+                cols.forEachIndexed { ci, i ->
+                    val x = ci * w
+                    val cx = x + w / 2
+                    var y = 0f
+                    var ri = 0
+                    fun next(): Pair<Float, Float> {
+                        val h = rows[ri++].height.toPx()
+                        val top = y
+                        y += h
+                        return top to h
+                    }
+
+                    // Day header and divider.
+                    val (dTop, dH) = next()
+                    val day = dayLabel(f.times[i])
+                    if (day != lastDay) {
+                        lastDay = day
+                        if (ci > 0) drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                        drawLabel(day, x + 4.dp.toPx(), dTop + dH / 2, dayPaint)
+                    }
+                    val (hTop, hH) = next()
+                    drawLabel("%02d".format(hourOf(f.times[i])), cx, hTop + hH / 2, faint)
+
+                    val s = main.speedKn.getOrNull(i)
+                    val (wTop, wH) = next()
+                    cell(x, wTop, wH, Color(windColor(s)))
+                    drawLabel(fmtKn(s), cx, wTop + wH / 2, big)
+
+                    val g = main.gustKn.getOrNull(i)
+                    val (gTop, gH) = next()
+                    cell(x, gTop, gH, Color(windColor(g)))
+                    drawLabel(fmtKn(g), cx, gTop + gH / 2, mid)
+
+                    val d = main.dirDeg.getOrNull(i)
+                    val (aTop, aH) = next()
+                    if (d != null) {
+                        val offshore = spot.seaBearing != null && shoreRating(d, spot.seaBearing).caution
+                        drawWindArrow(d.toFloat(), Offset(cx, aTop + aH / 2), aH * 0.72f, if (offshore) err else onSurface)
+                    }
+
+                    others.forEach { m ->
+                        val v = m.speedKn.getOrNull(i)
+                        val (t, h) = next()
+                        if (v != null) {
+                            cell(x, t, h, Color(windColor(v)))
+                            drawLabel(fmtKn(v), cx, t + h / 2, small)
+                        }
+                    }
+
+                    val (tTop, tH) = next()
+                    drawLabel(f.airTempC.getOrNull(i)?.roundToInt()?.toString() ?: "", cx, tTop + tH / 2, plain)
+
+                    if (marine != null) {
+                        val mi = marineAt[f.times[i]] ?: -1
+                        val (vTop, vH) = next()
+                        drawLabel(marine.waveHeightM.getOrNull(mi)?.let { "%.1f".format(it) } ?: "", cx, vTop + vH / 2, plain)
+                        val lvl = marine.seaLevelM.getOrNull(mi)
+                        val (lTop, lH) = next()
+                        if (lvl != null && tideRange != null) {
+                            val span = (tideRange.second - tideRange.first).takeIf { it > 0 } ?: 1.0
+                            cell(x, lTop, lH, lerp(tideLo, tideHi, ((lvl - tideRange.first) / span).toFloat()))
+                            drawLabel("%.1f".format(lvl), cx, lTop + lH / 2, plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Tide curve for the next 48 hours with highs and lows labelled. */
+@Composable
+fun TideChart(data: SpotConditions, modifier: Modifier = Modifier) {
+    val m = data.marine ?: return
+    val start = indexForEpoch(m.times, data.forecast.utcOffsetSec, System.currentTimeMillis()).coerceAtLeast(0)
+    val end = minOf(m.times.size - 1, start + 48)
+    val pts = (start..end).mapNotNull { i -> m.seaLevelM.getOrNull(i)?.let { i to it } }
+    if (pts.size < 4) return
+    val events = tideEvents(m.seaLevelM).filter { it.index >= start && it.index <= end }
+    val lo = pts.minOf { it.second }
+    val hi = pts.maxOf { it.second }
+    val curve = Color(0xFF4FC3F7)
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val grid = MaterialTheme.colorScheme.outlineVariant
+
+    Canvas(modifier.fillMaxWidth().height(176.dp)) {
+        // Room above the curve for high-water labels and below it for low-water labels plus the axis.
+        val padTop = 30.dp.toPx()
+        val padBottom = 46.dp.toPx()
+        val h = size.height - padTop - padBottom
+        val span = (hi - lo).takeIf { it > 0.01 } ?: 1.0
+        fun x(i: Double) = ((i - start) / (end - start).coerceAtLeast(1) * size.width).toFloat()
+        fun y(v: Double) = (padTop + h - (v - lo) / span * h).toFloat()
+
+        val axis = textPaint(dim.toArgb(), 10.dp.toPx())
+        // A tick every 6 hours, with the day name at midnight.
+        (start..end).forEach { i ->
+            val hr = hourOf(m.times[i])
+            if (hr % 6 == 0) {
+                drawLine(grid, Offset(x(i.toDouble()), padTop), Offset(x(i.toDouble()), padTop + h),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
+                val label = if (hr == 0) dayLabel(m.times[i]).take(3) else "%02d".format(hr)
+                if (x(i.toDouble()) > 12.dp.toPx() && x(i.toDouble()) < size.width - 12.dp.toPx()) {
+                    drawLabel(label, x(i.toDouble()), size.height - 8.dp.toPx(), axis)
+                }
+            }
+        }
+
+        val path = Path()
+        pts.forEachIndexed { n, (i, v) -> if (n == 0) path.moveTo(x(i.toDouble()), y(v)) else path.lineTo(x(i.toDouble()), y(v)) }
+        val fill = Path().apply {
+            addPath(path)
+            lineTo(x(pts.last().first.toDouble()), padTop + h)
+            lineTo(x(pts.first().first.toDouble()), padTop + h)
+            close()
+        }
+        drawPath(fill, Brush.verticalGradient(listOf(curve.copy(alpha = 0.35f), curve.copy(alpha = 0.02f)), padTop, padTop + h))
+        drawPath(path, curve, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+
+        val label = textPaint(onSurface.toArgb(), 10.5.dp.toPx(), bold = true)
+        events.forEach { e ->
+            val ex = x(e.index).coerceIn(34.dp.toPx(), size.width - 34.dp.toPx())
+            val ey = y(e.heightM)
+            drawCircle(curve, 3.5.dp.toPx(), Offset(x(e.index), ey))
+            val time = timeLabelAt(m.times, e.index)?.takeLast(5) ?: ""
+            val text = "$time  ${"%+.1f".format(e.heightM)}m"
+            drawLabel(text, ex, if (e.high) ey - 12.dp.toPx() else ey + 13.dp.toPx(), label)
+        }
+    }
+}
+
+private const val RANGE_MIN_KN = 5f
+private const val RANGE_MAX_KN = 45f
+
+/**
+ * A kite's learned wind range on a 5 to 45 kn axis: the usable span in wind colours, a marker at
+ * the ideal wind, and a dot for every logged session coloured by how it felt.
+ */
+@Composable
+fun RangeBar(range: KiteRange, sessions: List<Session>, modifier: Modifier = Modifier, markerKn: Float? = null) {
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Canvas(modifier.fillMaxWidth().height(58.dp)) {
+        val barTop = 6.dp.toPx()
+        val barH = 16.dp.toPx()
+        fun x(kn: Float) = ((kn.coerceIn(RANGE_MIN_KN, RANGE_MAX_KN) - RANGE_MIN_KN) / (RANGE_MAX_KN - RANGE_MIN_KN)) * size.width
+        val r = CornerRadius(barH / 2)
+        drawRoundRect(track, Offset(0f, barTop), Size(size.width, barH), r)
+
+        val lo = range.lowKn?.toFloat()
+        val hi = range.highKn?.toFloat()
+        if (lo != null && hi != null) {
+            val left = x(lo)
+            // Keep a visible sliver even when low and high coincide.
+            val right = maxOf(x(hi), left + barH)
+            val stops = (0..8).map { n ->
+                val kn = lo + (hi - lo) * n / 8f
+                Color(windColor(kn.toDouble()))
+            }
+            drawRoundRect(Brush.horizontalGradient(stops, left, right), Offset(left, barTop), Size(right - left, barH), r)
+            range.sweetKn?.let {
+                val sx = x(it.toFloat())
+                drawLine(Color.Black, Offset(sx, barTop + 2.dp.toPx()), Offset(sx, barTop + barH - 2.dp.toPx()), 3.dp.toPx(), StrokeCap.Round)
+            }
+        }
+        if (markerKn != null) {
+            val mx = x(markerKn)
+            drawLine(onSurface, Offset(mx, 0f), Offset(mx, barTop + barH + 6.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
+        }
+        // Session dots.
+        val dotY = barTop + barH + 10.dp.toPx()
+        sessions.forEach { s -> drawCircle(powerColor(s.power), 3.5.dp.toPx(), Offset(x(s.windKn.toFloat()), dotY)) }
+        // Axis.
+        val axis = textPaint(dim.toArgb(), 10.dp.toPx())
+        listOf(10, 20, 30, 40).forEach { kn -> drawLabel(kn.toString(), x(kn.toFloat()), size.height - 6.dp.toPx(), axis) }
+    }
+}
+
+/** Thin bar from 0 to 100 for a suitability score. */
+@Composable
+fun ScoreBar(score: Int?, modifier: Modifier = Modifier) {
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    val fill = when {
+        score == null -> track
+        score >= 75 -> Color(0xFF6DD49A)
+        score >= 50 -> Color(0xFFE6E04A)
+        score >= 25 -> Color(0xFFF6B33C)
+        else -> Color(0xFFE8453C)
+    }
+    Canvas(modifier.height(6.dp)) {
+        val r = CornerRadius(size.height / 2)
+        drawRoundRect(track, size = size, cornerRadius = r)
+        if (score != null) drawRoundRect(fill, size = Size(size.width * score / 100f, size.height), cornerRadius = r)
+    }
+}
+

@@ -5,6 +5,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val robolectricRuntime: Configuration by configurations.creating
+val robolectricRuntimeDir = tasks.register<Copy>("robolectricRuntimeDir") {
+    from(robolectricRuntime)
+    into(layout.buildDirectory.dir("robolectric-runtime"))
+}
+
 android {
     namespace = "com.darcooper.kite"
     compileSdk = 35
@@ -13,8 +19,8 @@ android {
         applicationId = "com.darcooper.kite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
     buildTypes {
         release { isMinifyEnabled = false }
@@ -25,7 +31,19 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-    testOptions { unitTests.isReturnDefaultValues = true }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Screenshot tests write PNGs to app/build/shots.
+            it.systemProperty("roborazzi.test.record", "true")
+            // Robolectric's own downloader ignores some proxies, so Gradle fetches its Android runtime.
+            it.dependsOn(robolectricRuntimeDir)
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", robolectricRuntimeDir.get().destinationDir.absolutePath)
+            it.maxHeapSize = "2g"
+        }
+    }
 }
 
 dependencies {
@@ -42,4 +60,12 @@ dependencies {
     implementation("org.maplibre.gl:android-sdk:11.11.0")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.15.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.46.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.46.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test:core:1.6.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    // Must match the SDK in ScreenshotTest's @Config (34).
+    robolectricRuntime("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") { isTransitive = false }
 }

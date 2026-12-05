@@ -37,6 +37,31 @@ object OpenMeteo {
         SpotConditions(forecast, marine, System.currentTimeMillis())
     }
 
+    /** Most locations to ask for in one current-wind request. */
+    const val MAX_BATCH = 40
+
+    fun currentUrl(points: List<Pair<Double, Double>>): String =
+        "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
+            "&longitude=" + points.joinToString(",") { it.second.toString() } +
+            "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn"
+
+    /** Current best-match wind for several points in one request, in the order given. */
+    suspend fun fetchCurrent(points: List<Pair<Double, Double>>): List<NowWind> = withContext(Dispatchers.IO) {
+        parseCurrent(httpGet(currentUrl(points)), System.currentTimeMillis())
+    }
+
+    /** Open-Meteo returns one object for a single point and an array for several. */
+    fun parseCurrent(body: String, nowMs: Long): List<NowWind> {
+        val root = Json.parseToJsonElement(body)
+        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
+        return items.map { o ->
+            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+            val c = o["current"]?.jsonObject
+            fun d(k: String) = c?.get(k)?.takeIf { it !is JsonNull }?.jsonPrimitive?.doubleOrNull
+            NowWind(d("wind_speed_10m"), d("wind_gusts_10m"), d("wind_direction_10m"), nowMs)
+        }
+    }
+
     fun parseForecast(body: String): Forecast {
         val root = parseRoot(body)
         val hourly = root["hourly"]!!.jsonObject

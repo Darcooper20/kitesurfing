@@ -113,4 +113,9 @@ fun rankKites(kites: List<Kite>, sessions: List<Session>, windKn: Double): List<
         val p = predictedPower(r, windKn)
         val score = p?.let { (100 - 50 * abs(it)).toInt().coerceIn(0, 100) }
         KiteSuitability(k, r, p, score, p?.let(::powerLabel) ?: "No sessions yet")
-    }.sortedWith(compareByDescending<KiteSuitability> { it.score ?: -1 }.thenBy { it.kite.sizeM2 })
+    }.sortedWith(
+        compareByDescending<KiteSuitability> { it.score ?: -1 }
+            // Among kites that all score zero, the least wrong one comes first.
+            .thenBy { it.predictedPower?.let(::abs) ?: Double.MAX_VALUE }
+            .thenBy { it.kite.sizeM2 }
+    )

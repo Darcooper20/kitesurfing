@@ -14,7 +14,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,64 +25,84 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.darcooper.kite.data.Kite
 import com.darcooper.kite.domain.KiteRange
-import com.darcooper.kite.domain.learnRange
+import com.darcooper.kite.domain.KiteSuitability
 import com.darcooper.kite.domain.rankKites
+import com.darcooper.kite.domain.windColor
 import kotlin.math.roundToInt
 
 @Composable
 fun KitesScreen(vm: MainViewModel) {
+    var wind by rememberSaveable { mutableFloatStateOf(20f) }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(4.dp))
-        Text("Your kites", style = MaterialTheme.typography.titleLarge)
-        if (vm.kites.isEmpty()) Text("Add the kites you own. Ranges appear as you log sessions.")
-        vm.kites.forEach { KiteCard(vm, it) }
+        if (vm.kites.isEmpty()) {
+            Text("Your quiver", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Text("Add the kites you own. As you log sessions, each one gets a wind range learned from how it actually felt.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            SectionCard(null) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("Which kite at ", style = MaterialTheme.typography.titleMedium)
+                    Text("${wind.roundToInt()}", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                        color = Color(windColor(wind.toDouble())))
+                    Text(" kn?", style = MaterialTheme.typography.titleMedium)
+                }
+                Slider(wind, { wind = it }, valueRange = 8f..45f)
+            }
+            // Best match for the chosen wind first.
+            rankKites(vm.kites, vm.sessions, wind.roundToInt().toDouble()).forEach { KiteCard(vm, it, wind) }
+        }
         AddKite(vm)
-        if (vm.kites.isNotEmpty()) WhichKite(vm)
         Text(
-            "How ranges are learned: with 3 or more sessions spread over at least 3 kn, a straight line is fitted " +
-                "through wind against how the kite felt. \"Usable\" runs from underpowered to powered up. With fewer " +
-                "sessions the range is simply the span of sessions that felt acceptable. Expect it to shift as you " +
-                "log more, and to be wrong if the wind numbers are forecast guesses.",
-            style = MaterialTheme.typography.bodySmall,
+            "Bars show the usable range, the black tick is the ideal wind, and each dot is a logged session " +
+                "(blue underpowered, green ideal, red overpowered). With 3 or more sessions spread over at least 3 kn " +
+                "a line is fitted; before that the range is just the span of sessions that felt fine. It will shift " +
+                "as you log more, and it is only as accurate as the wind numbers you record.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(16.dp))
     }
 }
 
 @Composable
-private fun KiteCard(vm: MainViewModel, kite: Kite) {
-    val r = learnRange(kite.id, vm.sessions)
-    Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(kite.name, style = MaterialTheme.typography.titleMedium)
-                when (r.method) {
-                    KiteRange.Method.INSUFFICIENT -> Text(
-                        if (r.sessions == 0) "No sessions logged yet."
-                        else "${r.sessions} session(s), none felt usable yet. Log more."
-                    )
-                    else -> {
-                        Text("Usable ${r.lowKn!!.roundToInt()} to ${r.highKn!!.roundToInt()} kn, ideal about ${r.sweetKn!!.roundToInt()} kn")
-                        Text(
-                            if (r.method == KiteRange.Method.FIT) "Fitted from ${r.sessions} sessions"
-                            else "Rough: span of ${r.sessions} session(s), not enough spread to fit yet",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
+private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float) {
+    val r = k.range
+    val mine = vm.sessions.filter { it.kiteId == k.kite.id }
+    SectionCard(null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(k.kite.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            if (k.predictedPower != null) {
+                Pill(k.label, powerColor(k.predictedPower.roundToInt().coerceIn(-2, 2)), Color.Black)
             }
-            IconButton(onClick = { vm.deleteKite(kite.id) }) { Icon(Icons.Filled.Delete, "Delete kite") }
+            IconButton(onClick = { vm.deleteKite(k.kite.id) }) {
+                Icon(Icons.Filled.Delete, "Delete kite", tint = MaterialTheme.colorScheme.outline)
+            }
         }
+        RangeBar(r, mine, markerKn = wind)
+        Text(
+            when (r.method) {
+                KiteRange.Method.INSUFFICIENT ->
+                    if (r.sessions == 0) "No sessions yet. Log one to start learning this kite."
+                    else "${r.sessions} session(s) logged, none felt usable yet."
+                KiteRange.Method.FIT ->
+                    "Usable ${r.lowKn!!.roundToInt()} to ${r.highKn!!.roundToInt()} kn · ideal ${r.sweetKn!!.roundToInt()} kn · fitted from ${r.sessions} sessions"
+                KiteRange.Method.OBSERVED ->
+                    "About ${r.lowKn!!.roundToInt()} to ${r.highKn!!.roundToInt()} kn · rough, from ${r.sessions} session(s)"
+            },
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -92,38 +111,22 @@ private fun AddKite(vm: MainViewModel) {
     var size by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     val v = size.toDoubleOrNull()?.takeIf { it in 1.0..25.0 }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Add a kite", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    size, { size = it }, label = { Text("Size m²") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.weight(2f))
-            }
-            Button(
-                enabled = v != null,
-                onClick = {
-                    val label = kiteLabel(v!!)
-                    vm.addKite(if (name.isBlank()) label else "$label ${name.trim()}", v)
-                    size = ""; name = ""
-                },
-            ) { Text("Add") }
+    SectionCard("Add a kite") {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                size, { size = it }, label = { Text("m²") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
+            )
+            OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.weight(2f))
         }
-    }
-}
-
-@Composable
-private fun WhichKite(vm: MainViewModel) {
-    var wind by remember { mutableFloatStateOf(20f) }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Which kite at ${wind.roundToInt()} kn?", style = MaterialTheme.typography.titleMedium)
-            Slider(wind, { wind = it }, valueRange = 8f..45f)
-            rankKites(vm.kites, vm.sessions, wind.roundToInt().toDouble()).forEachIndexed { i, k ->
-                Text("${i + 1}. ${k.kite.name}: ${k.label}" + (k.score?.let { " ($it/100)" } ?: ""))
-            }
-        }
+        Button(
+            enabled = v != null,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                val label = kiteLabel(v!!)
+                vm.addKite(if (name.isBlank()) label else "$label ${name.trim()}", v)
+                size = ""; name = ""
+            },
+        ) { Text("Add kite") }
     }
 }

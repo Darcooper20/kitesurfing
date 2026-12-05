@@ -8,6 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.darcooper.kite.data.Kite
+import com.darcooper.kite.data.NowWind
+import com.darcooper.kite.data.WindModel
+import com.darcooper.kite.domain.distanceKm
 import com.darcooper.kite.data.OpenMeteo
 import com.darcooper.kite.data.Overpass
 import com.darcooper.kite.data.SeedSpots
@@ -35,7 +38,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val spots: List<Spot> get() = mergeSpots(SeedSpots.all, osmSpots, userSpots)
 
+    var favourites by mutableStateOf(store.loadFavourites()); private set
+
     val conditions = mutableStateMapOf<String, LoadState>()
+
+    /** Current wind per spot id, for map badges and the spot list. */
+    val nowWind = mutableStateMapOf<String, NowWind>()
+    private var nowLoading = false
+
+    /** Model shown in the headline numbers and the main forecast rows. */
+    var primaryModel by mutableStateOf(WindModel.BEST)
+
+    /** Last GPS fix (lat, lon), if any. */
+    var myLocation by mutableStateOf<Pair<Double, Double>?>(null)
+
+    fun distanceTo(spot: Spot): Double? = myLocation?.let { distanceKm(it.first, it.second, spot.lat, spot.lon) }
+
+    fun toggleFavourite(id: String) {
+        favourites = if (id in favourites) favourites - id else favourites + id
+        store.saveFavourites(favourites)
+    }
+
+    /** Fetches current wind for those of [wanted] that are missing or stale, in one request. */
+    fun refreshNow(wanted: List<Spot>) {
+        if (nowLoading) return
+        val t = System.currentTimeMillis()
+        val need = wanted.filter { s -> nowWind[s.id]?.let { t - it.fetchedAtMs > NOW_CACHE_MS } ?: true }
+            .take(OpenMeteo.MAX_BATCH)
+        if (need.isEmpty()) return
+        nowLoading = true
+        viewModelScope.launch {
+            runCatching { OpenMeteo.fetchCurrent(need.map { it.lat to it.lon }) }
+                .onSuccess { r -> need.zip(r).forEach { (s, w) -> nowWind[s.id] = w } }
+            nowLoading = false
+        }
+    }
     var osmStatus by mutableStateOf<String?>(null)
 
     /** Last map camera (lat, lon, zoom), kept so the map reopens where it was left. */
@@ -57,7 +94,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveSpot(spot: Spot) {
         // Moving a spot makes its cached forecast wrong.
         val old = spots.firstOrNull { it.id == spot.id }
-        if (old != null && (old.lat != spot.lat || old.lon != spot.lon)) conditions.remove(spot.id)
+        if (old != null && (old.lat != spot.lat || old.lon != spot.lon)) {
+            conditions.remove(spot.id)
+            nowWind.remove(spot.id)
+        }
         userSpots = userSpots.filter { it.id != spot.id } + spot
         store.saveUserSpots(userSpots)
     }
@@ -116,5 +156,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val CACHE_MS = 30 * 60 * 1000L
+        const val NOW_CACHE_MS = 20 * 60 * 1000L
     }
 }

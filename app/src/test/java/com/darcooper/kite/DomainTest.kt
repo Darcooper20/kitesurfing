@@ -209,3 +209,44 @@ class DomainTest {
         dir.deleteRecursively()
     }
 }
+
+class UxDomainTest {
+    @Test fun parsesCurrentWindForOneOrManyPoints() {
+        val one = """{"current":{"wind_speed_10m":12.4,"wind_gusts_10m":18.0,"wind_direction_10m":210}}"""
+        val many = """[{"current":{"wind_speed_10m":12.4,"wind_gusts_10m":18.0,"wind_direction_10m":210}},
+            {"current":{"wind_speed_10m":null,"wind_gusts_10m":22.1,"wind_direction_10m":45}}]"""
+        assertEquals(1, OpenMeteo.parseCurrent(one, 5).size)
+        val r = OpenMeteo.parseCurrent(many, 5)
+        assertEquals(2, r.size)
+        assertEquals(12.4, r[0].speedKn!!, 1e-9)
+        assertNull(r[1].speedKn)
+        assertEquals(45.0, r[1].dirDeg!!, 1e-9)
+        assertEquals(5L, r[0].fetchedAtMs)
+    }
+
+    @Test fun currentUrlKeepsPointOrder() {
+        val url = OpenMeteo.currentUrl(listOf(-37.86 to 144.97, 19.76 to -70.43))
+        assertTrue(url.contains("latitude=-37.86,19.76"))
+        assertTrue(url.contains("longitude=144.97,-70.43"))
+        assertTrue(url.contains("wind_speed_unit=kn"))
+    }
+
+    @Test fun windColourScaleIsContinuousAndClamped() {
+        assertEquals(0xFFDCE6ECL, com.darcooper.kite.domain.windColor(0.0))
+        assertEquals(0xFF8E3CC8L, com.darcooper.kite.domain.windColor(80.0))
+        assertEquals(0xFFE6E04AL, com.darcooper.kite.domain.windColor(19.0))
+        // Half way between two stops is a blend, not either stop.
+        val mid = com.darcooper.kite.domain.windColor(21.0)
+        assertTrue(mid != 0xFFE6E04AL && mid != 0xFFF6B33CL)
+        assertEquals(0xFFL, mid shr 24)
+    }
+
+    @Test fun distanceAndAgreement() {
+        // Melbourne to Sydney is roughly 713 km.
+        assertEquals(713.0, com.darcooper.kite.domain.distanceKm(-37.8136, 144.9631, -33.8688, 151.2093), 8.0)
+        assertEquals(0.0, com.darcooper.kite.domain.distanceKm(1.0, 2.0, 1.0, 2.0), 1e-9)
+        assertNull(com.darcooper.kite.domain.agreement(listOf(12.0)))
+        assertEquals(com.darcooper.kite.domain.Agreement.GOOD, com.darcooper.kite.domain.agreement(listOf(14.0, 17.0)))
+        assertEquals(com.darcooper.kite.domain.Agreement.POOR, com.darcooper.kite.domain.agreement(listOf(10.0, 22.0)))
+    }
+}

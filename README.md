@@ -27,6 +27,8 @@ Needs JDK 17+ and the Android SDK (platform 35).
 - Tides come from an 8 km ocean model relative to mean sea level. They are not tide-table
   quality, especially inside bays. Not for navigation.
 - Wind shadow is not implemented yet.
+- The map screen itself cannot be rendered off-device; the other screens are checked by screenshot tests
+  (`./gradlew :app:testDebugUnitTest` writes PNGs with synthetic data to `app/build/shots`).
 - Free Open-Meteo access is for non-commercial use only.
 
 ## Data and attribution
