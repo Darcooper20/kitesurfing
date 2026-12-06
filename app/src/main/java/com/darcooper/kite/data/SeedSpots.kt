@@ -28,6 +28,10 @@ object SeedSpots {
         s("vic-rosebud", "Rosebud", -38.3556, 144.8993, "AU-VIC", 340),                      // web, 150 m
         s("vic-inverloch", "Inverloch", -38.6480, 145.7100, "AU-VIC"),                       // memory, 40 m
         s("vic-sandypoint", "Sandy Point (Shallow Inlet)", -38.8407, 146.1522, "AU-VIC"),    // web, 220 m
+        // Corner Inlet side of Yanakie, north of the Foley Road boat ramp. Pin placed on the tip of the
+        // spit from terrain tiles (no published coordinates found); water lies north and east, so no
+        // single beach direction is set.
+        s("vic-duckpoint", "Duck Point (Yanakie)", -38.8035, 146.2705, "AU-VIC"),
         // Australia: other states
         s("wa-safetybay", "Safety Bay", -32.3076, 115.7136, "AU", 186),                      // web, 230 m
         s("wa-woodman", "Woodman Point", -32.1350, 115.7451, "AU"),                          // web (headland, not the launch)
