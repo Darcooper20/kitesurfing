@@ -27,6 +27,19 @@ data class Spot(
     }
 }
 
+/**
+ * A note pinned to the map by the user: a hazard, a no-kite zone, a launch or parking.
+ * These are the user's own notes, not official zones.
+ */
+@Serializable
+data class MapMarker(val id: String, val lat: Double, val lon: Double, val type: String, val note: String = "") {
+    companion object {
+        /** Type key to label. */
+        val TYPES = listOf("hazard" to "Hazard", "nokite" to "No-kite zone", "launch" to "Launch", "parking" to "Parking", "note" to "Note")
+        fun label(type: String) = TYPES.firstOrNull { it.first == type }?.second ?: "Note"
+    }
+}
+
 @Serializable
 data class Kite(val id: String, val name: String, val sizeM2: Double)
 
@@ -159,6 +172,7 @@ data class Backup(
     val sessions: List<Session> = emptyList(),
     val favourites: List<String> = emptyList(),
     val settings: Settings = Settings(),
+    val markers: List<MapMarker> = emptyList(),
 )
 
 /**

@@ -33,6 +33,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Switch
+import com.darcooper.kite.data.MapMarker
+import com.darcooper.kite.domain.Wash
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.sources.GeoJsonOptions
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Terrain
@@ -104,6 +117,26 @@ private const val WIND_SRC = "wind"
 private const val WIND_LAYER = "wind-wash"
 private const val SHADOW_SRC = "shadow"
 private const val SHADOW_LAYER = "shadow-wash"
+private const val SAT_SRC = "satellite"
+private const val SAT_LAYER = "satellite-raster"
+private const val CLUSTER_LAYER = "spots-cluster"
+private const val CLUSTER_COUNT = "spots-cluster-count"
+private const val STATION_SRC = "stations"
+private const val STATION_LAYER = "stations-icon"
+private const val MARK_SRC = "marks"
+private const val MARK_LAYER = "marks-icon"
+private const val PROBE_SRC = "probe"
+private const val PROBE_LAYER = "probe-ring"
+
+/**
+ * Satellite imagery: Esri World Imagery. Esri asks for attribution, which the map shows while
+ * the layer is on. Its terms for use outside Esri's own software are not clear cut, so this is
+ * for personal use only; swap the URL if that ever needs to change.
+ */
+private const val SAT_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+
+/** Spots closer together than this on screen merge into one count bubble when zoomed out. */
+private const val CLUSTER_MAX_ZOOM = 7
 
 // Port Phillip Bay, used until a GPS fix arrives.
 private val DEFAULT_CENTRE = Triple(-37.95, 144.95, 8.5)
@@ -115,20 +148,42 @@ private fun hasLocationPermission(ctx: Context) =
 private const val BADGE_PX = 132
 
 /** Badge image id for a wind reading. Direction is bucketed to 10 degrees to limit images. */
-private fun badgeId(w: NowWind?): String {
+private fun badgeId(w: NowWind?, tint: Int?): String {
     val kn = w?.speedKn?.roundToInt() ?: return "badge-none"
     val dir = w.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
-    return "badge-$kn-${dir ?: "x"}-${Units.speed}"
+    return "badge-$kn-${dir ?: "x"}-${Units.speed}-${tint ?: "w"}"
+}
+
+/** Badge colours when badges show suitability: go, marginal, no, and blowing out to sea. */
+const val TINT_GO = 0xFF3DDC84.toInt()
+const val TINT_MAYBE = 0xFFF6C445.toInt()
+const val TINT_NO = 0xFF7A8690.toInt()
+const val TINT_DANGER = 0xFFE8453C.toInt()
+
+/** Colour for a spot's badge from the rider's own wind range and the beach direction. */
+fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange): Int? {
+    val kn = w?.speedKn ?: return null
+    val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution
+    if (offshore && kn >= range.lowKn * 0.6) return TINT_DANGER
+    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, null, null, range)
+    return when {
+        score >= 70 -> TINT_GO
+        score > 0 -> TINT_MAYBE
+        else -> TINT_NO
+    }
 }
 
 /** Builds the marker features and makes sure every badge image they use exists in the style. */
-private fun toFeatures(style: Style?, spots: List<Spot>, now: Map<String, NowWind>): FeatureCollection =
+private fun toFeatures(
+    style: Style?, spots: List<Spot>, now: Map<String, NowWind>, tintFor: ((Spot, NowWind?) -> Int?)? = null,
+): FeatureCollection =
     FeatureCollection.fromFeatures(spots.map { s ->
         val w = now[s.id]
-        val id = badgeId(w)
+        val tint = tintFor?.invoke(s, w)
+        val id = badgeId(w, tint)
         if (style != null && style.getImage(id) == null) {
             val dir = w?.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
-            style.addImage(id, windBadgeBitmap(w?.speedKn?.roundToInt(), dir, BADGE_PX))
+            style.addImage(id, windBadgeBitmap(w?.speedKn?.roundToInt(), dir, BADGE_PX, tint))
         }
         Feature.fromGeometry(Point.fromLngLat(s.lon, s.lat)).apply {
             addStringProperty("id", s.id)
@@ -175,6 +230,13 @@ fun MapScreen(
     var peekId by remember { mutableStateOf<String?>(null) }
     // True while a new spot is being placed under the crosshair.
     var adding by remember { mutableStateOf(false) }
+    var layersOpen by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    var probe by remember { mutableStateOf<MainViewModel.Probe?>(null) }
+    var stationPeek by remember { mutableStateOf<com.darcooper.kite.data.Observation?>(null) }
+    var markerPeek by remember { mutableStateOf<com.darcooper.kite.data.MapMarker?>(null) }
+    var offlineStatus by remember { mutableStateOf<String?>(null) }
+    val vmNow by rememberUpdatedState(vm)
     // Bumped whenever the camera settles, to refresh what depends on the visible area.
     var idleTick by remember { mutableStateOf(0) }
     var moving by remember { mutableStateOf(false) }
@@ -203,14 +265,71 @@ fun MapScreen(
                     m.uiSettings.isCompassEnabled = false
                 }
                 m.setStyle(Style.Builder().fromUri(STYLE_URL)) { st ->
-                    st.addSource(GeoJsonSource(SRC, toFeatures(null, emptyList(), emptyMap())))
+                    // Satellite goes in first so everything else draws over it.
+                    st.addSource(RasterSource(SAT_SRC, TileSet("2.1.0", SAT_TILES).apply { maxZoom = 19f }, 256))
+                    st.addLayer(RasterLayer(SAT_LAYER, SAT_SRC).withProperties(PropertyFactory.visibility(Property.NONE)))
+
+                    st.addSource(GeoJsonSource(STATION_SRC, FeatureCollection.fromFeatures(emptyList())))
+                    st.addLayer(
+                        SymbolLayer(STATION_LAYER, STATION_SRC).withProperties(
+                            PropertyFactory.iconImage(Expression.get("icon")),
+                            PropertyFactory.iconSize(0.3f),
+                            PropertyFactory.iconAllowOverlap(true),
+                            PropertyFactory.iconIgnorePlacement(true),
+                        )
+                    )
+                    MapMarker.TYPES.forEach { (type, _) -> st.addImage("mark-$type", markerBitmap(type, 96)) }
+                    st.addSource(GeoJsonSource(MARK_SRC, FeatureCollection.fromFeatures(emptyList())))
+                    st.addLayer(
+                        SymbolLayer(MARK_LAYER, MARK_SRC).withProperties(
+                            PropertyFactory.iconImage(Expression.get("icon")),
+                            PropertyFactory.iconSize(0.3f),
+                            PropertyFactory.iconAllowOverlap(true),
+                            PropertyFactory.iconIgnorePlacement(true),
+                        ).apply { minZoom = 9f }
+                    )
+                    st.addSource(GeoJsonSource(PROBE_SRC, FeatureCollection.fromFeatures(emptyList())))
+                    st.addLayer(
+                        CircleLayer(PROBE_LAYER, PROBE_SRC).withProperties(
+                            PropertyFactory.circleRadius(7f),
+                            PropertyFactory.circleColor(Color.TRANSPARENT),
+                            PropertyFactory.circleStrokeColor(Color.WHITE),
+                            PropertyFactory.circleStrokeWidth(3f),
+                        )
+                    )
+
+                    // Spots merge into count bubbles when the map is zoomed far out.
+                    st.addSource(
+                        GeoJsonSource(
+                            SRC, toFeatures(null, emptyList(), emptyMap()),
+                            GeoJsonOptions().withCluster(true).withClusterMaxZoom(CLUSTER_MAX_ZOOM).withClusterRadius(42),
+                        )
+                    )
+                    st.addLayer(
+                        CircleLayer(CLUSTER_LAYER, SRC).withProperties(
+                            PropertyFactory.circleRadius(17f),
+                            PropertyFactory.circleColor(Color.parseColor("#12222E")),
+                            PropertyFactory.circleStrokeColor(Color.parseColor("#4FC3F7")),
+                            PropertyFactory.circleStrokeWidth(2.5f),
+                        ).apply { setFilter(Expression.has("point_count")) }
+                    )
+                    st.addLayer(
+                        SymbolLayer(CLUSTER_COUNT, SRC).withProperties(
+                            PropertyFactory.textField(Expression.toString(Expression.get("point_count"))),
+                            PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+                            PropertyFactory.textSize(13f),
+                            PropertyFactory.textColor(Color.WHITE),
+                            PropertyFactory.textAllowOverlap(true),
+                            PropertyFactory.textIgnorePlacement(true),
+                        ).apply { setFilter(Expression.has("point_count")) }
+                    )
                     st.addLayer(
                         SymbolLayer(LAYER_CIRCLE, SRC).withProperties(
                             PropertyFactory.iconImage(Expression.get("icon")),
                             PropertyFactory.iconSize(0.36f),
                             PropertyFactory.iconAllowOverlap(true),
                             PropertyFactory.iconIgnorePlacement(true),
-                        )
+                        ).apply { setFilter(Expression.not(Expression.has("point_count"))) }
                     )
                     st.addLayer(
                         SymbolLayer(LAYER_LABEL, SRC).withProperties(
@@ -222,7 +341,7 @@ fun MapScreen(
                             PropertyFactory.textHaloColor(Color.WHITE),
                             PropertyFactory.textHaloWidth(1.5f),
                             PropertyFactory.textOptional(true),
-                        ).apply { minZoom = 8f }
+                        ).apply { minZoom = 8f; setFilter(Expression.not(Expression.has("point_count"))) }
                     )
                     style = st
                 }
@@ -233,7 +352,24 @@ fun MapScreen(
                     val box = RectF(pt.x - 28, pt.y - 28, pt.x + 28, pt.y + 28)
                     val hit = m.queryRenderedFeatures(box, LAYER_CIRCLE).firstOrNull()
                     peekId = hit?.getStringProperty("id")
-                    hit != null
+                    stationPeek = null; markerPeek = null; probe = null; layersOpen = false
+                    if (hit != null) return@addOnMapClickListener true
+                    // A count bubble: zoom in until it breaks apart.
+                    if (m.queryRenderedFeatures(box, CLUSTER_LAYER).isNotEmpty()) {
+                        m.animateCamera(CameraUpdateFactory.newLatLngZoom(p, m.cameraPosition.zoom + 2))
+                        return@addOnMapClickListener true
+                    }
+                    m.queryRenderedFeatures(box, MARK_LAYER).firstOrNull()?.getStringProperty("id")?.let { id ->
+                        markerPeek = vmNow.markers.firstOrNull { it.id == id }
+                        return@addOnMapClickListener true
+                    }
+                    m.queryRenderedFeatures(box, STATION_LAYER).firstOrNull()?.getStringProperty("id")?.let { id ->
+                        stationPeek = vmNow.stations.firstOrNull { it.stationId == id }
+                        return@addOnMapClickListener true
+                    }
+                    // Open water or land: read the wind layer at that point.
+                    probe = if (vmNow.windLayerOn) vmNow.probe(p.latitude, p.longitude) else null
+                    probe != null
                 }
                 m.addOnMapLongClickListener { p -> if (!picking) newSpotAt = p; true }
                 m.addOnCameraMoveStartedListener { moving = true }
@@ -267,10 +403,48 @@ fun MapScreen(
     }
 
     val nowSnapshot = vm.nowWind.toMap()
-    LaunchedEffect(style, spots, nowSnapshot) {
-        style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(style, spots, nowSnapshot))
+    val byRideable = vm.badgesByRideable
+    val range = vm.rideRange
+    LaunchedEffect(style, spots, nowSnapshot, byRideable, range, Units.speed) {
+        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, range) } else null
+        style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(style, spots, nowSnapshot, tint))
     }
-    LaunchedEffect(map, spots, idleTick, vm.windLayerOn) {
+    val stations = if (vm.stationsOn && !picking) vm.stations else emptyList()
+    LaunchedEffect(style, stations, Units.speed) {
+        val st = style ?: return@LaunchedEffect
+        st.getSourceAs<GeoJsonSource>(STATION_SRC)?.setGeoJson(FeatureCollection.fromFeatures(stations.map { o ->
+            val kn = o.windKn?.roundToInt()
+            val dir = o.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
+            val id = "station-$kn-${dir ?: "x"}-${Units.speed}"
+            if (st.getImage(id) == null) st.addImage(id, stationBadgeBitmap(kn, dir, BADGE_PX))
+            Feature.fromGeometry(Point.fromLngLat(o.lon, o.lat)).apply { addStringProperty("id", o.stationId); addStringProperty("icon", id) }
+        }))
+    }
+    val marks = vm.markers
+    LaunchedEffect(style, marks) {
+        style?.getSourceAs<GeoJsonSource>(MARK_SRC)?.setGeoJson(FeatureCollection.fromFeatures(marks.map { k ->
+            Feature.fromGeometry(Point.fromLngLat(k.lon, k.lat)).apply { addStringProperty("id", k.id); addStringProperty("icon", "mark-${k.type}") }
+        }))
+    }
+    LaunchedEffect(style, probe) {
+        style?.getSourceAs<GeoJsonSource>(PROBE_SRC)?.setGeoJson(
+            FeatureCollection.fromFeatures(listOfNotNull(probe?.let { Feature.fromGeometry(Point.fromLngLat(it.lon, it.lat)) }))
+        )
+    }
+    // The reading follows the time slider.
+    LaunchedEffect(vm.windField) { probe = probe?.let { vm.probe(it.lat, it.lon) } }
+    LaunchedEffect(style, vm.satelliteOn) {
+        style?.getLayer(SAT_LAYER)?.setProperties(PropertyFactory.visibility(if (vm.satelliteOn) Property.VISIBLE else Property.NONE))
+    }
+    // Play: step the forecast forward until the end, then stop.
+    LaunchedEffect(playing) {
+        while (playing) {
+            kotlinx.coroutines.delay(850)
+            val i = WIND_STEPS.indexOfLast { it <= vm.windHoursAhead }
+            if (i >= WIND_STEPS.lastIndex) { playing = false; vm.windHoursAhead = 0 } else vm.windHoursAhead = WIND_STEPS[i + 1]
+        }
+    }
+    LaunchedEffect(map, spots, idleTick, vm.windLayerOn, vm.washMode, vm.stationsOn) {
         val m = map ?: return@LaunchedEffect
         val b = m.projection.visibleRegion.latLngBounds
         val centre = b.center
@@ -283,6 +457,7 @@ fun MapScreen(
                 .sortedBy { (it.lat - centre.latitude).let { d -> d * d } + (it.lon - centre.longitude).let { d -> d * d } }
         )
         vm.loadWindGrid(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
+        vm.loadStations(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, m.cameraPosition.zoom)
     }
     // Wind shadow follows the map, the wind layer's hour and any direction set by hand.
     LaunchedEffect(map, idleTick, vm.shadowOn, vm.shadowManualDir, vm.windField) {
@@ -318,17 +493,19 @@ fun MapScreen(
 
     // Wind layer: a colour wash inside the map (under the markers) plus streaks drawn on top.
     val field = if (vm.windLayerOn && !picking) vm.windField else null
-    LaunchedEffect(style, field) {
+    val wash = if (vm.windLayerOn && !picking) vm.wash else null
+    val washMode = vm.washMode
+    LaunchedEffect(style, field, wash, washMode) {
         val st = style ?: return@LaunchedEffect
-        if (field == null) {
+        if (field == null || wash == null) {
             st.getLayer(WIND_LAYER)?.setProperties(PropertyFactory.visibility(Property.NONE))
             return@LaunchedEffect
         }
-        val g = field.grid
+        val g = wash.grid
         val quad = LatLngQuad(
             LatLng(g.north, g.west), LatLng(g.north, g.east), LatLng(g.south, g.east), LatLng(g.south, g.west),
         )
-        val bmp = windFieldBitmap(field)
+        val bmp = washBitmap(wash, washMode)
         val src = st.getSourceAs<ImageSource>(WIND_SRC)
         if (src == null) {
             st.addSource(ImageSource(WIND_SRC, quad, bmp))
@@ -386,9 +563,9 @@ fun MapScreen(
 
         if (adding) {
             PickOverlay(
-                name = "", title = "Add a spot",
-                hint = "Drag and zoom the map until the crosshair is on the launch, then name it.",
-                setLabel = "Add spot here",
+                name = "", title = "Add a spot or marker",
+                hint = "Drag and zoom the map until the crosshair is on the place.",
+                setLabel = "Add here",
                 onSet = { map?.cameraPosition?.target?.let { newSpotAt = it }; adding = false },
                 onCancel = { adding = false },
             )
@@ -396,7 +573,13 @@ fun MapScreen(
         }
 
         Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (vm.windLayerOn) WindLegend()
+            if (vm.windLayerOn) WindLegend(mode = vm.washMode)
+            if (vm.badgesByRideable) RideLegend()
+            if (vm.satelliteOn) {
+                Text("Imagery: Powered by Esri. Sources: Esri, Maxar, Earthstar Geographics",
+                    Modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                    style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White)
+            }
             vm.osmStatus?.let {
                 Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
@@ -406,37 +589,49 @@ fun MapScreen(
         }
 
         val peek = peekId?.let { id -> spots.firstOrNull { it.id == id } }
-        if (peek != null) {
-            SpotPeek(
+        val bottom = Modifier.align(Alignment.BottomCenter).padding(12.dp)
+        when {
+            peek != null -> SpotPeek(
                 vm, peek,
                 onOpen = { openSpot(peek.id) },
                 onLog = { onLogAt(peek.id) },
                 onClose = { peekId = null },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                modifier = bottom,
             )
-        } else {
-            Column(Modifier.align(Alignment.BottomCenter).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(Modifier.align(Alignment.End), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SmallFloatingActionButton(
-                        onClick = { vm.windLayerOn = !vm.windLayerOn; idleTick++ },
-                        containerColor = if (vm.windLayerOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = if (vm.windLayerOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    ) { Icon(Icons.Filled.Air, contentDescription = "Wind layer") }
-                    SmallFloatingActionButton(onClick = { peekId = null; adding = true }) {
-                        Icon(Icons.Filled.AddLocationAlt, contentDescription = "Add a spot")
+            stationPeek != null -> StationPeek(stationPeek!!, onClose = { stationPeek = null }, modifier = bottom)
+            markerPeek != null -> MarkerPeek(
+                markerPeek!!, onClose = { markerPeek = null },
+                onDelete = { vm.deleteMarker(markerPeek!!.id); markerPeek = null }, modifier = bottom,
+            )
+            layersOpen -> LayersPanel(
+                vm, status = listOfNotNull(vm.osmStatus, offlineStatus).lastOrNull(),
+                onClose = { layersOpen = false },
+                onFindOsm = {
+                    map?.projection?.visibleRegion?.latLngBounds?.let { b ->
+                        vm.loadOsm(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
                     }
-                    SmallFloatingActionButton(
-                        onClick = { vm.shadowOn = !vm.shadowOn },
-                        containerColor = if (vm.shadowOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = if (vm.shadowOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    ) { Icon(Icons.Filled.Terrain, contentDescription = "Wind shadow") }
-                    SmallFloatingActionButton(
-                        onClick = {
-                            map?.projection?.visibleRegion?.latLngBounds?.let { b ->
-                                vm.loadOsm(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
-                            }
-                        },
-                    ) { Icon(Icons.Filled.TravelExplore, contentDescription = "Find OpenStreetMap spots here") }
+                },
+                onSaveOffline = {
+                    val m = map
+                    if (m != null) {
+                        if (m.cameraPosition.zoom < 9) offlineStatus = "Zoom in to a beach or bay first: the area on screen is too large to save."
+                        else runCatching {
+                            OfflineMaps.save(ctx, STYLE_URL, m.projection.visibleRegion.latLngBounds, m.cameraPosition.zoom) { offlineStatus = it }
+                        }.onFailure { offlineStatus = "Offline maps are not available: ${it.message}" }
+                    }
+                },
+                onClearOffline = { runCatching { OfflineMaps.clear(ctx) { offlineStatus = it } } },
+                onRedraw = { idleTick++ },
+                modifier = bottom,
+            )
+            else -> Column(bottom, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.align(Alignment.End), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SmallFloatingActionButton(onClick = { probe = null; layersOpen = true }) {
+                        Icon(Icons.Filled.Layers, contentDescription = "Map layers")
+                    }
+                    SmallFloatingActionButton(onClick = { peekId = null; probe = null; adding = true }) {
+                        Icon(Icons.Filled.AddLocationAlt, contentDescription = "Add a spot or marker")
+                    }
                     FloatingActionButton(onClick = {
                         val m = map
                         val st = style
@@ -452,27 +647,47 @@ fun MapScreen(
                         }
                     }) { Icon(Icons.Filled.MyLocation, contentDescription = "My location") }
                 }
+                probe?.let { ProbeCard(it, vm.windHoursAhead, onClose = { probe = null }) }
                 if (vm.shadowOn) ShadowBar(vm)
-                if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { vm.windHoursAhead = it }, vm.windLayerStatus)
+                if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { playing = false; vm.windHoursAhead = it }, vm.windLayerStatus,
+                    playing = playing, onPlay = { playing = !playing })
             }
         }
     }
 
     newSpotAt?.let { at ->
         var name by remember(at) { mutableStateOf("") }
+        // "spot" or one of the marker types.
+        var kind by remember(at) { mutableStateOf("spot") }
         AlertDialog(
             onDismissRequest = { newSpotAt = null },
-            title = { Text("Add a spot here") },
+            title = { Text("Add to the map") },
             text = {
-                OutlinedTextField(name, { name = it }, label = { Text("Spot name") }, singleLine = true)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(kind == "spot", { kind = "spot" }, { Text("Kite spot") })
+                        MapMarker.TYPES.forEach { (t, label) -> FilterChip(kind == t, { kind = t }, { Text(label) }) }
+                    }
+                    OutlinedTextField(name, { name = it }, singleLine = kind == "spot",
+                        label = { Text(if (kind == "spot") "Spot name" else "Note (what and where)") })
+                    if (kind != "spot") {
+                        Text("Your own note, shown when zoomed in. Not an official zone: check local rules.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
-                    enabled = name.isNotBlank(),
+                    enabled = name.isNotBlank() || kind != "spot",
                     onClick = {
-                        val s = vm.newSpot(name.trim(), at.latitude, at.longitude)
-                        newSpotAt = null
-                        openSpot(s.id)
+                        if (kind == "spot") {
+                            val sp = vm.newSpot(name.trim(), at.latitude, at.longitude)
+                            newSpotAt = null
+                            openSpot(sp.id)
+                        } else {
+                            vm.addMarker(at.latitude, at.longitude, kind, name)
+                            newSpotAt = null
+                        }
                     },
                 ) { Text("Add") }
             },
@@ -699,6 +914,131 @@ fun ShadowBar(vm: MainViewModel, modifier: Modifier = Modifier) {
             }
             Text("Estimate from ground height only. Buildings, trees and gusts rolling off hills are not modelled.",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Key for badges coloured by suitability. */
+@Composable
+fun RideLegend(modifier: Modifier = Modifier) {
+    Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+        contentColor = MaterialTheme.colorScheme.onSurface) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf(TINT_GO to "Go", TINT_MAYBE to "Marginal", TINT_NO to "No", TINT_DANGER to "Offshore").forEach { (c, l) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Canvas(Modifier.size(10.dp)) { drawCircle(androidx.compose.ui.graphics.Color(c)) }
+                    Text(l, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+/** The wind layer's reading at a tapped point. */
+@Composable
+fun ProbeCard(p: MainViewModel.Probe, hoursAhead: Int, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 6.dp) {
+        Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            WindBadge(p.speedKn, p.dirDeg, 46.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("${fmtKn(p.speedKn)} ${Units.speed} ${compass(p.dirDeg)}" + (p.gustKn?.let { " · gusts ${fmtKn(it)}" } ?: ""),
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    listOfNotNull(
+                        if (hoursAhead == 0) "Forecast for now" else "Forecast +$hoursAhead h",
+                        p.rainMm?.takeIf { it >= 0.1 }?.let { "rain %.1f mm/h".format(it) },
+                        p.waveM?.let { "waves %.1f m".format(it) },
+                        "%.3f, %.3f".format(p.lat, p.lon),
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
+        }
+    }
+}
+
+/** A weather station's latest reading. */
+@Composable
+fun StationPeek(o: com.darcooper.kite.data.Observation, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 8.dp) {
+        Row(Modifier.padding(start = 14.dp, top = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            WindBadge(o.windKn, o.dirDeg, 52.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("${o.stationName} (${o.stationId})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${fmtKn(o.windKn)} ${Units.speed}" + (o.gustKn?.let { ", gusts ${fmtKn(it)}" } ?: "") + (o.dirDeg?.let { " · ${compass(it)}" } ?: " · variable"))
+                Text("Measured ${fmtAge(System.currentTimeMillis() - o.epochSec * 1000)}" + (o.tempC?.let { " · ${fmtTemp(it)} °${Units.temp}" } ?: "") + " · airport station",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
+        }
+    }
+}
+
+/** One of the user's own markers. */
+@Composable
+fun MarkerPeek(k: MapMarker, onClose: () -> Unit, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 8.dp) {
+        Row(Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(MapMarker.label(k.type), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(k.note.ifBlank { "No note" }, style = MaterialTheme.typography.bodyMedium)
+                Text("Your own marker", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
+        }
+    }
+}
+
+/** Everything that can be switched on the map, in one place. */
+@Composable
+fun LayersPanel(
+    vm: MainViewModel, status: String?, onClose: () -> Unit, onFindOsm: () -> Unit, onSaveOffline: () -> Unit,
+    onClearOffline: () -> Unit, onRedraw: () -> Unit, modifier: Modifier = Modifier,
+) {
+    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 8.dp) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 12.dp).verticalScroll(rememberScrollState())) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Map layers", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
+            }
+            Text("Colour the map by", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!vm.windLayerOn, { vm.windLayerOn = false; onRedraw() }, { Text("Off") })
+                Wash.entries.forEach { w ->
+                    FilterChip(vm.windLayerOn && vm.washMode == w, { vm.windLayerOn = true; vm.washMode = w; onRedraw() }, { Text(w.label) })
+                }
+            }
+            Text("Streaks always show average wind. Waves cover 7 days; the rest 13.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            @Composable
+            fun row(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) {
+                Row(Modifier.padding(end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(title, fontWeight = FontWeight.SemiBold)
+                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(on, set)
+                }
+            }
+            row("Satellite", "Aerial imagery instead of the street map. Needs signal.", vm.satelliteOn) { vm.satelliteOn = it }
+            row("Rideable badges", "Colour spots green, amber or grey for your wind range; red when it blows out to sea.", vm.badgesByRideable) { vm.badgesByRideable = it }
+            row("Weather stations", "Measured wind at airports, as square badges.", vm.stationsOn) { vm.stationsOn = it; onRedraw() }
+            row("Wind shadow", "Water sheltered by high ground upwind. Experimental.", vm.shadowOn) { vm.shadowOn = it }
+            Row(Modifier.padding(end = 8.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onFindOsm, modifier = Modifier.weight(1f)) { Text("Find OSM spots", maxLines = 1) }
+                OutlinedButton(onClick = onSaveOffline, modifier = Modifier.weight(1f)) { Text("Save area offline", maxLines = 1) }
+            }
+            TextButton(onClick = onClearOffline) { Text("Delete saved offline areas") }
+            status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
     }
 }

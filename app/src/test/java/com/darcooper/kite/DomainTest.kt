@@ -591,3 +591,85 @@ class WindRangeTest {
         org.junit.Assert.assertNotNull(node.uv(startOfDay + 23 + steps.last()))
     }
 }
+
+class MapLayersTest {
+    private val g = com.darcooper.kite.domain.GridSpec(0.25, 578, -154, 3, 3)
+
+    @org.junit.Test fun scalarFieldBlendsAndSurvivesMissingNodes() {
+        val v = DoubleArray(9) { it.toDouble() }
+        val f = com.darcooper.kite.domain.ScalarField(g, v)
+        org.junit.Assert.assertEquals(0.0, f.sample(g.south, g.west)!!, 1e-9)
+        org.junit.Assert.assertEquals(2.0, f.sample(g.south + 0.125, g.west + 0.125)!!, 1e-9)   // mean of 0,1,3,4
+        org.junit.Assert.assertNull(f.sample(g.south - 1, g.west))
+        // Land node (no wave value): nearest wet node is used; a point nearest the dry node reads nothing.
+        v[0] = Double.NaN
+        org.junit.Assert.assertEquals(1.0, f.sample(g.south + 0.05, g.west + 0.2)!!, 1e-9)
+        org.junit.Assert.assertNull(f.sample(g.south + 0.05, g.west + 0.05))
+    }
+
+    @org.junit.Test fun buildScalarNeedsAtLeastOneValue() {
+        val none = HashMap<com.darcooper.kite.domain.NodeKey, com.darcooper.kite.domain.WaveSeries>()
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.buildScalar(g, none) { it.at(100) })
+        none[g.key(1, 1)] = com.darcooper.kite.domain.WaveSeries(100, listOf(1.2, null), 0)
+        val f = com.darcooper.kite.domain.buildScalar(g, none) { it.at(100) }!!
+        org.junit.Assert.assertEquals(1.2, f.values[4], 1e-9)
+        org.junit.Assert.assertTrue(f.values[0].isNaN())
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.buildScalar(g, none) { it.at(101) })
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.buildScalar(g, none) { it.at(999) })
+    }
+
+    @org.junit.Test fun gridParsesGustsAndRain() {
+        val body = """[{"hourly":{"time":["2026-01-01T00:00","2026-01-01T01:00"],"wind_speed_10m":[12.0,14.0],
+            "wind_direction_10m":[200,210],"wind_gusts_10m":[18.0,null],"precipitation":[0.0,2.5]}}]"""
+        val n = com.darcooper.kite.data.OpenMeteo.parseGrid(body, 5).single()
+        org.junit.Assert.assertEquals(18.0, n.gustAt(n.startHour)!!, 1e-9)
+        org.junit.Assert.assertNull(n.gustAt(n.startHour + 1))
+        org.junit.Assert.assertEquals(2.5, n.rainAt(n.startHour + 1)!!, 1e-9)
+        org.junit.Assert.assertNull(n.rainAt(n.startHour + 9))
+        // Data cached by the older version has no gusts or rain and must still read cleanly.
+        val old = com.darcooper.kite.domain.NodeSeries(100, listOf(10.0), listOf(0.0), 0)
+        org.junit.Assert.assertNull(old.gustAt(100)); org.junit.Assert.assertNull(old.rainAt(100))
+    }
+
+    @org.junit.Test fun waveGridParsesLandAsMissing() {
+        val body = """[{"hourly":{"time":["2026-01-01T00:00"],"wave_height":[0.8]}},{"hourly":{"time":["2026-01-01T00:00"],"wave_height":[null]}}]"""
+        val w = com.darcooper.kite.data.OpenMeteo.parseWaveGrid(body, 5)
+        org.junit.Assert.assertEquals(0.8, w[0].at(w[0].startHour)!!, 1e-9)
+        org.junit.Assert.assertNull(w[1].at(w[1].startHour))
+        org.junit.Assert.assertTrue(runCatching { com.darcooper.kite.data.OpenMeteo.parseWaveGrid("""{"error":true,"reason":"limit"}""", 0) }.isFailure)
+    }
+
+    @org.junit.Test fun washColoursAreOrdered() {
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.rainColor(0.0))
+        org.junit.Assert.assertNotNull(com.darcooper.kite.domain.rainColor(0.2))
+        org.junit.Assert.assertNotEquals(com.darcooper.kite.domain.rainColor(0.2), com.darcooper.kite.domain.rainColor(12.0))
+        org.junit.Assert.assertNotEquals(com.darcooper.kite.domain.waveColor(0.2), com.darcooper.kite.domain.waveColor(3.0))
+    }
+
+    @org.junit.Test fun badgeTintFollowsRangeAndShore() {
+        val range = com.darcooper.kite.domain.RideRange(15.0, 25.0, true)
+        // Beach faces south (sea to the south): a southerly is onshore, a northerly blows out to sea.
+        val spot = com.darcooper.kite.data.Spot("s", "S", -38.0, 145.0, seaBearing = 180)
+        fun now(kn: Double?, dir: Double?) = com.darcooper.kite.data.NowWind(kn, kn?.let { it + 4 }, dir, 0)
+        org.junit.Assert.assertNull(com.darcooper.kite.ui.rideTint(now(null, null), spot, range))
+        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_GO, com.darcooper.kite.ui.rideTint(now(20.0, 200.0), spot, range))
+        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_NO, com.darcooper.kite.ui.rideTint(now(5.0, 200.0), spot, range))
+        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_DANGER, com.darcooper.kite.ui.rideTint(now(20.0, 0.0), spot, range))
+        // A dead-calm offshore breeze is just "no", not a warning.
+        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_NO, com.darcooper.kite.ui.rideTint(now(4.0, 0.0), spot, range))
+    }
+
+    @org.junit.Test fun markersTravelInBackups() {
+        val a = java.nio.file.Files.createTempDirectory("ma").toFile(); val b = java.nio.file.Files.createTempDirectory("mb").toFile()
+        val from = com.darcooper.kite.data.Store(a)
+        from.saveMarkers(listOf(com.darcooper.kite.data.MapMarker("m1", -37.86, 144.97, "hazard", "Rock groyne")))
+        val to = com.darcooper.kite.data.Store(b)
+        to.saveMarkers(listOf(com.darcooper.kite.data.MapMarker("m0", -37.0, 144.0, "parking")))
+        to.importBackup(to.parseBackup(from.exportBackup(1)))
+        org.junit.Assert.assertEquals(listOf("m0", "m1"), to.loadMarkers().map { it.id })
+        org.junit.Assert.assertEquals("Hazard", com.darcooper.kite.data.MapMarker.label("hazard"))
+        org.junit.Assert.assertEquals("Note", com.darcooper.kite.data.MapMarker.label("unknown"))
+        // Backups from before markers existed still load.
+        org.junit.Assert.assertTrue(to.parseBackup("{}").markers.isEmpty())
+    }
+}

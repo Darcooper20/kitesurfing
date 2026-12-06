@@ -33,6 +33,20 @@ tides and temperatures, plus a session log that learns the wind range of each of
   sessions and wind copied from the forecast count for less.
 - **Units, backup and restore, CSV export** under More.
 
+### Map layers (0.6.0)
+
+Open the layers button on the map to switch these:
+
+- Colour the map by wind, gusts, rain or wave height. Streaks always show average wind.
+- Play button on the time slider steps through the forecast.
+- Tap anywhere while a colour layer is on for the forecast wind, gust, rain and waves at that point.
+- Satellite imagery.
+- Weather stations: measured airport wind as square badges.
+- Rideable badges: green, amber or grey for your wind range, red when the wind blows out to sea.
+- Your own markers (hazard, no-kite zone, launch, parking, note) through the add button.
+- Spots merge into count bubbles when zoomed out.
+- Save the area on screen for offline use (street map only, to zoom 14).
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).
@@ -54,10 +68,16 @@ Needs JDK 17+ and the Android SDK (platform 35).
   (`./gradlew :app:testDebugUnitTest` writes PNGs with synthetic data to `app/build/shots`).
 - Free Open-Meteo access is for non-commercial use only.
 
+- None of the 0.6.0 map layers has been run on a phone. Satellite, clustering, markers, station badges and offline saving are checked by compiling and by unit tests only.
+- Offline saving depends on the tile host allowing bulk download and on the map library's tile cap (6,000 tiles by default). Satellite imagery is never saved offline.
+- Markers are your own notes. They are not official zones.
+- Station badges are airports only, so many beaches have none nearby.
+
 ## Data and attribution
 
 - Weather and marine data: [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
 - Map tiles: [OpenFreeMap](https://openfreemap.org), © OpenStreetMap contributors.
+- Satellite imagery: Esri World Imagery (Powered by Esri; sources Esri, Maxar, Earthstar Geographics). Esri's terms for use outside its own software without an account are not clear cut. Personal use only; do not distribute a build with this layer without checking them.
 - Spots: OpenStreetMap via the Overpass API (ODbL).
 - Station readings: [Aviation Weather Center](https://aviationweather.gov/data/api/).
 - US tide predictions: [NOAA CO-OPS](https://tidesandcurrents.noaa.gov).

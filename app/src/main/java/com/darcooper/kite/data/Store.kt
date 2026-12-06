@@ -17,6 +17,9 @@ class Store(private val dir: File) {
     fun loadOsmSpots(): List<Spot> = read("spots_osm.json", Spot.serializer())
     fun saveOsmSpots(v: List<Spot>) = write("spots_osm.json", Spot.serializer(), v)
 
+    fun loadMarkers(): List<MapMarker> = read("markers.json", MapMarker.serializer())
+    fun saveMarkers(v: List<MapMarker>) = write("markers.json", MapMarker.serializer(), v)
+
     fun loadKites(): List<Kite> = read("kites.json", Kite.serializer())
     fun saveKites(v: List<Kite>) = write("kites.json", Kite.serializer(), v)
 
@@ -52,7 +55,7 @@ class Store(private val dir: File) {
 
     fun exportBackup(nowMs: Long): String = json.encodeToString(
         Backup.serializer(),
-        Backup(1, nowMs, loadUserSpots(), loadOsmSpots(), loadKites(), loadSessions(), loadFavourites().toList(), loadSettings()),
+        Backup(1, nowMs, loadUserSpots(), loadOsmSpots(), loadKites(), loadSessions(), loadFavourites().toList(), loadSettings(), loadMarkers()),
     )
 
     /** Parses a backup file, or throws with a message fit to show. */
@@ -76,6 +79,7 @@ class Store(private val dir: File) {
         saveSessions(merge(loadSessions(), b.sessions) { it.id }.sortedByDescending { it.epochMs })
         saveFavourites(loadFavourites() + b.favourites)
         saveSettings(b.settings)
+        saveMarkers(merge(loadMarkers(), b.markers) { it.id })
     }
 
     private val compact = Json { ignoreUnknownKeys = true }

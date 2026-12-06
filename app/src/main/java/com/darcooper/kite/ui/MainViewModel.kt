@@ -17,6 +17,11 @@ import com.darcooper.kite.data.Settings
 import com.darcooper.kite.data.Terrain
 import com.darcooper.kite.data.TideTable
 import com.darcooper.kite.data.sessionsCsv
+import com.darcooper.kite.data.MapMarker
+import com.darcooper.kite.domain.ScalarField
+import com.darcooper.kite.domain.Wash
+import com.darcooper.kite.domain.WaveSeries
+import com.darcooper.kite.domain.buildScalar
 import com.darcooper.kite.domain.ElevationGrid
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.ShadowMask
@@ -191,7 +196,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val b: Backup = store.parseBackup(text)
         store.importBackup(b)
         userSpots = store.loadUserSpots(); osmSpots = store.loadOsmSpots(); kites = store.loadKites()
-        sessions = store.loadSessions(); favourites = store.loadFavourites()
+        sessions = store.loadSessions(); favourites = store.loadFavourites(); markers = store.loadMarkers()
         updateSettings(store.loadSettings())
         "Imported ${b.sessions.size} sessions, ${b.kites.size} kites and ${b.userSpots.size} spots."
     }.getOrElse { it.message ?: "Import failed." }
@@ -210,6 +215,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var windLayerStatus by mutableStateOf<String?>(null); private set
 
     private val gridNodes = HashMap<NodeKey, NodeSeries>()
+    private val waveNodes = HashMap<NodeKey, WaveSeries>()
+    private var waveLoading = false
+
+    private var washState by mutableStateOf(Wash.WIND)
+
+    /** What the colour wash shows. */
+    var washMode: Wash
+        get() = washState
+        set(v) { washState = v; rebuildField() }
+
+    /** The colour wash for the chosen hour and quantity. */
+    var wash by mutableStateOf<ScalarField?>(null); private set
+
+    /** The hour the wind layer shows, as hours since the Unix epoch. */
+    val windEpochHour: Long get() = System.currentTimeMillis() / 3_600_000 + hoursAheadState
+
+    /** Wind, gust and rain at a point for the chosen hour, from the loaded grid. */
+    fun probe(lat: Double, lon: Double): Probe? {
+        val g = gridSpec ?: lastCompleteGrid ?: return null
+        val hour = windEpochHour
+        val (u, v) = windField?.sample(lat, lon) ?: return null
+        return Probe(
+            lat, lon,
+            speedKn = kotlin.math.sqrt(u * u + v * v),
+            dirDeg = (Math.toDegrees(kotlin.math.atan2(-u, -v)) + 360) % 360,
+            gustKn = buildScalar(g, gridNodes) { it.gustAt(hour) }?.sample(lat, lon),
+            rainMm = buildScalar(g, gridNodes) { it.rainAt(hour) }?.sample(lat, lon),
+            waveM = buildScalar(g, waveNodes) { it.at(hour) }?.sample(lat, lon),
+        )
+    }
+
+    class Probe(val lat: Double, val lon: Double, val speedKn: Double, val dirDeg: Double, val gustKn: Double?, val rainMm: Double?, val waveM: Double?)
+
+    // ---- Stations and the user's own map markers ------------------------------------------
+
+    var stationsOn by mutableStateOf(true)
+    var stations by mutableStateOf<List<Observation>>(emptyList()); private set
+    private var stationsKey = ""
+
+    fun loadStations(south: Double, west: Double, north: Double, east: Double, zoom: Double) {
+        if (!stationsOn || zoom < 7.0) { stations = emptyList(); stationsKey = ""; return }
+        // Snap the box outwards to whole degrees so small pans do not refetch.
+        val s = kotlin.math.floor(south); val w = kotlin.math.floor(west); val n = kotlin.math.ceil(north); val e = kotlin.math.ceil(east)
+        val key = "$s,$w,$n,$e," + System.currentTimeMillis() / OBS_CACHE_MS
+        if (key == stationsKey) return
+        stationsKey = key
+        viewModelScope.launch {
+            runCatching { Metar.fetchBox(s, w, n, e) }.onSuccess { stations = it }.onFailure { stationsKey = "" }
+        }
+    }
+
+    var markers by mutableStateOf(store.loadMarkers()); private set
+
+    fun addMarker(lat: Double, lon: Double, type: String, note: String) {
+        markers = markers + MapMarker("m-${UUID.randomUUID()}", lat, lon, type, note.trim())
+        store.saveMarkers(markers)
+    }
+
+    fun deleteMarker(id: String) {
+        markers = markers.filter { it.id != id }
+        store.saveMarkers(markers)
+    }
+
+    var satelliteOn by mutableStateOf(false)
+
+    /** Colour spot badges by whether the wind suits the rider, not by raw speed. */
+    var badgesByRideable by mutableStateOf(false)
     private var gridSpec by mutableStateOf<GridSpec?>(null)
 
     /** The last grid whose nodes were all loaded. Shown while a newer area is still loading. */
@@ -226,7 +298,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * instance, so handing out a fresh object on every read would restart them constantly.
      */
     var windField by mutableStateOf<WindField?>(null); private set
-    private var fieldKey: Triple<GridSpec?, Int, Long>? = null
+    private var fieldKey: List<Any?>? = null
 
     /**
      * Rebuilds [windField] if its inputs changed. While the visible area is still loading it
@@ -234,11 +306,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun rebuildField() {
         val hour = System.currentTimeMillis() / 3_600_000 + hoursAheadState
-        val key = Triple(gridSpec, gridVersion, hour)
+        val key = listOf(gridSpec, gridVersion, hour, washState)
         if (key == fieldKey) return
+        val windKey = key.take(3)
+        if (fieldKey?.take(3) != windKey) {
+            windField = gridSpec?.let { buildField(it, gridNodes, hour) }
+                ?: lastCompleteGrid?.let { buildField(it, gridNodes, hour) }
+        }
         fieldKey = key
-        windField = gridSpec?.let { buildField(it, gridNodes, hour) }
-            ?: lastCompleteGrid?.let { buildField(it, gridNodes, hour) }
+        val g = windField?.grid
+        wash = if (g == null) null else when (washState) {
+            Wash.WIND -> buildScalar(g, gridNodes) { it.speedAt(hour) }
+            Wash.GUST -> buildScalar(g, gridNodes) { it.gustAt(hour) }
+            Wash.RAIN -> buildScalar(g, gridNodes) { it.rainAt(hour) }
+            Wash.WAVE -> buildScalar(g, waveNodes) { it.at(hour) }
+        }
     }
 
     /** Makes sure wind is loaded for the visible box. Nodes already held are reused. */
@@ -261,6 +343,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (absent == 0) lastCompleteGrid = g
         rebuildField()
+        if (washState == Wash.WAVE) loadWaves(g)
         if (missing.isEmpty()) { windLayerStatus = null; return }
         if (gridLoading) {
             // Do not drop this request: the map has moved on while the last one was in flight.
@@ -285,6 +368,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             rebuildField()
             gridLoading = false
             pendingBox?.let { b -> pendingBox = null; loadWindGrid(b[0], b[1], b[2], b[3]) }
+        }
+    }
+
+    /** Loads wave height for the grid's nodes that are missing it. Land nodes come back empty. */
+    private fun loadWaves(g: GridSpec) {
+        if (waveLoading) return
+        val t = System.currentTimeMillis()
+        val missing = ArrayList<Pair<NodeKey, Pair<Double, Double>>>()
+        for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
+            val k = g.key(ix, iy)
+            if (waveNodes[k]?.let { t - it.fetchedAtMs < GRID_CACHE_MS } != true) missing += k to (g.lat(iy) to g.lon(ix))
+        }
+        if (missing.isEmpty()) return
+        waveLoading = true
+        viewModelScope.launch {
+            missing.chunked(GRID_CHUNK).map { chunk ->
+                async { chunk to runCatching { OpenMeteo.fetchWaveGrid(chunk.map { it.second }) } }
+            }.awaitAll().forEach { (chunk, r) ->
+                r.onSuccess { series -> chunk.zip(series).forEach { (m, n) -> waveNodes[m.first] = n } }
+                    // A chunk that is all land can be refused; remember it as empty so it is not retried.
+                    .onFailure { chunk.forEach { m -> waveNodes[m.first] = WaveSeries(0, emptyList(), t) } }
+            }
+            gridVersion++
+            rebuildField()
+            waveLoading = false
         }
     }
 

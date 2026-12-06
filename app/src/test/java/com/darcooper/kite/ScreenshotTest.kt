@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.asImageBitmap
@@ -255,8 +256,50 @@ class ScreenshotTest {
     @Test fun pickOverlay() { shot("pick") { com.darcooper.kite.ui.PickOverlay("Sandy Point (Shallow Inlet)", {}, {}) } }
 
     @Test fun addSpotOverlay() {
-        shot("add_spot") { com.darcooper.kite.ui.PickOverlay("", {}, {}, title = "Add a spot",
-            hint = "Drag and zoom the map until the crosshair is on the launch, then name it.", setLabel = "Add spot here") }
+        shot("add_spot") { com.darcooper.kite.ui.PickOverlay("", {}, {}, title = "Add a spot or marker",
+            hint = "Drag and zoom the map until the crosshair is on the place.", setLabel = "Add here") }
+    }
+
+    @Test fun layersPanel() {
+        val vm = vm()
+        vm.badgesByRideable = true
+        shot("layers") {
+            androidx.compose.foundation.layout.Column(Modifier.padding(12.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                com.darcooper.kite.ui.RideLegend()
+                com.darcooper.kite.domain.Wash.entries.forEach { com.darcooper.kite.ui.WindLegend(mode = it) }
+                com.darcooper.kite.ui.LayersPanel(vm, "Saved for offline: 412 map tiles.", {}, {}, {}, {}, {})
+            }
+        }
+    }
+
+    @Test fun mapCards() {
+        shot("map_cards") {
+            androidx.compose.foundation.layout.Column(Modifier.padding(12.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                com.darcooper.kite.ui.ProbeCard(com.darcooper.kite.ui.MainViewModel.Probe(-38.012, 144.951, 21.4, 205.0, 27.0, 0.6, 0.9), 6, {})
+                com.darcooper.kite.ui.StationPeek(com.darcooper.kite.data.Observation("YMML", "Melbourne Airport", -37.67, 144.84,
+                    System.currentTimeMillis() / 1000 - 1500, 18.0, 26.0, 200.0, 19.0, 22.0), {})
+                com.darcooper.kite.ui.MarkerPeek(com.darcooper.kite.data.MapMarker("m", -37.86, 144.97, "hazard", "Rock groyne, covered at high tide"), {}, {})
+                com.darcooper.kite.ui.WindTimeBar(27, {}, null, playing = true, onPlay = {})
+                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    listOf(com.darcooper.kite.ui.TINT_GO, com.darcooper.kite.ui.TINT_MAYBE, com.darcooper.kite.ui.TINT_NO, com.darcooper.kite.ui.TINT_DANGER).forEach {
+                        androidx.compose.foundation.Image(com.darcooper.kite.ui.windBadgeBitmap(21, 200, 160, it).asImageBitmap(), null, Modifier.size(52.dp))
+                    }
+                    androidx.compose.foundation.Image(com.darcooper.kite.ui.stationBadgeBitmap(18, 200, 160).asImageBitmap(), null, Modifier.size(52.dp))
+                    com.darcooper.kite.data.MapMarker.TYPES.forEach { (t, _) ->
+                        androidx.compose.foundation.Image(com.darcooper.kite.ui.markerBitmap(t, 96).asImageBitmap(), null, Modifier.size(34.dp))
+                    }
+                }
+                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    val g = com.darcooper.kite.domain.GridSpec(0.25, 578, -154, 5, 8)
+                    com.darcooper.kite.domain.Wash.entries.forEach { m ->
+                        val f = com.darcooper.kite.domain.ScalarField(g, DoubleArray(40) { i ->
+                            when (m) { com.darcooper.kite.domain.Wash.RAIN -> (i % 8) * 1.6 - 2; com.darcooper.kite.domain.Wash.WAVE -> if (i % 5 == 0) Double.NaN else i * 0.09; else -> 6.0 + i * 0.7 }
+                        })
+                        androidx.compose.foundation.Image(com.darcooper.kite.ui.washBitmap(f, m).asImageBitmap(), null, Modifier.size(70.dp, 110.dp))
+                    }
+                }
+            }
+        }
     }
 
     @Test fun bearingOverlay() {

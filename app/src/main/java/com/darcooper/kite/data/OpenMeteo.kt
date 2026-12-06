@@ -70,7 +70,7 @@ object OpenMeteo {
     fun gridUrl(points: List<Pair<Double, Double>>): String =
         "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
-            "&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=kn&forecast_days=$FORECAST_DAYS&timezone=GMT"
+            "&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation&wind_speed_unit=kn&forecast_days=$FORECAST_DAYS&timezone=GMT"
 
     /** Hourly best-match wind (UTC) for several points in one request, in the order given. */
     suspend fun fetchGrid(points: List<Pair<Double, Double>>): List<NodeSeries> = withContext(Dispatchers.IO) {
@@ -85,7 +85,30 @@ object OpenMeteo {
             val hourly = o["hourly"]!!.jsonObject
             val first = strings(hourly, "time").firstOrNull() ?: error("Open-Meteo: empty grid response")
             val startHour = java.time.LocalDateTime.parse(first).toEpochSecond(java.time.ZoneOffset.UTC) / 3600
-            NodeSeries(startHour, doubles(hourly, "wind_speed_10m"), doubles(hourly, "wind_direction_10m"), nowMs)
+            NodeSeries(startHour, doubles(hourly, "wind_speed_10m"), doubles(hourly, "wind_direction_10m"), nowMs,
+                doubles(hourly, "wind_gusts_10m"), doubles(hourly, "precipitation"))
+        }
+    }
+
+    fun waveGridUrl(points: List<Pair<Double, Double>>): String =
+        "https://marine-api.open-meteo.com/v1/marine?latitude=" + points.joinToString(",") { it.first.toString() } +
+            "&longitude=" + points.joinToString(",") { it.second.toString() } +
+            "&hourly=wave_height&forecast_days=$MARINE_DAYS&timezone=GMT"
+
+    /** Hourly wave height (UTC) for several points in one request, in the order given. */
+    suspend fun fetchWaveGrid(points: List<Pair<Double, Double>>): List<com.darcooper.kite.domain.WaveSeries> = withContext(Dispatchers.IO) {
+        parseWaveGrid(httpGet(waveGridUrl(points), 45_000), System.currentTimeMillis())
+    }
+
+    fun parseWaveGrid(body: String, nowMs: Long): List<com.darcooper.kite.domain.WaveSeries> {
+        val root = Json.parseToJsonElement(body)
+        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
+        return items.map { o ->
+            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+            val hourly = o["hourly"]!!.jsonObject
+            val first = strings(hourly, "time").firstOrNull() ?: error("Open-Meteo: empty wave response")
+            val startHour = java.time.LocalDateTime.parse(first).toEpochSecond(java.time.ZoneOffset.UTC) / 3600
+            com.darcooper.kite.domain.WaveSeries(startHour, doubles(hourly, "wave_height"), nowMs)
         }
     }
 

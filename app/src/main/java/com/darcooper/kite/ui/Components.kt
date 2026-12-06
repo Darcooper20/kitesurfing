@@ -91,12 +91,12 @@ fun WindBadge(kn: Double?, dirFrom: Double?, size: Dp = 46.dp) {
 }
 
 /** The same badge as a bitmap, for map markers (no map font needed). */
-fun windBadgeBitmap(kn: Int?, dirFrom: Int?, px: Int): Bitmap {
+fun windBadgeBitmap(kn: Int?, dirFrom: Int?, px: Int, fillColor: Int? = null): Bitmap {
     val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(bmp)
     val r = px / 2f
     val inner = r * 0.72f
-    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = windColor(kn?.toDouble()).toInt() }
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor ?: windColor(kn?.toDouble()).toInt() }
     val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFF0B141B.toInt(); style = Paint.Style.STROKE; strokeWidth = px * 0.05f
     }
@@ -200,3 +200,43 @@ fun fmtOne(v: Double?) = v?.let { "%.1f".format(it) } ?: "–"
 fun fmtTemp(c: Double?) = c?.let { "%.1f".format(com.darcooper.kite.domain.celsiusTo(it, Units.temp)) } ?: "–"
 fun fmtAge(ms: Long): String = (ms / 60_000).let { m -> if (m < 1) "just now" else if (m < 90) "$m min ago" else if (m < 48 * 60) "${m / 60} h ago" else "${m / 1440} days ago" }
 fun fmtKm(v: Double) = if (v < 10) "%.1f km".format(v) else "${v.roundToInt()} km"
+
+/** Marker for a weather station: a rounded square, so it cannot be mistaken for a kite spot. */
+fun stationBadgeBitmap(kn: Int?, dirFrom: Int?, px: Int): Bitmap {
+    val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(bmp)
+    val r = px / 2f
+    val half = r * 0.58f
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = windColor(kn?.toDouble()).toInt() }
+    val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; style = Paint.Style.STROKE; strokeWidth = px * 0.06f }
+    if (kn != null && dirFrom != null) {
+        c.save(); c.rotate(dirFrom + 180f, r, r)
+        val p = android.graphics.Path().apply { moveTo(r, r * 0.04f); lineTo(r - r * 0.3f, r - half); lineTo(r + r * 0.3f, r - half); close() }
+        c.drawPath(p, fill); c.drawPath(p, edge); c.restore()
+    }
+    val box = android.graphics.RectF(r - half, r - half, r + half, r + half)
+    c.drawRoundRect(box, px * 0.1f, px * 0.1f, fill)
+    c.drawRoundRect(box, px * 0.1f, px * 0.1f, edge)
+    val t = textPaint(android.graphics.Color.BLACK, half * 1.05f, bold = true)
+    c.drawText(fmtKn(kn?.toDouble()), r, r - (t.ascent() + t.descent()) / 2, t)
+    return bmp
+}
+
+/** Pin for one of the user's own map markers: a coloured disc with a symbol. */
+fun markerBitmap(type: String, px: Int): Bitmap {
+    val (color, glyph) = when (type) {
+        "hazard" -> 0xFFE8453C.toInt() to "!"
+        "nokite" -> 0xFF8E2DE2.toInt() to "✕"
+        "launch" -> 0xFF2FBF71.toInt() to "L"
+        "parking" -> 0xFF2F6FE0.toInt() to "P"
+        else -> 0xFF607D8B.toInt() to "i"
+    }
+    val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(bmp)
+    val r = px / 2f
+    c.drawCircle(r, r, r * 0.8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+    c.drawCircle(r, r, r * 0.8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = android.graphics.Color.WHITE; style = Paint.Style.STROKE; strokeWidth = px * 0.07f })
+    val t = textPaint(android.graphics.Color.WHITE, r * 1.05f, bold = true)
+    c.drawText(glyph, r, r - (t.ascent() + t.descent()) / 2, t)
+    return bmp
+}

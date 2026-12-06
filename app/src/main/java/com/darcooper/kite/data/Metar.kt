@@ -38,6 +38,15 @@ object Metar {
         emptyList()
     }
 
+    /** Recent readings inside a box, for station markers on the map. */
+    suspend fun fetchBox(south: Double, west: Double, north: Double, east: Double): List<Observation> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis() / 1000
+        val lat = (south + north) / 2
+        val lon = (west + east) / 2
+        parse(httpGet("https://aviationweather.gov/api/data/metar?bbox=$south,$west,$north,$east&format=json"), lat, lon)
+            .filter { now - it.epochSec <= MAX_AGE_SEC }.take(60)
+    }
+
     fun parse(body: String, lat: Double, lon: Double): List<Observation> {
         if (body.isBlank()) return emptyList()
         val root = Json.parseToJsonElement(body) as? JsonArray ?: return emptyList()

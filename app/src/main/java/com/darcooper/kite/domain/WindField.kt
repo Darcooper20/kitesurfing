@@ -41,7 +41,14 @@ fun gridFor(south: Double, west: Double, north: Double, east: Double): GridSpec?
 }
 
 /** Hourly wind at one grid node. [startHour] is hours since the Unix epoch for index 0. */
-class NodeSeries(val startHour: Long, val speedKn: List<Double?>, val dirDeg: List<Double?>, val fetchedAtMs: Long) {
+class NodeSeries(
+    val startHour: Long, val speedKn: List<Double?>, val dirDeg: List<Double?>, val fetchedAtMs: Long,
+    val gustKn: List<Double?> = emptyList(), val rainMm: List<Double?> = emptyList(),
+) {
+    fun speedAt(epochHour: Long): Double? = speedKn.getOrNull((epochHour - startHour).toInt())
+    fun gustAt(epochHour: Long): Double? = gustKn.getOrNull((epochHour - startHour).toInt())
+    fun rainAt(epochHour: Long): Double? = rainMm.getOrNull((epochHour - startHour).toInt())
+
     /** Eastward and northward components of where the air is moving to, in knots. */
     fun uv(epochHour: Long): Pair<Double, Double>? {
         val k = (epochHour - startHour).toInt()
@@ -83,4 +90,69 @@ fun buildField(grid: GridSpec, nodes: Map<NodeKey, NodeSeries>, epochHour: Long)
         v[iy * grid.nx + ix] = b
     }
     return WindField(grid, u, v)
+}
+
+/** One quantity (gusts, rain, wave height) on a [GridSpec] for one hour. NaN marks a node with no value. */
+class ScalarField(val grid: GridSpec, val values: DoubleArray) {
+    /** Bilinear sample, or null outside the grid or next to a node with no value (such as land for waves). */
+    fun sample(lat: Double, lon: Double): Double? {
+        val fx = (lon - grid.west) / grid.stepDeg
+        val fy = (lat - grid.south) / grid.stepDeg
+        if (fx < 0 || fy < 0 || fx > grid.nx - 1 || fy > grid.ny - 1) return null
+        val x0 = fx.toInt().coerceAtMost(grid.nx - 2)
+        val y0 = fy.toInt().coerceAtMost(grid.ny - 2)
+        val tx = fx - x0
+        val ty = fy - y0
+        fun at(x: Int, y: Int) = values[y * grid.nx + x]
+        val a = at(x0, y0); val b = at(x0 + 1, y0); val c = at(x0, y0 + 1); val d = at(x0 + 1, y0 + 1)
+        // Next to missing nodes, fall back to the nearest one so coasts are not eaten away.
+        if (a.isNaN() || b.isNaN() || c.isNaN() || d.isNaN()) {
+            val near = at(if (tx < 0.5) x0 else x0 + 1, if (ty < 0.5) y0 else y0 + 1)
+            return if (near.isNaN()) null else near
+        }
+        return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty
+    }
+}
+
+/** Builds a scalar field from per-node values. Null when no node has a value at all. */
+fun <T> buildScalar(grid: GridSpec, nodes: Map<NodeKey, T>, pick: (T) -> Double?): ScalarField? {
+    val v = DoubleArray(grid.nx * grid.ny) { Double.NaN }
+    var any = false
+    for (iy in 0 until grid.ny) for (ix in 0 until grid.nx) {
+        val x = nodes[grid.key(ix, iy)]?.let(pick) ?: continue
+        v[iy * grid.nx + ix] = x
+        any = true
+    }
+    return if (any) ScalarField(grid, v) else null
+}
+
+/** Hourly wave height at one grid node, from the marine model. Null over land. */
+class WaveSeries(val startHour: Long, val heightM: List<Double?>, val fetchedAtMs: Long) {
+    fun at(epochHour: Long): Double? = heightM.getOrNull((epochHour - startHour).toInt())
+}
+
+/** What the map's colour wash shows. Streaks always show the average wind. */
+enum class Wash(val label: String, val unit: String) {
+    WIND("Wind", "kn"), GUST("Gusts", "kn"), RAIN("Rain", "mm/h"), WAVE("Waves", "m")
+}
+
+/** Colour for rain rate in mm per hour, or null for dry. */
+fun rainColor(mm: Double): Long? = when {
+    mm < 0.1 -> null
+    mm < 0.5 -> 0xFF9BD3FF
+    mm < 1.5 -> 0xFF4FA3F7
+    mm < 4.0 -> 0xFF2F6FE0
+    mm < 10.0 -> 0xFF7B3FD0
+    else -> 0xFFD03FB0
+}
+
+/** Colour for wave height in metres. */
+fun waveColor(m: Double): Long = when {
+    m < 0.3 -> 0xFFBFE9F5
+    m < 0.6 -> 0xFF7FD3E8
+    m < 1.0 -> 0xFF4FC3A0
+    m < 1.5 -> 0xFFE6E04A
+    m < 2.5 -> 0xFFF6A03C
+    m < 4.0 -> 0xFFE8453C
+    else -> 0xFFB03FC0
 }

@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -61,6 +63,31 @@ fun windFieldBitmap(field: WindField, scale: Int = 12): Bitmap {
             val lon = g.west + (x + 0.5) / w * (g.east - g.west)
             val c = windColor(field.speed(lat, lon))
             px[y * w + x] = ((WASH_ALPHA shl 24) or (c.toInt() and 0xFFFFFF))
+        }
+    }
+    return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+}
+
+/** Colour image of one quantity for the map. Cells with no value, and dry cells for rain, stay clear. */
+fun washBitmap(field: com.darcooper.kite.domain.ScalarField, mode: com.darcooper.kite.domain.Wash, scale: Int = 12): Bitmap {
+    val g = field.grid
+    val w = (g.nx - 1) * scale
+    val h = (g.ny - 1) * scale
+    val px = IntArray(w * h)
+    for (y in 0 until h) {
+        val lat = g.north - (y + 0.5) / h * (g.north - g.south)
+        for (x in 0 until w) {
+            val lon = g.west + (x + 0.5) / w * (g.east - g.west)
+            val v = field.sample(lat, lon) ?: continue
+            val c: Long = when (mode) {
+                com.darcooper.kite.domain.Wash.RAIN -> com.darcooper.kite.domain.rainColor(v) ?: continue
+                com.darcooper.kite.domain.Wash.WAVE -> com.darcooper.kite.domain.waveColor(v)
+                else -> windColor(v)
+            }
+            // Premultiplied, as Android bitmaps expect.
+            val a = WASH_ALPHA
+            val rgb = c.toInt()
+            px[y * w + x] = (a shl 24) or (((rgb shr 16 and 0xFF) * a / 255) shl 16) or (((rgb shr 8 and 0xFF) * a / 255) shl 8) or ((rgb and 0xFF) * a / 255)
         }
     }
     return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
@@ -190,7 +217,27 @@ private const val MAX_TRAIL_DP = 46f
 
 /** Colour key for the wind layer. */
 @Composable
-fun WindLegend(modifier: Modifier = Modifier) {
+fun WindLegend(modifier: Modifier = Modifier, mode: com.darcooper.kite.domain.Wash = com.darcooper.kite.domain.Wash.WIND) {
+    if (mode == com.darcooper.kite.domain.Wash.RAIN || mode == com.darcooper.kite.domain.Wash.WAVE) {
+        val rain = mode == com.darcooper.kite.domain.Wash.RAIN
+        val stops = if (rain) listOf(0.3, 1.0, 2.5, 6.0, 12.0) else listOf(0.2, 0.5, 0.8, 1.2, 2.0, 3.0, 5.0)
+        val labels = if (rain) listOf("0.1", "0.5", "1.5", "4", "10 mm/h") else listOf("0", "0.3", "0.6", "1", "1.5", "2.5", "4 m")
+        Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+            contentColor = MaterialTheme.colorScheme.onSurface) {
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(mode.label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                stops.forEachIndexed { i, v ->
+                    val c = if (rain) com.darcooper.kite.domain.rainColor(v)!! else com.darcooper.kite.domain.waveColor(v)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Canvas(Modifier.width(22.dp).height(8.dp)) { drawRoundRect(Color(c), cornerRadius = CornerRadius(4.dp.toPx())) }
+                        Text(labels[i], style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
+                }
+            }
+        }
+        return
+    }
     Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
@@ -213,10 +260,21 @@ private val SLIDER_FMT = DateTimeFormatter.ofPattern("EEE d MMM HH:00")
 
 /** Scrubs the wind layer forward in time. */
 @Composable
-fun WindTimeBar(hoursAhead: Int, onChange: (Int) -> Unit, status: String?, modifier: Modifier = Modifier) {
+fun WindTimeBar(
+    hoursAhead: Int, onChange: (Int) -> Unit, status: String?, modifier: Modifier = Modifier,
+    playing: Boolean = false, onPlay: (() -> Unit)? = null,
+) {
     Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
-        Row(Modifier.padding(start = 14.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = if (onPlay != null) 2.dp else 14.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onPlay != null) {
+                androidx.compose.material3.IconButton(onClick = onPlay) {
+                    androidx.compose.material3.Icon(
+                        if (playing) androidx.compose.material.icons.Icons.Filled.Pause else androidx.compose.material.icons.Icons.Filled.PlayArrow,
+                        contentDescription = if (playing) "Pause" else "Play the forecast",
+                    )
+                }
+            }
             Column(Modifier.width(124.dp)) {
                 val t = Instant.ofEpochMilli(System.currentTimeMillis() + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
                 Text(if (hoursAhead == 0) "Now" else SLIDER_FMT.format(t), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
