@@ -254,6 +254,11 @@ class ScreenshotTest {
 
     @Test fun pickOverlay() { shot("pick") { com.darcooper.kite.ui.PickOverlay("Sandy Point (Shallow Inlet)", {}, {}) } }
 
+    @Test fun addSpotOverlay() {
+        shot("add_spot") { com.darcooper.kite.ui.PickOverlay("", {}, {}, title = "Add a spot",
+            hint = "Drag and zoom the map until the crosshair is on the launch, then name it.", setLabel = "Add spot here") }
+    }
+
     @Test fun bearingOverlay() {
         shot("bearing") { com.darcooper.kite.ui.BearingOverlay("Sandy Point (Shallow Inlet)", 200, {}, {}, {}) }
     }

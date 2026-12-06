@@ -6,7 +6,7 @@ tides and temperatures, plus a session log that learns the wind range of each of
 ## What it does
 
 - **Map** with your GPS position and kite spots as wind badges. Tap a spot for a summary and its
-  forecast. Long-press the map to add your own spot. The search button loads OpenStreetMap kite
+  forecast. Tap the add-spot button (or long-press the map) to add your own spot. The search button loads OpenStreetMap kite
   spots for the visible area.
 - **Wind layer** on the map: a colour wash for speed and animated streaks for direction, with a
   time slider covering the forecast, 13 days ahead.

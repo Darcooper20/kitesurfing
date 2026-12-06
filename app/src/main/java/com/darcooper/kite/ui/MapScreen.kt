@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
+import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -172,6 +173,8 @@ fun MapScreen(
     var granted by remember { mutableStateOf(hasLocationPermission(ctx)) }
     var newSpotAt by remember { mutableStateOf<LatLng?>(null) }
     var peekId by remember { mutableStateOf<String?>(null) }
+    // True while a new spot is being placed under the crosshair.
+    var adding by remember { mutableStateOf(false) }
     // Bumped whenever the camera settles, to refresh what depends on the visible area.
     var idleTick by remember { mutableStateOf(0) }
     var moving by remember { mutableStateOf(false) }
@@ -381,6 +384,17 @@ fun MapScreen(
             return@Box
         }
 
+        if (adding) {
+            PickOverlay(
+                name = "", title = "Add a spot",
+                hint = "Drag and zoom the map until the crosshair is on the launch, then name it.",
+                setLabel = "Add spot here",
+                onSet = { map?.cameraPosition?.target?.let { newSpotAt = it }; adding = false },
+                onCancel = { adding = false },
+            )
+            return@Box
+        }
+
         Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.windLayerOn) WindLegend()
             vm.osmStatus?.let {
@@ -408,6 +422,9 @@ fun MapScreen(
                         containerColor = if (vm.windLayerOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = if (vm.windLayerOn) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                     ) { Icon(Icons.Filled.Air, contentDescription = "Wind layer") }
+                    SmallFloatingActionButton(onClick = { peekId = null; adding = true }) {
+                        Icon(Icons.Filled.AddLocationAlt, contentDescription = "Add a spot")
+                    }
                     SmallFloatingActionButton(
                         onClick = { vm.shadowOn = !vm.shadowOn },
                         containerColor = if (vm.shadowOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -466,7 +483,12 @@ fun MapScreen(
 
 /** Crosshair and controls shown while a spot is being repositioned. */
 @Composable
-fun PickOverlay(name: String, onSet: () -> Unit, onCancel: () -> Unit) {
+fun PickOverlay(
+    name: String, onSet: () -> Unit, onCancel: () -> Unit,
+    title: String = "Move $name",
+    hint: String = "Drag and zoom the map until the crosshair is on the launch.",
+    setLabel: String = "Set location",
+) {
     Box(Modifier.fillMaxSize()) {
         val ring = MaterialTheme.colorScheme.primary
         Canvas(Modifier.align(Alignment.Center).size(56.dp)) {
@@ -485,16 +507,16 @@ fun PickOverlay(name: String, onSet: () -> Unit, onCancel: () -> Unit) {
             contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 6.dp,
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text("Move $name", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Drag and zoom the map until the crosshair is on the launch.", style = MaterialTheme.typography.bodySmall,
+                Text(hint, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Row(Modifier.align(Alignment.BottomCenter).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp),
                 colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) { Text("Cancel") }
-            Button(onClick = onSet, modifier = Modifier.weight(1f).height(52.dp)) { Text("Set location") }
+            Button(onClick = onSet, modifier = Modifier.weight(1f).height(52.dp)) { Text(setLabel) }
         }
     }
 }
