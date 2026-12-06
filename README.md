@@ -64,6 +64,14 @@ Imported spots are marked approximate. The app does not fetch spot lists from WO
 - Windows, the ranked list, alerts and the widget say "showers 2 of 4 h" when a window is wet.
 - Map: a Rain radar switch showing measured rain from RainViewer. Last two hours only, no forecast, blocky when zoomed in past zoom 7, and blank where no radar exists.
 
+### Updating from inside the app (0.7.0)
+
+Kite checks a public releases repo (`darcooper20/kitesurfing-releases`) when it opens. If a newer build is there, a pill appears and More > App update offers "Update now", which downloads the build, checks its SHA-256 and opens Android's install prompt. Android always asks for confirmation; a sideloaded app cannot update silently.
+
+Publishing a build: copy the APK to that repo as `kite.apk` and update `version.json` (`versionCode`, `versionName`, `sha256`, `sizeBytes`, `notes`).
+
+Every build is signed with `app/kite.keystore` so it installs over the previous one. Do not replace that file: a build signed with another key will not install without uninstalling first.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).

@@ -27,6 +27,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.maplibre.android.MapLibre
@@ -76,6 +78,7 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
         runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings.alertsOn) }
         runCatching { com.darcooper.kite.work.Alerts.check(ctx, notify = false) }
     }
+    androidx.compose.runtime.LaunchedEffect(Unit) { vm.checkForUpdate(ctx) }
     // Null: not logging. Empty string: logging without a spot. Otherwise the spot id.
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }
     var movingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -146,6 +149,10 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
         },
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
+            vm.update?.let { u ->
+                if (tab != Tab.SETTINGS) UpdateBanner(u.versionName, onOpen = { tab = Tab.SETTINGS },
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = if (tab == Tab.MAP) 96.dp else 6.dp).zIndex(2f))
+            }
             when (tab) {
                 Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it })
                 Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
@@ -199,4 +206,14 @@ fun SharedSpotContent(
         confirmButton = { androidx.compose.material3.TextButton(enabled = found != null && name.isNotBlank(), onClick = onAdd) { Text("Add spot") } },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onCancel) { Text(if (found == null && !looking) "Close" else "Cancel") } },
     )
+}
+
+/** Small pill shown on every tab while an update is waiting. */
+@Composable
+fun UpdateBanner(version: String, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier, shape = androidx.compose.foundation.shape.RoundedCornerShape(50), color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
+        contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary, shadowElevation = 6.dp) {
+        Text("Update to $version available · tap", Modifier.clickable(onClick = onOpen).padding(horizontal = 14.dp, vertical = 7.dp),
+            style = androidx.compose.material3.MaterialTheme.typography.labelLarge)
+    }
 }

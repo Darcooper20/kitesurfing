@@ -799,3 +799,19 @@ class RainTest {
         org.junit.Assert.assertTrue(com.darcooper.kite.data.RainViewer.parse("{}").isEmpty())
     }
 }
+
+class UpdaterTest {
+    @org.junit.Test fun readsTheVersionFileAndComparesBuilds() {
+        val u = com.darcooper.kite.data.Updater.parse("""{"versionCode":17,"versionName":"0.7.1","apk":"kite.apk","sha256":"ab","sizeBytes":31000000,"notes":"Fixes","extra":1}""")
+        org.junit.Assert.assertEquals("0.7.1", u.versionName)
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.Updater.isNewer(u, 16))
+        org.junit.Assert.assertFalse(com.darcooper.kite.data.Updater.isNewer(u, 17))
+        org.junit.Assert.assertFalse(com.darcooper.kite.data.Updater.isNewer(u, 18))
+        org.junit.Assert.assertTrue(runCatching { com.darcooper.kite.data.Updater.parse("<html>404</html>") }.isFailure)
+    }
+
+    @org.junit.Test fun checksumMatchesAKnownValue() {
+        val f = java.io.File.createTempFile("upd", ".bin").apply { writeText("abc") }
+        org.junit.Assert.assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", com.darcooper.kite.data.Updater.sha256(f))
+    }
+}

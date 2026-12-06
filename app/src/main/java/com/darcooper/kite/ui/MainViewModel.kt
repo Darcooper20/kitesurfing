@@ -528,6 +528,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- App updates ------------------------------------------------------------------------
+    /** A newer build than the one installed, once a check has found one. */
+    var update by mutableStateOf<com.darcooper.kite.data.UpdateInfo?>(null); private set
+    var updateStatus by mutableStateOf<String?>(null); private set
+    var updateBusy by mutableStateOf(false); private set
+    private var updateChecked = false
+
+    /** Looks for a newer build. Quiet on open; [manual] reports "up to date" and errors too. */
+    fun checkForUpdate(ctx: android.content.Context, manual: Boolean = false) {
+        if (updateBusy || (!manual && updateChecked)) return
+        updateChecked = true
+        if (manual) updateStatus = "Checking…"
+        viewModelScope.launch {
+            runCatching { com.darcooper.kite.data.Updater.check() }
+                .onSuccess { info ->
+                    val newer = com.darcooper.kite.data.Updater.isNewer(info, com.darcooper.kite.data.Updater.installedCode(ctx))
+                    update = if (newer) info else null
+                    if (manual || newer) updateStatus = if (newer) null else "You have the latest version."
+                }
+                .onFailure { if (manual) updateStatus = "Could not check for updates: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
+    /** Downloads the new build and opens Android's install prompt. */
+    fun installUpdate(ctx: android.content.Context) {
+        val info = update ?: return
+        if (updateBusy) return
+        updateBusy = true
+        viewModelScope.launch {
+            runCatching {
+                val f = com.darcooper.kite.data.Updater.download(ctx, info) { updateStatus = "Downloading… $it%" }
+                updateStatus = "Downloaded. Confirm the update in the prompt Android shows."
+                com.darcooper.kite.data.Updater.install(ctx, f)
+            }.onFailure { updateStatus = "Update failed: ${it.message ?: it.javaClass.simpleName}" }
+            updateBusy = false
+        }
+    }
+
+    fun setUpdateForTest(info: com.darcooper.kite.data.UpdateInfo?) { update = info }
+
     /** Progress of the region-wide OpenStreetMap pull and of file imports, for the settings screen. */
     var importStatus by mutableStateOf<String?>(null)
     var regionsLoading by mutableStateOf(false); private set

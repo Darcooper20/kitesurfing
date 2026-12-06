@@ -265,6 +265,17 @@ class ScreenshotTest {
         shot("radar_note") { com.darcooper.kite.ui.RadarNote(1796550000, null, Modifier.padding(12.dp), nowMs = 1796550000_000L + 7 * 60_000) }
     }
 
+    @Test fun updateCard() {
+        val vm = vm()
+        vm.setUpdateForTest(com.darcooper.kite.data.UpdateInfo(17, "0.7.1", sizeBytes = 31_000_000, notes = "Rain radar fixes."))
+        shot("update") {
+            androidx.compose.foundation.layout.Column(Modifier.padding(12.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                com.darcooper.kite.ui.UpdateBanner("0.7.1", {})
+                com.darcooper.kite.ui.UpdateCard(vm)
+            }
+        }
+    }
+
     @Test fun sharedSpot() {
         shot("shared_spot") {
             com.darcooper.kite.ui.SharedSpotContent(false, com.darcooper.kite.data.ImportedPoint("Rye front beach", -38.3689, 144.8226),

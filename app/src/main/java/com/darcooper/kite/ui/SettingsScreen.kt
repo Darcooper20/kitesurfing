@@ -152,6 +152,8 @@ fun SettingsScreen(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
+        UpdateCard(vm)
+
         SectionCard("More spots") {
             Text("Three ways to add spots beyond the built-in list. Imported spots are marked approximate until you check them.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -199,5 +201,28 @@ fun SettingsScreen(vm: MainViewModel) {
             confirmButton = { TextButton(onClick = { message = vm.importBackup(text); pendingImport = null }) { Text("Restore") } },
             dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/** Version, update check and the one-tap update. */
+@Composable
+fun UpdateCard(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val installed = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
+    SectionCard("App update") {
+        val u = vm.update
+        if (u != null) {
+            Text("Version ${u.versionName} is available. You have $installed.", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            if (u.notes.isNotBlank()) Text(u.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = { vm.installUpdate(ctx) }, enabled = !vm.updateBusy, modifier = Modifier.fillMaxWidth()) {
+                Text(if (vm.updateBusy) "Downloading…" else "Update now" + (if (u.sizeBytes > 0) " (${u.sizeBytes / 1_000_000} MB)" else ""))
+            }
+        } else {
+            Text("Version $installed", style = MaterialTheme.typography.bodyMedium)
+            OutlinedButton(onClick = { vm.checkForUpdate(ctx, manual = true) }, modifier = Modifier.fillMaxWidth()) { Text("Check for updates") }
+        }
+        vm.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+        Text("Kite checks when it opens. Android asks you to confirm each update, and the first time asks you to allow installs from Kite. Your spots and sessions are kept.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
