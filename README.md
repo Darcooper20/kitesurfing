@@ -47,6 +47,16 @@ Open the layers button on the map to switch these:
 - Spots merge into count bubbles when zoomed out.
 - Save the area on screen for offline use (street map only, to zoom 14).
 
+### More spots (0.6.1)
+
+In More, under "More spots":
+
+- Get OpenStreetMap spots for my regions: one pull of every `sport=kitesurfing` place in Victoria, Australia, the Dominican Republic, Brazil and the USA.
+- Import spots from a file: GPX, KML, GeoJSON, or CSV with name, lat and lon columns. A mixed-sport file keeps only its kite rows. Places within 300 m of a spot you already have are skipped.
+- Share to Kite: share a place from a map app (or open a `geo:` link) and name it.
+
+Imported spots are marked approximate. The app does not fetch spot lists from WOO, Surfr or any other app: neither offers a public source, and Surfr's terms forbid automated use.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).

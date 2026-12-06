@@ -260,6 +260,13 @@ class ScreenshotTest {
             hint = "Drag and zoom the map until the crosshair is on the place.", setLabel = "Add here") }
     }
 
+    @Test fun sharedSpot() {
+        shot("shared_spot") {
+            com.darcooper.kite.ui.SharedSpotContent(false, com.darcooper.kite.data.ImportedPoint("Rye front beach", -38.3689, 144.8226),
+                "Rye front beach", {}, nearby = null, onAdd = {}, onCancel = {})
+        }
+    }
+
     @Test fun layersPanel() {
         val vm = vm()
         vm.badgesByRideable = true

@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.maplibre.android.MapLibre
 
@@ -37,7 +38,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(bars, bars)
         MapLibre.getInstance(this)
         val startSpot = intent?.getStringExtra(EXTRA_SPOT)
-        setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App(startSpot) } } }
+        shared = sharedText(intent)
+        setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App(startSpot, shared) { shared = null } } } }
+    }
+
+    /** Text another app shared to Kite: a map link, a geo: address or coordinates. */
+    private var shared by mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        sharedText(intent)?.let { shared = it }
+    }
+
+    private fun sharedText(i: android.content.Intent?): String? = when (i?.action) {
+        android.content.Intent.ACTION_SEND -> listOfNotNull(i.getStringExtra(android.content.Intent.EXTRA_SUBJECT), i.getStringExtra(android.content.Intent.EXTRA_TEXT))
+            .joinToString("\n").takeIf { it.isNotBlank() }
+        android.content.Intent.ACTION_VIEW -> i.dataString
+        else -> null
     }
 
     companion object {
@@ -49,9 +66,10 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val label: String) { MAP("Map"), SPOTS("Spots"), SESSIONS("Sessions"), KITES("Kites"), SETTINGS("More") }
 
 @Composable
-private fun App(startSpot: String? = null, vm: MainViewModel = viewModel()) {
+private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewModel = viewModel(), onSharedDone: () -> Unit = {}) {
     var tab by rememberSaveable { mutableStateOf(Tab.MAP) }
     var openSpotId by rememberSaveable { mutableStateOf(startSpot) }
+    if (shared != null) SharedSpotDialog(vm, shared, onDone = { id -> onSharedDone(); if (id != null) openSpotId = id })
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Keep the background check and the widget in step with the app each time it opens.
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -137,4 +155,48 @@ private fun App(startSpot: String? = null, vm: MainViewModel = viewModel()) {
             }
         }
     }
+}
+
+/** Turns a place shared from another app into a spot, after the user names it. */
+@Composable
+fun SharedSpotDialog(vm: MainViewModel, shared: String, onDone: (String?) -> Unit) {
+    // Null while looking; a failed lookup leaves found null with looking false.
+    var looking by androidx.compose.runtime.remember(shared) { mutableStateOf(true) }
+    var found by androidx.compose.runtime.remember(shared) { mutableStateOf<com.darcooper.kite.data.ImportedPoint?>(null) }
+    var name by androidx.compose.runtime.remember(shared) { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(shared) {
+        found = vm.resolveShared(shared)
+        name = found?.name.orEmpty()
+        looking = false
+    }
+    SharedSpotContent(looking, found, name, { name = it },
+        nearby = found?.let { p -> vm.spots.firstOrNull { com.darcooper.kite.domain.distanceKm(it.lat, it.lon, p.lat, p.lon) < com.darcooper.kite.data.SpotImport.SAME_PLACE_KM }?.name },
+        onAdd = { found?.let { p -> onDone(vm.newSpot(name.trim(), p.lat, p.lon).id) } }, onCancel = { onDone(null) })
+}
+
+@Composable
+fun SharedSpotContent(
+    looking: Boolean, found: com.darcooper.kite.data.ImportedPoint?, name: String, onName: (String) -> Unit,
+    nearby: String?, onAdd: () -> Unit, onCancel: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(if (looking) "Reading the shared place…" else if (found == null) "No position found" else "Add this spot?") },
+        text = {
+            androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                when {
+                    looking -> Text("Looking for coordinates in what was shared.")
+                    found == null -> Text("What was shared has no coordinates Kite can read. Share from a map app (Google Maps, Organic Maps, OsmAnd) or paste the coordinates, or use the add button on the map and place the pin by hand.")
+                    else -> {
+                        androidx.compose.material3.OutlinedTextField(name, onName, singleLine = true, label = { Text("Spot name") })
+                        Text("%.5f, %.5f".format(found.lat, found.lon), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        if (nearby != null) Text("Close to a spot you already have: $nearby.", color = androidx.compose.material3.MaterialTheme.colorScheme.tertiary,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(enabled = found != null && name.isNotBlank(), onClick = onAdd) { Text("Add spot") } },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onCancel) { Text(if (found == null && !looking) "Close" else "Cancel") } },
+    )
 }

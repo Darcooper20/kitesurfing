@@ -18,10 +18,28 @@ object Overpass {
         "[out:json][timeout:25];nwr[\"sport\"~\"kitesurfing|kitesurf|kiteboarding\"]" +
             "($south,$west,$north,$east);out center tags;"
 
-    suspend fun fetch(south: Double, west: Double, north: Double, east: Double): List<Spot> =
+    /** Public Overpass servers, tried in order. The second is a community mirror. */
+    val SERVERS = listOf("https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter")
+
+    /** The areas this app is for. Each is one request; the kitesurfing tag is rare enough for that. */
+    class Region(val name: String, val south: Double, val west: Double, val north: Double, val east: Double)
+    val REGIONS = listOf(
+        Region("Victoria", -39.3, 140.9, -33.9, 150.1),
+        Region("Australia", -44.0, 112.0, -10.0, 154.0),
+        Region("Dominican Republic", 17.4, -72.1, 20.1, -68.2),
+        Region("Brazil", -34.0, -74.0, 5.5, -34.5),
+        Region("USA mainland", 24.0, -125.0, 49.5, -66.5),
+        Region("Hawaii", 18.5, -161.0, 22.5, -154.5),
+    )
+
+    suspend fun fetch(south: Double, west: Double, north: Double, east: Double, timeoutS: Int = 25): List<Spot> =
         withContext(Dispatchers.IO) {
-            val body = "data=" + URLEncoder.encode(query(south, west, north, east), "UTF-8")
-            parse(httpRequest("https://overpass-api.de/api/interpreter", body, 40_000))
+            val body = "data=" + URLEncoder.encode(query(south, west, north, east).replace("timeout:25", "timeout:$timeoutS"), "UTF-8")
+            var last: Throwable? = null
+            for (server in SERVERS) {
+                runCatching { return@withContext parse(httpRequest(server, body, (timeoutS + 15) * 1000)) }.onFailure { last = it }
+            }
+            throw last ?: IllegalStateException("No Overpass server answered")
         }
 
     fun parse(body: String): List<Spot> {

@@ -507,6 +507,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Progress of the region-wide OpenStreetMap pull and of file imports, for the settings screen. */
+    var importStatus by mutableStateOf<String?>(null)
+    var regionsLoading by mutableStateOf(false); private set
+
+    /** Pulls every OpenStreetMap kite spot in the app's regions, one region at a time. */
+    fun loadOsmRegions() {
+        if (regionsLoading) return
+        regionsLoading = true
+        viewModelScope.launch {
+            var added = 0; val failed = ArrayList<String>()
+            for (r in Overpass.REGIONS) {
+                importStatus = "OpenStreetMap: loading ${r.name}…"
+                runCatching { Overpass.fetch(r.south, r.west, r.north, r.east, timeoutS = 90) }
+                    .onSuccess { found ->
+                        val known = osmSpots.map { it.id }.toSet()
+                        val fresh = found.filter { it.id !in known }
+                        osmSpots = osmSpots + fresh
+                        store.saveOsmSpots(osmSpots)
+                        added += fresh.size
+                    }
+                    .onFailure { failed.add(r.name) }
+            }
+            importStatus = "OpenStreetMap: $added new spots." +
+                (if (failed.isEmpty()) "" else " Could not load: ${failed.joinToString()}. Try again later.") +
+                " Positions and names are as mapped by volunteers; check each before you trust it."
+            regionsLoading = false
+        }
+    }
+
+    /** What a chosen file holds, before anything is saved. */
+    fun previewImport(text: String): Pair<com.darcooper.kite.data.SpotImport.Result, List<com.darcooper.kite.data.ImportedPoint>> {
+        val r = com.darcooper.kite.data.SpotImport.parseFile(text)
+        return r to com.darcooper.kite.data.SpotImport.fresh(r.points, spots)
+    }
+
+    /** Saves imported points as the user's own spots, marked approximate until checked. */
+    fun importPoints(points: List<com.darcooper.kite.data.ImportedPoint>, source: String): Int {
+        val made = points.mapIndexed { i, p ->
+            Spot("user-${UUID.randomUUID()}", p.name.ifBlank { "Imported spot ${i + 1}" }, p.lat, p.lon,
+                source = Spot.SOURCE_USER, approx = true, notes = "Imported from $source")
+        }
+        userSpots = userSpots + made
+        store.saveUserSpots(userSpots)
+        return made.size
+    }
+
+    /**
+     * Finds coordinates in text shared from another app. A short link holds none, so it is
+     * followed once to its full address. Returns null when no position can be found.
+     */
+    suspend fun resolveShared(text: String): com.darcooper.kite.data.ImportedPoint? {
+        com.darcooper.kite.data.SpotImport.parseShared(text)?.let { return it }
+        val url = com.darcooper.kite.data.SpotImport.firstUrl(text) ?: return null
+        val full = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                try {
+                    c.connectTimeout = 10_000; c.readTimeout = 10_000; c.instanceFollowRedirects = true
+                    c.setRequestProperty("User-Agent", "KiteApp/0.1 (Android)")
+                    c.responseCode
+                    c.url.toString()
+                } finally { c.disconnect() }
+            }.getOrNull()
+        } ?: return null
+        return com.darcooper.kite.data.SpotImport.parseShared(full)?.copy(name = com.darcooper.kite.data.SpotImport.sharedName(text))
+    }
+
     fun addKite(name: String, sizeM2: Double) {
         kites = (kites + Kite(UUID.randomUUID().toString(), name, sizeM2)).sortedByDescending { it.sizeM2 }
         store.saveKites(kites)

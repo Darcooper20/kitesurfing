@@ -673,3 +673,76 @@ class MapLayersTest {
         org.junit.Assert.assertTrue(to.parseBackup("{}").markers.isEmpty())
     }
 }
+
+class SpotImportTest {
+    private val I = com.darcooper.kite.data.SpotImport
+
+    @org.junit.Test fun readsGpxKmlGeoJsonAndCsv() {
+        val gpx = """<?xml version="1.0"?><gpx><wpt lat="-37.8650" lon="144.9700"><name>St Kilda &amp; West</name></wpt><wpt lat="-38.1" lon="144.7"/></gpx>"""
+        val g = I.parseFile(gpx)
+        org.junit.Assert.assertEquals("GPX", g.format); org.junit.Assert.assertEquals(2, g.points.size)
+        org.junit.Assert.assertEquals("St Kilda & West", g.points[0].name); org.junit.Assert.assertEquals(144.97, g.points[0].lon, 1e-9)
+
+        val kml = """<kml><Document><Placemark><name><![CDATA[Cabarete]]></name><Point><coordinates>-70.41,19.75,0</coordinates></Point></Placemark>
+            <Placemark><name>Track</name><LineString><coordinates>1,2 3,4</coordinates></LineString></Placemark></Document></kml>"""
+        val k = I.parseFile(kml).points.single()
+        org.junit.Assert.assertEquals("Cabarete", k.name); org.junit.Assert.assertEquals(19.75, k.lat, 1e-9); org.junit.Assert.assertEquals(-70.41, k.lon, 1e-9)
+
+        val gj = """{"type":"FeatureCollection","features":[
+            {"type":"Feature","properties":{"name":"Jeri","sport":"kitesurf"},"geometry":{"type":"Point","coordinates":[-40.51,-2.79]}},
+            {"type":"Feature","properties":{"name":"Reef","sport":"dive"},"geometry":{"type":"Point","coordinates":[-40.6,-2.8]}},
+            {"type":"Feature","properties":{"name":"Area"},"geometry":{"type":"Polygon","coordinates":[]}}]}"""
+        val j = I.parseFile(gj)
+        org.junit.Assert.assertEquals(listOf("Jeri"), j.points.map { it.name }); org.junit.Assert.assertEquals(1, j.skippedOtherSports)
+        org.junit.Assert.assertEquals(-2.79, j.points[0].lat, 1e-9)
+
+        val csv = "Name;Latitude;Longitude\n\"Hood River; Event Site\";45.715;-121.52\nBad;x;y\nNull Island;0;0\n"
+        val c = I.parseFile(csv).points.single()
+        org.junit.Assert.assertEquals("Hood River; Event Site", c.name); org.junit.Assert.assertEquals(-121.52, c.lon, 1e-9)
+        // A flat JSON list with lat/lng keys.
+        org.junit.Assert.assertEquals(1, I.parseFile("""[{"title":"A","lat":"-38.2","lng":145.1}]""").points.size)
+    }
+
+    @org.junit.Test fun rejectsFilesWithNoPlaces() {
+        org.junit.Assert.assertTrue(runCatching { I.parseFile("hello world") }.isFailure)
+        org.junit.Assert.assertTrue(runCatching { I.parseFile("{\"sessions\":[]}") }.isFailure)
+        org.junit.Assert.assertTrue(runCatching { I.parseFile("a,b\n1,2") }.isFailure)
+    }
+
+    @org.junit.Test fun findsCoordinatesInSharedLinks() {
+        fun at(s: String) = I.parseShared(s)?.let { "%.4f,%.4f".format(it.lat, it.lon) }
+        org.junit.Assert.assertEquals("-37.8650,144.9700", at("geo:-37.8650,144.9700?z=14"))
+        org.junit.Assert.assertEquals("-37.8650,144.9700", at("geo:0,0?q=-37.8650,144.9700(St Kilda)"))
+        org.junit.Assert.assertEquals("St Kilda", I.parseShared("geo:0,0?q=-37.8650,144.9700(St Kilda)")!!.name)
+        // The place pin wins over the view centre.
+        org.junit.Assert.assertEquals("-37.8651,144.9702", at("https://www.google.com/maps/place/X/@-37.9000,144.9000,15z/data=!3d-37.8651!4d144.9702"))
+        org.junit.Assert.assertEquals("-37.9000,144.9000", at("https://www.google.com/maps/@-37.9000,144.9000,15z"))
+        org.junit.Assert.assertEquals("19.7500,-70.4100", at("https://maps.google.com/?q=19.7500%2C-70.4100"))
+        org.junit.Assert.assertEquals("-2.7900,-40.5100", at("https://www.openstreetmap.org/?mlat=-2.7900&mlon=-40.5100#map=15/-2.8/-40.5"))
+        org.junit.Assert.assertEquals("45.7150,-121.5200", at("Event Site\n45.7150, -121.5200"))
+        org.junit.Assert.assertEquals("Event Site", I.parseShared("Event Site\n45.7150, -121.5200")!!.name)
+        // Short links and ordinary text hold no position; version numbers are not coordinates.
+        org.junit.Assert.assertNull(at("https://maps.app.goo.gl/AbCdEf123"))
+        org.junit.Assert.assertNull(at("Check out this spot in the app v1.2, 3.4"))
+        org.junit.Assert.assertNull(at("https://example.com/?q=0.0000,0.0000"))
+        org.junit.Assert.assertEquals("https://maps.app.goo.gl/AbCdEf123", I.firstUrl("Look: https://maps.app.goo.gl/AbCdEf123."))
+    }
+
+    @org.junit.Test fun skipsPlacesAlreadyKnown() {
+        val have = listOf(com.darcooper.kite.data.Spot("s", "St Kilda", -37.865, 144.970))
+        val pts = listOf(
+            com.darcooper.kite.data.ImportedPoint("Same beach", -37.8655, 144.9705),   // about 70 m away
+            com.darcooper.kite.data.ImportedPoint("Elwood", -37.89, 144.98),
+            com.darcooper.kite.data.ImportedPoint("Elwood again", -37.8901, 144.9801),
+        )
+        org.junit.Assert.assertEquals(listOf("Elwood"), I.fresh(pts, have).map { it.name })
+    }
+
+    @org.junit.Test fun regionsCoverTheAppsAreas() {
+        val r = com.darcooper.kite.data.Overpass.REGIONS
+        fun inside(lat: Double, lon: Double) = r.any { lat in it.south..it.north && lon in it.west..it.east }
+        org.junit.Assert.assertTrue(inside(-37.86, 144.97)); org.junit.Assert.assertTrue(inside(19.75, -70.41))
+        org.junit.Assert.assertTrue(inside(-2.79, -40.51)); org.junit.Assert.assertTrue(inside(45.71, -121.52)); org.junit.Assert.assertTrue(inside(20.9, -156.4))
+        org.junit.Assert.assertTrue(r.all { it.south < it.north && it.west < it.east })
+    }
+}

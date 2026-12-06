@@ -72,6 +72,18 @@ fun SettingsScreen(vm: MainViewModel) {
             .onFailure { message = "Could not read that file: ${it.message}" }
     }
 
+    var pendingSpots by remember { mutableStateOf<Triple<String, Int, List<com.darcooper.kite.data.ImportedPoint>>?>(null) }
+    val openSpots = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) runCatching {
+            val text = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
+            val (r, fresh) = vm.previewImport(text)
+            vm.importStatus = null
+            pendingSpots = Triple("${r.format}: ${r.points.size} kite places" +
+                (if (r.skippedOtherSports > 0) " (${r.skippedOtherSports} for other sports left out)" else "") +
+                ", ${r.points.size - fresh.size} already on your map.", fresh.size, fresh)
+        }.onFailure { vm.importStatus = it.message ?: "Could not read that file." }
+    }
+
     Column(
         Modifier.fillMaxSize().padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -140,6 +152,18 @@ fun SettingsScreen(vm: MainViewModel) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
+        SectionCard("More spots") {
+            Text("Three ways to add spots beyond the built-in list. Imported spots are marked approximate until you check them.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            OutlinedButton(onClick = { vm.loadOsmRegions() }, enabled = !vm.regionsLoading, modifier = Modifier.fillMaxWidth()) {
+                Text(if (vm.regionsLoading) "Loading…" else "Get OpenStreetMap spots for my regions")
+            }
+            OutlinedButton(onClick = { openSpots.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Import spots from a file") }
+            Text("Files: GPX, KML, GeoJSON, or CSV with name, lat and lon columns. From any map app you can also Share a place to Kite to add it.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            vm.importStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+        }
+
         SectionCard("Backup") {
             Text("${vm.sessions.size} sessions, ${vm.kites.size} kites, ${vm.userSpots.size} of your own or edited spots.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -153,6 +177,18 @@ fun SettingsScreen(vm: MainViewModel) {
         }
         message?.let { Banner(it) }
         Spacer(Modifier.height(16.dp))
+    }
+
+    pendingSpots?.let { (summary, n, fresh) ->
+        AlertDialog(
+            onDismissRequest = { pendingSpots = null },
+            title = { Text(if (n > 0) "Add $n spots?" else "Nothing new") },
+            text = { Text(summary + (if (n > 0) "\n\nOnly import data you are allowed to use. Each spot is marked approximate: check the pin and set the beach direction before relying on it." else "")) },
+            confirmButton = {
+                TextButton(enabled = n > 0, onClick = { vm.importStatus = "Imported ${vm.importPoints(fresh, "a file")} spots."; pendingSpots = null }) { Text("Add") }
+            },
+            dismissButton = { TextButton(onClick = { pendingSpots = null }) { Text("Cancel") } },
+        )
     }
 
     pendingImport?.let { text ->
