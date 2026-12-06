@@ -572,7 +572,7 @@ class V5Test {
 
     @org.junit.Test fun seedSpotsAreSane() {
         val all = com.darcooper.kite.data.SeedSpots.all
-        org.junit.Assert.assertEquals(29, all.size)
+        org.junit.Assert.assertEquals(30, all.size)
         org.junit.Assert.assertEquals(all.size, all.map { it.id }.toSet().size)
         org.junit.Assert.assertTrue(all.all { it.approx && (it.seaBearing == null || it.seaBearing in 0..359) })
     }
