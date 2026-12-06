@@ -240,3 +240,6 @@ fun markerBitmap(type: String, px: Int): Bitmap {
     c.drawText(glyph, r, r - (t.ascent() + t.descent()) / 2, t)
     return bmp
 }
+
+/** Rain amount: one decimal under 10 mm, whole numbers above. */
+fun fmtMm(mm: Double): String = if (mm < 10) "%.1f".format(mm) else mm.roundToInt().toString()

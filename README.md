@@ -57,6 +57,13 @@ In More, under "More spots":
 
 Imported spots are marked approximate. The app does not fetch spot lists from WOO, Surfr or any other app: neither offers a public source, and Surfr's terms forbid automated use.
 
+### Rain (0.6.2)
+
+- Spot page: a "Rain mm" row in the forecast grid, rain totals for today and the next two days, and the amount in the rain warning.
+- Rain lowers a ride window's score: 5 points for drizzle, 10 for rain, 15 for showers (squalls bring gusts and wind shifts). It never rules an hour out on its own; thunderstorms still do. This weighting is a judgement call.
+- Windows, the ranked list, alerts and the widget say "showers 2 of 4 h" when a window is wet.
+- Map: a Rain radar switch showing measured rain from RainViewer. Last two hours only, no forecast, blocky when zoomed in past zoom 7, and blank where no radar exists.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).
@@ -87,6 +94,7 @@ Needs JDK 17+ and the Android SDK (platform 35).
 
 - Weather and marine data: [Open-Meteo](https://open-meteo.com) (CC BY 4.0).
 - Map tiles: [OpenFreeMap](https://openfreemap.org), © OpenStreetMap contributors.
+- Rain radar: [RainViewer](https://www.rainviewer.com), free for personal use with credit.
 - Satellite imagery: Esri World Imagery (Powered by Esri; sources Esri, Maxar, Earthstar Geographics). Esri's terms for use outside its own software without an account are not clear cut. Personal use only; do not distribute a build with this layer without checking them.
 - Spots: OpenStreetMap via the Overpass API (ODbL).
 - Station readings: [Aviation Weather Center](https://aviationweather.gov/data/api/).

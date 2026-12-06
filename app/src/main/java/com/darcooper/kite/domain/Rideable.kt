@@ -21,6 +21,20 @@ fun rideRange(kites: List<Kite>, sessions: List<Session>, settings: Settings): R
 
 fun isThunder(code: Int?): Boolean = code != null && code >= 95
 
+/** Showers: short bursts that often arrive with a squall, so stronger gusts and a wind shift. */
+fun isShowers(code: Int?): Boolean = code != null && code in 80..82
+
+/** Any rain or drizzle short of a thunderstorm. */
+fun isWet(code: Int?): Boolean = code != null && (code in 51..67 || code in 80..82)
+
+/** Points an hour loses for rain: showers most, because of the squalls they bring. */
+fun rainPenalty(code: Int?): Int = when {
+    isShowers(code) -> 15
+    code != null && code in 61..67 -> 10
+    code != null && code in 51..57 -> 5
+    else -> 0
+}
+
 /** Short text for the WMO weather codes that matter on the water, or null. */
 fun weatherWarning(code: Int?): String? = when {
     code == null -> null
@@ -35,7 +49,7 @@ fun weatherWarning(code: Int?): String? = when {
 /**
  * How good one hour is, 0 to 100. Zero means do not go: wind outside the range, blowing out
  * to sea, dark, or a thunderstorm. Inside the range the score peaks in the middle and loses
- * points for gusty wind. With no beach direction set the wind direction cannot be judged and
+ * points for gusty wind and for rain (most for showers). With no beach direction set the wind direction cannot be judged and
  * is not penalised.
  */
 fun hourScore(
@@ -57,12 +71,24 @@ fun hourScore(
         // Cross-shore and cross-onshore are the easy directions; dead onshore is workable.
         if (shoreRating(dirDeg, seaBearing) == ShoreRating.ONSHORE) score -= 10
     }
+    score -= rainPenalty(weatherCode)
     return score.roundToInt().coerceIn(1, 100)
 }
 
 /** A run of consecutive rideable hours. Indexes are into the hourly series. */
-data class RideWindow(val start: Int, val end: Int, val avgKn: Double, val avgDir: Double?, val score: Int) {
+data class RideWindow(
+    val start: Int, val end: Int, val avgKn: Double, val avgDir: Double?, val score: Int,
+    /** Hours of the window with rain or drizzle forecast, and how many of those are showers. */
+    val wetHours: Int = 0, val showerHours: Int = 0,
+) {
     val hours: Int get() = end - start + 1
+
+    /** "showers 2 of 4 h", "rain 1 of 3 h", or null for a dry window. */
+    val rainNote: String? get() = when {
+        wetHours == 0 -> null
+        showerHours > 0 -> "showers $wetHours of $hours h"
+        else -> "rain $wetHours of $hours h"
+    }
 }
 
 fun rideWindows(
@@ -83,7 +109,8 @@ fun rideWindows(
         }
         if (scores.size >= minHours) {
             val dirs = (i until j).mapNotNull { dirDeg.getOrNull(it) }
-            out += RideWindow(i, j - 1, (i until j).mapNotNull { speedKn[it] }.average(), meanDirection(dirs), scores.average().roundToInt())
+            out += RideWindow(i, j - 1, (i until j).mapNotNull { speedKn[it] }.average(), meanDirection(dirs), scores.average().roundToInt(),
+                wetHours = (i until j).count { isWet(weatherCode.getOrNull(it)) }, showerHours = (i until j).count { isShowers(weatherCode.getOrNull(it)) })
         }
         i = if (j == i) i + 1 else j
     }
@@ -132,3 +159,19 @@ fun knTo(kn: Double, unit: String): Double = when (unit) {
 fun celsiusTo(c: Double, unit: String): Double = if (unit == "F") c * 9 / 5 + 32 else c
 
 val SPEED_UNITS = listOf("kn", "km/h", "m/s", "mph")
+
+/**
+ * Rain totals for [days] days starting at [fromDay] ("2026-12-06"), as (label, millimetres).
+ * Labels are Today, Tomorrow, then the weekday. Days with no amounts at all are left out.
+ */
+fun dailyRain(times: List<String>, rainMm: List<Double?>, fromDay: String, days: Int): List<Pair<String, Double>> {
+    val start = runCatching { java.time.LocalDate.parse(fromDay) }.getOrNull() ?: return emptyList()
+    return (0 until days).mapNotNull { n ->
+        val day = start.plusDays(n.toLong())
+        val key = day.toString()
+        val v = times.indices.filter { times[it].startsWith(key) }.mapNotNull { rainMm.getOrNull(it) }
+        if (v.isEmpty()) return@mapNotNull null
+        val label = when (n) { 0 -> "Today"; 1 -> "Tomorrow"; else -> day.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH) }
+        label to v.sum()
+    }
+}

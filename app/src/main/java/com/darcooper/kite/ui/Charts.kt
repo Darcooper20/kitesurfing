@@ -170,6 +170,7 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
         others.forEach { add(GridRow(it.model.label, 22.dp)) }
         add(GridRow("Air °${Units.temp}", 24.dp))
         if (f.rainPct.any { it != null }) add(GridRow("Rain %", 22.dp))
+        if (f.rainMm.any { it != null }) add(GridRow("Rain mm", 22.dp))
         if (marine != null) {
             add(GridRow("Wave m", 22.dp))
             add(GridRow("Tide m", 22.dp))
@@ -274,6 +275,15 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
                         } else if (pct != null && pct >= 20) {
                             cell(x, rTop, rH, rainBlue.copy(alpha = (pct / 100).toFloat().coerceIn(0.2f, 0.9f)))
                             drawLabel(pct.roundToInt().toString(), cx, rTop + rH / 2, plain)
+                        }
+                    }
+
+                    if (f.rainMm.any { it != null }) {
+                        val (mTop, mH) = next()
+                        val mm = f.rainMm.getOrNull(i)
+                        if (mm != null && mm >= 0.1) {
+                            com.darcooper.kite.domain.rainColor(mm)?.let { cell(x, mTop, mH, Color(it).copy(alpha = 0.75f)) }
+                            drawLabel(fmtMm(mm), cx, mTop + mH / 2, plain)
                         }
                     }
 

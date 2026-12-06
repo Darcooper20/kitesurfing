@@ -26,7 +26,7 @@ object OpenMeteo {
 
     fun forecastUrl(lat: Double, lon: Double): String =
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
-            "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,temperature_2m,precipitation_probability,weather_code,is_day" +
+            "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,temperature_2m,precipitation_probability,precipitation,weather_code,is_day" +
             "&models=" + WindModel.forLocation(lat, lon).joinToString(",") { it.apiName } +
             "&wind_speed_unit=kn&timezone=auto&past_days=$PAST_DAYS&forecast_days=$FORECAST_DAYS"
 
@@ -129,6 +129,7 @@ object OpenMeteo {
             airTempC = best(hourly, "temperature_2m"),
             models = models,
             rainPct = best(hourly, "precipitation_probability"),
+            rainMm = best(hourly, "precipitation"),
             weatherCode = best(hourly, "weather_code").map { it?.toInt() },
             isDay = best(hourly, "is_day").map { it?.toInt() },
         )

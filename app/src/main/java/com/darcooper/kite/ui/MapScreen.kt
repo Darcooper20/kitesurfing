@@ -119,6 +119,8 @@ private const val SHADOW_SRC = "shadow"
 private const val SHADOW_LAYER = "shadow-wash"
 private const val SAT_SRC = "satellite"
 private const val SAT_LAYER = "satellite-raster"
+private const val RADAR_SRC = "radar"
+private const val RADAR_LAYER = "radar-raster"
 private const val CLUSTER_LAYER = "spots-cluster"
 private const val CLUSTER_COUNT = "spots-cluster-count"
 private const val STATION_SRC = "stations"
@@ -436,6 +438,18 @@ fun MapScreen(
     LaunchedEffect(style, vm.satelliteOn) {
         style?.getLayer(SAT_LAYER)?.setProperties(PropertyFactory.visibility(if (vm.satelliteOn) Property.VISIBLE else Property.NONE))
     }
+    // Rain radar: the tile address changes with every picture, so the source is rebuilt.
+    val radar = if (vm.radarOn) vm.radarFrame else null
+    LaunchedEffect(style, radar?.tiles) {
+        val st = style ?: return@LaunchedEffect
+        st.getLayer(RADAR_LAYER)?.let { st.removeLayer(it) }
+        st.getSource(RADAR_SRC)?.let { st.removeSource(it) }
+        if (radar != null) {
+            st.addSource(RasterSource(RADAR_SRC, TileSet("2.1.0", radar.tiles).apply { maxZoom = com.darcooper.kite.data.RainViewer.MAX_ZOOM.toFloat() }, 256))
+            st.addLayerAbove(RasterLayer(RADAR_LAYER, RADAR_SRC).withProperties(PropertyFactory.rasterOpacity(0.7f)), SAT_LAYER)
+        }
+    }
+    LaunchedEffect(idleTick, vm.radarOn) { vm.loadRadar() }
     // Play: step the forecast forward until the end, then stop.
     LaunchedEffect(playing) {
         while (playing) {
@@ -574,6 +588,7 @@ fun MapScreen(
 
         Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.windLayerOn) WindLegend(mode = vm.washMode)
+            if (vm.radarOn) RadarNote(vm.radarFrame?.epochSec, vm.radarStatus)
             if (vm.badgesByRideable) RideLegend()
             if (vm.satelliteOn) {
                 Text("Imagery: Powered by Esri. Sources: Esri, Maxar, Earthstar Geographics",
@@ -1029,6 +1044,7 @@ fun LayersPanel(
                     Switch(on, set)
                 }
             }
+            row("Rain radar", "Measured rain from the last few minutes, where radar exists. Not a forecast. Needs signal.", vm.radarOn) { vm.radarOn = it }
             row("Satellite", "Aerial imagery instead of the street map. Needs signal.", vm.satelliteOn) { vm.satelliteOn = it }
             row("Rideable badges", "Colour spots green, amber or grey for your wind range; red when it blows out to sea.", vm.badgesByRideable) { vm.badgesByRideable = it }
             row("Weather stations", "Measured wind at airports, as square badges.", vm.stationsOn) { vm.stationsOn = it; onRedraw() }
@@ -1041,4 +1057,19 @@ fun LayersPanel(
             status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
     }
+}
+
+/** When the radar picture was taken, with the credit RainViewer asks for. */
+@Composable
+fun RadarNote(epochSec: Long?, status: String?, modifier: Modifier = Modifier, nowMs: Long = System.currentTimeMillis()) {
+    val text = when {
+        epochSec != null -> {
+            val mins = ((nowMs / 1000 - epochSec) / 60).coerceAtLeast(0)
+            val at = java.time.Instant.ofEpochSecond(epochSec).atZone(java.time.ZoneId.systemDefault())
+            "Radar %02d:%02d (%d min ago) · RainViewer".format(at.hour, at.minute, mins)
+        }
+        else -> status ?: "Radar · RainViewer"
+    }
+    Text(text, modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White)
 }

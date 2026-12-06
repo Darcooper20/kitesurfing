@@ -276,7 +276,15 @@ private fun Hero(vm: MainViewModel, spot: Spot, data: SpotConditions) {
             Pill("Thunderstorm forecast around %02d:00. Stay off the water.".format(hourOf(f.times[storm])),
                 MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
         } else if (rain != null && rain >= 50) {
-            Pill("Rain likely in the next 12 h (${rain.roundToInt()}%)", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+            val mm = ahead.sumOf { f.rainMm.getOrNull(it) ?: 0.0 }
+            Pill("Rain likely in the next 12 h (${rain.roundToInt()}%" + (if (mm >= 0.1) ", about ${fmtMm(mm)} mm" else "") + ")",
+                MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+        }
+        // Rain totals by day, from the hourly amounts.
+        val days = com.darcooper.kite.domain.dailyRain(f.times, f.rainMm, f.times[i].take(10), 3)
+        if (days.isNotEmpty()) {
+            Text("Rain: " + days.joinToString(" · ") { (d, mm) -> "$d ${if (mm < 0.1) "dry" else fmtMm(mm) + " mm"}" },
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -339,7 +347,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                     Text("${dayLabel(f.times[w.start])}, %02d:00 to %02d:00".format(hourOf(f.times[w.start]), (hourOf(f.times[w.end]) + 1) % 24),
                         fontWeight = FontWeight.SemiBold)
                     val kite = rankKites(vm.kites, vm.sessions, w.avgKn).firstOrNull { (it.score ?: 0) >= 50 }
-                    Text(listOfNotNull("${w.hours} h", w.avgDir?.let { compass(it) }, kite?.let { "take the ${it.kite.name}" }).joinToString(" · "),
+                    Text(listOfNotNull("${w.hours} h", w.avgDir?.let { compass(it) }, w.rainNote, kite?.let { "take the ${it.kite.name}" }).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 ScoreBar(w.score, Modifier.width(56.dp))
@@ -347,7 +355,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
         }
         Text(
             (if (range.learned) "Range learned from your kites. " else "Range from Settings until your kites have logged sessions. ") +
-                "Daylight only, no thunderstorms" + (if (spot.seaBearing != null) ", no wind blowing out to sea." else ". Beach direction not set, so offshore wind is not ruled out."),
+                "Daylight only, no thunderstorms, rain lowers the score" + (if (spot.seaBearing != null) ", no wind blowing out to sea." else ". Beach direction not set, so offshore wind is not ruled out."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

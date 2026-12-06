@@ -231,6 +231,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The hour the wind layer shows, as hours since the Unix epoch. */
     val windEpochHour: Long get() = System.currentTimeMillis() / 3_600_000 + hoursAheadState
 
+    /** Live rain radar: the newest picture, refreshed when older than five minutes. */
+    var radarFrame by mutableStateOf<com.darcooper.kite.data.RainViewer.Frame?>(null); private set
+    var radarStatus by mutableStateOf<String?>(null); private set
+    private var radarState by mutableStateOf(false)
+    private var radarFetchedMs = 0L
+    var radarOn: Boolean
+        get() = radarState
+        set(v) { radarState = v; if (v) loadRadar() else radarStatus = null }
+
+    fun loadRadar() {
+        if (!radarState || System.currentTimeMillis() - radarFetchedMs < 5 * 60_000 && radarFrame != null) return
+        radarStatus = "Loading radar…"
+        viewModelScope.launch {
+            runCatching { com.darcooper.kite.data.RainViewer.latest() }
+                .onSuccess { radarFrame = it; radarFetchedMs = System.currentTimeMillis(); radarStatus = null }
+                .onFailure { radarStatus = "Radar unavailable: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
+    fun setRadarForTest(f: com.darcooper.kite.data.RainViewer.Frame) { radarState = true; radarFrame = f }
+
     /** Wind, gust and rain at a point for the chosen hour, from the loaded grid. */
     fun probe(lat: Double, lon: Double): Probe? {
         val g = gridSpec ?: lastCompleteGrid ?: return null

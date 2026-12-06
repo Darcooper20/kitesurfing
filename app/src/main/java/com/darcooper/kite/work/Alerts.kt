@@ -45,7 +45,7 @@ data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) 
     val whenText: String get() =
         "${dayLabel(brief.times[window.start])} %02d:00 to %02d:00".format(hourOf(brief.times[window.start]), (hourOf(brief.times[window.end]) + 1) % 24)
     val windText: String get() =
-        "${window.avgKn.roundToInt()} kn" + (window.avgDir?.let { " ${compass(it)}" } ?: "")
+        "${window.avgKn.roundToInt()} kn" + (window.avgDir?.let { " ${compass(it)}" } ?: "") + (window.rainNote?.let { ", $it" } ?: "")
 
     /** Identifies the window by spot and day, so a shifting forecast does not re-announce it. */
     val key: String get() = spot.id + "@" + brief.times[window.start].take(10)

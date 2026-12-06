@@ -96,6 +96,8 @@ data class Forecast(
     val weatherCode: List<Int?> = emptyList(),
     /** 1 in daylight, 0 at night. */
     val isDay: List<Int?> = emptyList(),
+    /** Forecast rain in millimetres for each hour. */
+    val rainMm: List<Double?> = emptyList(),
 )
 
 @Serializable

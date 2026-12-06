@@ -746,3 +746,56 @@ class SpotImportTest {
         org.junit.Assert.assertTrue(r.all { it.south < it.north && it.west < it.east })
     }
 }
+
+class RainTest {
+    private val range = com.darcooper.kite.domain.RideRange(15.0, 25.0, true)
+
+    @org.junit.Test fun rainLowersTheScoreShowersMost() {
+        fun s(code: Int?) = com.darcooper.kite.domain.hourScore(20.0, 22.0, 200.0, null, 1, code, range)
+        org.junit.Assert.assertEquals(100, s(0))
+        org.junit.Assert.assertEquals(95, s(53)); org.junit.Assert.assertEquals(90, s(63)); org.junit.Assert.assertEquals(85, s(81))
+        org.junit.Assert.assertEquals(0, s(95))
+        // Rain never turns a rideable hour into a no-go on its own.
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.hourScore(15.0, 25.0, 200.0, null, 1, 82, range) >= 1)
+    }
+
+    @org.junit.Test fun windowsCountWetHours() {
+        val n = 5
+        val w = com.darcooper.kite.domain.rideWindows(List(n) { 20.0 }, List(n) { 23.0 }, List(n) { 200.0 }, List(n) { 1 },
+            listOf(0, 61, 80, 81, 0), null, range, 0).single()
+        org.junit.Assert.assertEquals(3, w.wetHours); org.junit.Assert.assertEquals(2, w.showerHours)
+        org.junit.Assert.assertEquals("showers 3 of 5 h", w.rainNote)
+        val dry = com.darcooper.kite.domain.rideWindows(List(n) { 20.0 }, List(n) { 23.0 }, List(n) { 200.0 }, List(n) { 1 }, List(n) { 1 }, null, range, 0).single()
+        org.junit.Assert.assertNull(dry.rainNote); org.junit.Assert.assertTrue(dry.score > w.score)
+        val rain = com.darcooper.kite.domain.rideWindows(List(2) { 20.0 }, List(2) { 23.0 }, List(2) { 200.0 }, List(2) { 1 }, listOf(63, 0), null, range, 0).single()
+        org.junit.Assert.assertEquals("rain 1 of 2 h", rain.rainNote)
+    }
+
+    @org.junit.Test fun dailyRainSumsByLocalDay() {
+        val times = listOf("2026-12-06T22:00", "2026-12-06T23:00", "2026-12-07T00:00", "2026-12-07T01:00", "2026-12-08T00:00")
+        val d = com.darcooper.kite.domain.dailyRain(times, listOf(1.0, 0.5, null, 2.0, 0.0), "2026-12-06", 4)
+        org.junit.Assert.assertEquals(listOf("Today", "Tomorrow", "Tue"), d.map { it.first })
+        org.junit.Assert.assertEquals(listOf(1.5, 2.0, 0.0), d.map { it.second })
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.dailyRain(times, emptyList(), "2026-12-06", 3).isEmpty())
+        org.junit.Assert.assertEquals("2.5", com.darcooper.kite.ui.fmtMm(2.46)); org.junit.Assert.assertEquals("14", com.darcooper.kite.ui.fmtMm(14.2))
+    }
+
+    @org.junit.Test fun forecastParsesRainAmounts() {
+        val m = com.darcooper.kite.data.WindModel.BEST.apiName
+        val body = """{"utc_offset_seconds":0,"hourly":{"time":["2026-12-06T00:00","2026-12-06T01:00"],"wind_speed_10m_$m":[12.0,13.0],"wind_gusts_10m_$m":[15.0,16.0],
+            "wind_direction_10m_$m":[200,205],"precipitation_$m":[1.4,null],"precipitation_probability_$m":[60,10]}}"""
+        val f = com.darcooper.kite.data.OpenMeteo.parseForecast(body)
+        org.junit.Assert.assertEquals(listOf(1.4, null), f.rainMm)
+        // A response without amounts (older cache, or a model that lacks them) still parses.
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.OpenMeteo.parseForecast(body.replace("\"precipitation_$m\":[1.4,null],", "")).rainMm.all { it == null })
+    }
+
+    @org.junit.Test fun radarFramesParseNewestLast() {
+        val body = """{"version":"2.0","generated":1796556923,"host":"https://tilecache.rainviewer.com","radar":{"past":[
+            {"time":1796550000,"path":"/v2/radar/bbb"},{"time":1796549400,"path":"/v2/radar/aaa"}]}}"""
+        val f = com.darcooper.kite.data.RainViewer.parse(body)
+        org.junit.Assert.assertEquals(1796550000, f.last().epochSec)
+        org.junit.Assert.assertEquals("https://tilecache.rainviewer.com/v2/radar/bbb/256/{z}/{x}/{y}/2/1_1.png", f.last().tiles)
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.RainViewer.parse("{}").isEmpty())
+    }
+}

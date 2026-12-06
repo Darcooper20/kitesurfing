@@ -80,6 +80,7 @@ class ScreenshotTest {
         val forecast = Forecast(
             times, offset, (0 until n).map { 19 + 5 * sin(PI * ((it % 24) - 9) / 12.0) }, models,
             rainPct = (0 until n).map { if (it / 24 == 4) 70.0 else if (it % 24 in 3..6) 30.0 else 5.0 },
+            rainMm = (0 until n).map { if (it / 24 == 4) 1.8 else if (it % 24 in 3..6) 0.4 else 0.0 },
             weatherCode = (0 until n).map { if (it / 24 == 4 && it % 24 in 15..17) 95 else 2 },
             isDay = (0 until n).map { if (it % 24 in 6..20) 1 else 0 },
         )
@@ -258,6 +259,10 @@ class ScreenshotTest {
     @Test fun addSpotOverlay() {
         shot("add_spot") { com.darcooper.kite.ui.PickOverlay("", {}, {}, title = "Add a spot or marker",
             hint = "Drag and zoom the map until the crosshair is on the place.", setLabel = "Add here") }
+    }
+
+    @Test fun radarNote() {
+        shot("radar_note") { com.darcooper.kite.ui.RadarNote(1796550000, null, Modifier.padding(12.dp), nowMs = 1796550000_000L + 7 * 60_000) }
     }
 
     @Test fun sharedSpot() {
