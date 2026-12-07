@@ -404,7 +404,13 @@ fun MapScreen(
         }
     }
 
-    val nowSnapshot = vm.nowWind.toMap()
+    // Badges follow the time slider: with the wind layer on and a future hour chosen they show
+    // the forecast for that hour, read from the layer's grid. Otherwise the current wind.
+    val badgeField = vm.windField
+    val hoursAhead = vm.windHoursAhead
+    val nowSnapshot = remember(vm.nowWind.toMap(), badgeField, hoursAhead, vm.windLayerOn, spots) {
+        badgeWinds(vm.nowWind.toMap(), spots, if (vm.windLayerOn && hoursAhead > 0) vm::probe else null)
+    }
     val byRideable = vm.badgesByRideable
     val range = vm.rideRange
     LaunchedEffect(style, spots, nowSnapshot, byRideable, range, Units.speed) {
@@ -1072,4 +1078,14 @@ fun RadarNote(epochSec: Long?, status: String?, modifier: Modifier = Modifier, n
     }
     Text(text, modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
         style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White)
+}
+
+/**
+ * The wind each spot's badge shows. With [probe] (the wind layer at a future hour) spots inside
+ * the loaded area take the forecast for that hour; spots outside it keep no value rather than
+ * showing the current wind against a future time.
+ */
+fun badgeWinds(now: Map<String, NowWind>, spots: List<Spot>, probe: ((Double, Double) -> MainViewModel.Probe?)?): Map<String, NowWind> {
+    if (probe == null) return now
+    return spots.mapNotNull { s -> probe(s.lat, s.lon)?.let { s.id to NowWind(it.speedKn, it.gustKn, it.dirDeg, 0) } }.toMap()
 }

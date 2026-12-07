@@ -815,3 +815,17 @@ class UpdaterTest {
         org.junit.Assert.assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", com.darcooper.kite.data.Updater.sha256(f))
     }
 }
+
+class BadgeForecastTest {
+    @org.junit.Test fun badgesFollowTheChosenHour() {
+        val a = com.darcooper.kite.data.Spot("a", "A", -38.84, 146.15); val b = com.darcooper.kite.data.Spot("b", "B", 10.0, 10.0)
+        val now = mapOf("a" to com.darcooper.kite.data.NowWind(16.0, 20.0, 250.0, 1), "b" to com.darcooper.kite.data.NowWind(5.0, 7.0, 90.0, 1))
+        // No probe (layer off or slider at now): current wind, untouched.
+        org.junit.Assert.assertSame(now, com.darcooper.kite.ui.badgeWinds(now, listOf(a, b), null))
+        // Future hour: forecast where the grid covers the spot, nothing where it does not.
+        val probe = { lat: Double, lon: Double -> if (lat < 0) com.darcooper.kite.ui.MainViewModel.Probe(lat, lon, 24.0, 200.0, 30.0, null, null) else null }
+        val f = com.darcooper.kite.ui.badgeWinds(now, listOf(a, b), probe)
+        org.junit.Assert.assertEquals(24.0, f["a"]!!.speedKn!!, 1e-9); org.junit.Assert.assertEquals(200.0, f["a"]!!.dirDeg!!, 1e-9)
+        org.junit.Assert.assertNull(f["b"])
+    }
+}

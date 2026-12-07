@@ -279,9 +279,9 @@ fun WindTimeBar(
                 val t = Instant.ofEpochMilli(System.currentTimeMillis() + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
                 Text(if (hoursAhead == 0) "Now" else SLIDER_FMT.format(t), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(status ?: when {
-                    hoursAhead == 0 -> "Wind layer"
-                    hoursAhead < 48 -> "+$hoursAhead h"
-                    hoursAhead <= 120 -> "+${hoursAhead / 24} d ${hoursAhead % 24} h"
+                    hoursAhead == 0 -> "Now · spot badges show current wind"
+                    hoursAhead < 48 -> "+$hoursAhead h · badges show this hour"
+                    hoursAhead <= 120 -> "+${hoursAhead / 24} d ${hoursAhead % 24} h · badges show this hour"
                     else -> "+${hoursAhead / 24} d · trend only"
                 }, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
