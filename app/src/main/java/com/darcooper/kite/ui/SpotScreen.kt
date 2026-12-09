@@ -147,6 +147,7 @@ fun SpotScreen(
                     }
                     Hero(vm, spot, state.data)
                     Measured(vm, spot, state.data)
+                    ModelCheckCard(vm, spot)
                     Windows(vm, spot, state.data)
                     ModelChips(vm, state.data)
                     KiteSuggestions(vm, state.data, spot)
@@ -272,8 +273,10 @@ private fun Hero(vm: MainViewModel, spot: Spot, data: SpotConditions) {
             StatTile("Water", fmtTemp(m?.seaTempC?.getOrNull(mi)), "°${Units.temp}", Modifier.weight(1f))
             StatTile("Waves", fmtOne(m?.waveHeightM?.getOrNull(mi)), "m", Modifier.weight(1f))
         }
-        wetsuitFor(m?.seaTempC?.getOrNull(mi))?.let {
-            Text("Wetsuit guide: $it. Rough, from water temperature only.",
+        val water = m?.seaTempC?.getOrNull(mi)
+        val chill = com.darcooper.kite.domain.windChillStep(water, f.airTempC.getOrNull(i), speed)
+        wetsuitFor(water?.minus(chill))?.let {
+            Text("Wetsuit guide: $it. " + (if (chill >= 0.5) "Stepped up for cold air and wind. Rough guide." else "Rough, from water temperature."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         // Weather that matters in the next 12 hours.
@@ -301,7 +304,7 @@ private fun Hero(vm: MainViewModel, spot: Spot, data: SpotConditions) {
 @Composable
 private fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
     val obs = vm.observations[spot.id] ?: return
-    SectionCard("Measured nearby", trailing = "airport stations") {
+    SectionCard("Measured nearby", trailing = "weather stations") {
         if (obs.isEmpty()) {
             Text("No station has reported within about 150 km in the last 3 hours.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -330,9 +333,49 @@ private fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                 val d = knTo(kotlin.math.abs(it), Units.speed).roundToInt()
                 if (d <= 2) "The nearest station matches the forecast. "
                 else "The nearest station reads $d ${Units.speed} ${if (it > 0) "above" else "below"} the forecast. "
-            } ?: "") + "Airports sit inland and report every 30 to 60 minutes, so beach wind can differ, most of all in a sea breeze.",
+            } ?: "") + "Airports sit inland and report every 30 to 60 minutes, so beach wind can differ, most of all in a sea breeze." +
+                (com.darcooper.kite.domain.spotOffset(vm.sessions, spot.id) { it.stationKn }?.let {
+                    " Your own readings here have run ${fmtOne(kotlin.math.abs(it.offsetKn))} kn ${if (it.offsetKn >= 0) "above" else "below"} the station over ${it.sessions} sessions" +
+                        (if (it.usable) "." else ", too small or too scattered to apply.")
+                } ?: ""),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** Each model against the nearest station over the last week, loaded on request. */
+@Composable
+fun ModelCheckCard(vm: MainViewModel, spot: Spot) {
+    val r = vm.modelChecks[spot.id]
+    val status = vm.modelCheckStatus[spot.id]
+    SectionCard("Model check", trailing = "last ${com.darcooper.kite.data.OpenMeteo.CHECK_DAYS} days") {
+        if (r == null) {
+            Text("See which forecast model has been closest to the nearest station this week.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            androidx.compose.material3.OutlinedButton(onClick = { vm.loadModelCheck(spot) }, enabled = status != "Checking…") {
+                Text(if (status == "Checking…") "Checking…" else "Check the models")
+            }
+            if (status != null && status != "Checking…") Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            return@SectionCard
+        }
+        Text("Against ${r.station.stationName}, ${fmtKm(r.station.distanceKm)} from the spot, over ${r.obsHours} h of readings.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        r.checks.forEachIndexed { n, c ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(c.model.label, Modifier.width(64.dp), fontWeight = if (n == 0) FontWeight.Bold else FontWeight.Normal)
+                Column(Modifier.weight(1f)) {
+                    Text(com.darcooper.kite.domain.biasText(c.windyBiasKn ?: c.biasKn) + (if (c.windyBiasKn != null) " in wind over 10 kn" else " overall") +
+                        " · off by ${fmtOne(c.maeKn)} kn on average", style = MaterialTheme.typography.bodyMedium)
+                    if (c.byQuarter.isNotEmpty()) {
+                        Text(c.byQuarter.entries.joinToString(" · ") { (q, b) -> "$q: " + com.darcooper.kite.domain.biasText(b).removePrefix("reads ") },
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (n == 0) Pill("closest", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+        Text("Models are compared at the station, not the beach. The past values are each model's most recent runs, so this shows short-range bias, not how good a 5-day forecast is. A week is a small sample: one weather pattern can dominate it.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -343,7 +386,11 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
     val model = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull() ?: return
     val now = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis()).coerceAtLeast(0)
     val range = vm.rideRange
-    val wins = rideWindows(model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, spot.seaBearing, range, now, now + 120, vm.settings.minHours).take(4)
+    // Sea level by forecast hour. The marine forecast is shorter, so later hours have none and are not ruled out.
+    val levels = data.marine?.let { m -> val byTime = m.times.zip(m.seaLevelM).toMap(); f.times.map { byTime[it] } } ?: emptyList()
+    val tideChecked = spot.minTideM != null && levels.any { it != null }
+    val wins = rideWindows(model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, spot.seaBearing, range, now, now + 120, vm.settings.minHours,
+        levelM = levels, minLevelM = spot.minTideM).take(4)
     SectionCard("When to ride", trailing = "${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed}") {
         if (wins.isEmpty()) {
             Text("No rideable window in the next 5 days on ${model.model.label}.")
@@ -355,7 +402,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                     Text("${dayLabel(f.times[w.start])}, %02d:00 to %02d:00".format(hourOf(f.times[w.start]), (hourOf(f.times[w.end]) + 1) % 24),
                         fontWeight = FontWeight.SemiBold)
                     val kite = rankKites(vm.kites, vm.sessions, w.avgKn, spotId = spot.id).firstOrNull { (it.score ?: 0) >= 50 }
-                    Text(listOfNotNull("${w.hours} h", w.avgDir?.let { compass(it) }, w.rainNote, kite?.let { "take the ${it.kite.name}" }).joinToString(" · "),
+                    Text(listOfNotNull("${w.hours} h", w.avgDir?.let { compass(it) }, w.rainNote, w.stormNote, kite?.let { "take the ${it.kite.name}" }).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 ScoreBar(w.score, Modifier.width(56.dp))
@@ -363,7 +410,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
         }
         Text(
             (if (range.learned) "Range learned from your kites. " else "Range from Settings until your kites have logged sessions. ") +
-                "Daylight only, no thunderstorms, rain lowers the score" + (if (spot.seaBearing != null) ", no wind blowing out to sea." else ". Beach direction not set, so offshore wind is not ruled out."),
+                "Daylight only, no thunderstorms, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) else if (spot.minTideM != null) ", tide not checked (no sea level forecast here)" else "") + (if (spot.seaBearing != null) ", no wind blowing out to sea." else ". Beach direction not set, so offshore wind is not ruled out."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -413,13 +460,14 @@ private fun EditSpotDialog(
     var name by remember { mutableStateOf(spot.name) }
     var bearing by remember { mutableStateOf(spot.seaBearing) }
     var notes by remember { mutableStateOf(spot.notes) }
-    fun save() = vm.saveSpot(spot.copy(name = name.trim().ifBlank { spot.name }, seaBearing = bearing, notes = notes.trim()))
+    var minTide by remember { mutableStateOf(spot.minTideM) }
+    fun save() = vm.saveSpot(spot.copy(name = name.trim().ifBlank { spot.name }, seaBearing = bearing, notes = notes.trim(), minTideM = minTide))
 
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Edit spot") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 Text("Location", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -445,6 +493,19 @@ private fun EditSpotDialog(
                     }
                     OutlinedButton(onClick = { save(); onSetBearing() }) { Text("Set on map") }
                 }
+
+                Text("Tide needed", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(minTide?.let { "Above %+.1f m".format(it) } ?: "Any tide", Modifier.width(108.dp))
+                    // Off at the far left, then -1.5 m to +1.5 m in steps of 0.1.
+                    androidx.compose.material3.Slider(
+                        (minTide?.let { (it * 10).roundToInt() + 16 } ?: 0).toFloat(),
+                        { val q = it.roundToInt(); minTide = if (q == 0) null else (q - 16) / 10.0 },
+                        valueRange = 0f..31f, steps = 30, modifier = Modifier.weight(1f),
+                    )
+                }
+                Text("Hours with the forecast sea level below this are left out of ride windows. Levels are relative to mean sea level and come from a model, not a tide gauge: set it from the tide chart on a day you know worked.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 OutlinedTextField(notes, { notes = it }, label = { Text("Notes (hazards, rules, tide)") }, modifier = Modifier.fillMaxWidth())
                 if (vm.isUserEdited(spot.id)) {

@@ -19,6 +19,12 @@ data class Spot(
     val approx: Boolean = false,
     val region: String = "",
     val notes: String = "",
+    /**
+     * Lowest water level the spot can be ridden at, in metres relative to mean sea level, or null
+     * when the tide does not matter. Compared with the sea level forecast, which is a model, not a
+     * tide gauge.
+     */
+    val minTideM: Double? = null,
 ) {
     companion object {
         const val SOURCE_SEED = "seed"
@@ -71,6 +77,12 @@ data class Session(
     val endMs: Long? = null,
     /** Where the wind figure came from, in words: "6 readings at Essendon Arpt, 16 km away". */
     val windDetail: String = "",
+    /**
+     * What the nearest station and the forecast averaged over the session, kept beside your own
+     * reading so the app can learn how the beach differs from each.
+     */
+    val stationKn: Double? = null,
+    val modelKn: Double? = null,
 ) {
     /** Gust factor above which a session counts as gusty and is trusted less. */
     val gusty: Boolean get() = gustKn != null && windKn > 0 && gustKn / windKn >= GUSTY_FACTOR
@@ -155,6 +167,8 @@ data class Brief(
     val isDay: List<Int?>,
     val weatherCode: List<Int?>,
     val fetchedAtMs: Long = 0,
+    /** Forecast sea level per hour, only loaded for spots with a tide limit. */
+    val seaLevelM: List<Double?> = emptyList(),
 )
 
 @Serializable

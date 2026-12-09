@@ -45,7 +45,7 @@ data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) 
     val whenText: String get() =
         "${dayLabel(brief.times[window.start])} %02d:00 to %02d:00".format(hourOf(brief.times[window.start]), (hourOf(brief.times[window.end]) + 1) % 24)
     val windText: String get() =
-        "${window.avgKn.roundToInt()} kn" + (window.avgDir?.let { " ${compass(it)}" } ?: "") + (window.rainNote?.let { ", $it" } ?: "")
+        "${window.avgKn.roundToInt()} kn" + (window.avgDir?.let { " ${compass(it)}" } ?: "") + (window.rainNote?.let { ", $it" } ?: "") + (window.stormNote?.let { ", $it" } ?: "")
 
     /** Identifies the window by spot and day, so a shifting forecast does not re-announce it. */
     val key: String get() = spot.id + "@" + brief.times[window.start].take(10)
@@ -57,6 +57,7 @@ fun upcomingWindows(spot: Spot, brief: Brief, range: RideRange, nowMs: Long, min
     return rideWindows(
         brief.speedKn, brief.gustKn, brief.dirDeg, brief.isDay, brief.weatherCode,
         spot.seaBearing, range, from, from + horizonHours, minHours,
+        levelM = brief.seaLevelM, minLevelM = spot.minTideM,
     ).map { SpotWindow(spot, it, brief) }
 }
 
@@ -89,7 +90,7 @@ object Alerts {
         }
         val settings = store.loadSettings()
         val range = rideRange(store.loadKites(), store.loadSessions(), settings)
-        val briefs = OpenMeteo.fetchBrief(spots.map { it.lat to it.lon })
+        val briefs = OpenMeteo.fetchBriefWithTide(spots)
         val now = System.currentTimeMillis()
         val found = spots.zip(briefs).flatMap { (s, b) -> upcomingWindows(s, b, range, now, settings.minHours) }
             .sortedBy { it.brief.times[it.window.start] }

@@ -104,7 +104,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!force && t - (obsAt[spot.id] ?: 0) < OBS_CACHE_MS) return
         obsAt[spot.id] = t
         viewModelScope.launch {
-            runCatching { Metar.fetch(spot.lat, spot.lon) }
+            runCatching { com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon) }
                 .onSuccess { observations[spot.id] = it }
                 .onFailure { obsAt.remove(spot.id) }
         }
@@ -126,6 +126,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** How the models did against the nearest station over the last week, per spot id. */
+    class ModelCheckResult(val station: Observation, val checks: List<com.darcooper.kite.domain.ModelCheck>, val obsHours: Int)
+    val modelChecks = mutableStateMapOf<String, ModelCheckResult>()
+    val modelCheckStatus = mutableStateMapOf<String, String>()
+
+    /**
+     * Compares each model with the nearest station at the station's own position, so the
+     * distance between the spot and the station does not count against the model.
+     */
+    fun loadModelCheck(spot: Spot) {
+        if (modelCheckStatus[spot.id] == "Checking…") return
+        modelCheckStatus[spot.id] = "Checking…"
+        viewModelScope.launch {
+            runCatching {
+                val station = (observations[spot.id]?.firstOrNull() ?: com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon).firstOrNull())
+                    ?: error("no station is reporting near this spot")
+                val obs = com.darcooper.kite.data.Ndbc.historyOf(station.stationId, OpenMeteo.CHECK_DAYS * 24)
+                val models = OpenMeteo.fetchCheck(station.lat, station.lon)
+                val checks = withContext(Dispatchers.Default) { com.darcooper.kite.domain.modelChecks(obs, models) }
+                if (checks.isEmpty()) error("the station has too few readings this week")
+                ModelCheckResult(station, checks, com.darcooper.kite.domain.hourlyObs(obs).size)
+            }.onSuccess { modelChecks[spot.id] = it; modelCheckStatus.remove(spot.id) }
+                .onFailure { modelCheckStatus[spot.id] = "Could not check: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+    fun setModelCheckForTest(spotId: String, r: ModelCheckResult) { modelChecks[spotId] = r }
+
     /** Short hourly outlook per spot id, for ranking. */
     val briefs = mutableStateMapOf<String, Brief>()
     var rankStatus by mutableStateOf<String?>(null); private set
@@ -139,7 +166,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         briefLoading = true
         rankStatus = "Loading forecasts for ${need.size} spots…"
         viewModelScope.launch {
-            runCatching { OpenMeteo.fetchBrief(need.map { it.lat to it.lon }) }
+            runCatching { OpenMeteo.fetchBriefWithTide(need) }
                 .onSuccess { r -> need.zip(r).forEach { (s, b) -> briefs[s.id] = b }; rankStatus = null }
                 .onFailure { rankStatus = "Could not load forecasts: ${it.message ?: it.javaClass.simpleName}" }
             briefLoading = false
@@ -283,7 +310,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (key == stationsKey) return
         stationsKey = key
         viewModelScope.launch {
-            runCatching { Metar.fetchBox(s, w, n, e) }.onSuccess { stations = it }.onFailure { stationsKey = "" }
+            runCatching {
+                val buoys = if (com.darcooper.kite.data.Ndbc.covers((w + e) / 2)) runCatching { com.darcooper.kite.data.Ndbc.inBox(s, w, n, e) }.getOrDefault(emptyList()) else emptyList()
+                Metar.fetchBox(s, w, n, e) + buoys
+            }.onSuccess { stations = it }.onFailure { stationsKey = "" }
         }
     }
 
@@ -671,9 +701,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Measured wind across a session from the nearest reporting station, or null when there is none. */
     suspend fun stationWindow(spot: Spot, startMs: Long, endMs: Long): StationWindow? = runCatching {
-        val station = Metar.fetch(spot.lat, spot.lon).firstOrNull() ?: return null
+        val station = com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon).firstOrNull() ?: return null
         val hours = ((System.currentTimeMillis() - startMs) / 3_600_000 + 2).toInt()
-        val wind = com.darcooper.kite.domain.windowWind(Metar.history(station.stationId, hours), startMs, endMs) ?: return null
+        val wind = com.darcooper.kite.domain.windowWind(com.darcooper.kite.data.Ndbc.historyOf(station.stationId, hours), startMs, endMs) ?: return null
         StationWindow(station, wind)
     }.getOrNull()
 

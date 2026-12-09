@@ -179,6 +179,68 @@ object OpenMeteo {
         }
     }
 
+    const val CHECK_DAYS = 7
+
+    fun checkUrl(lat: Double, lon: Double): String =
+        "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=wind_speed_10m,wind_direction_10m" +
+            "&models=" + WindModel.forLocation(lat, lon).joinToString(",") { it.apiName } +
+            "&wind_speed_unit=kn&timezone=GMT&past_days=$CHECK_DAYS&forecast_days=1"
+
+    /** What each model said for the last [CHECK_DAYS] days at a point, to set against a station there. */
+    suspend fun fetchCheck(lat: Double, lon: Double): Map<WindModel, List<com.darcooper.kite.domain.WindSample>> = withContext(Dispatchers.IO) {
+        parseCheck(httpGet(checkUrl(lat, lon), 30_000), System.currentTimeMillis() / 1000)
+    }
+
+    /** Hours after [nowSec] are forecast, not history, and are dropped. */
+    fun parseCheck(body: String, nowSec: Long): Map<WindModel, List<com.darcooper.kite.domain.WindSample>> {
+        val hourly = parseRoot(body)["hourly"]!!.jsonObject
+        val times = strings(hourly, "time").map { java.time.LocalDateTime.parse(it).toEpochSecond(java.time.ZoneOffset.UTC) }
+        return WindModel.entries.associateWith { m ->
+            val kn = doubles(hourly, "wind_speed_10m_${m.apiName}")
+            val dir = doubles(hourly, "wind_direction_10m_${m.apiName}")
+            times.indices.mapNotNull { i ->
+                val v = kn.getOrNull(i) ?: return@mapNotNull null
+                if (times[i] > nowSec) null else com.darcooper.kite.domain.WindSample(times[i], v, null, dir.getOrNull(i))
+            }
+        }.filterValues { it.isNotEmpty() }
+    }
+
+    fun seaLevelUrl(points: List<Pair<Double, Double>>, days: Int): String =
+        "https://marine-api.open-meteo.com/v1/marine?latitude=" + points.joinToString(",") { it.first.toString() } +
+            "&longitude=" + points.joinToString(",") { it.second.toString() } +
+            "&hourly=sea_level_height_msl&forecast_days=$days&timezone=auto"
+
+    /** Hourly sea level per point as local time to metres, in the order given. */
+    suspend fun fetchSeaLevels(points: List<Pair<Double, Double>>, days: Int = 3): List<Map<String, Double>> = withContext(Dispatchers.IO) {
+        parseSeaLevels(httpGet(seaLevelUrl(points, days), 30_000))
+    }
+
+    fun parseSeaLevels(body: String): List<Map<String, Double>> {
+        val root = Json.parseToJsonElement(body)
+        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
+        return items.map { o ->
+            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+            val h = o["hourly"]!!.jsonObject
+            val lv = doubles(h, "sea_level_height_msl")
+            strings(h, "time").mapIndexedNotNull { i, t -> lv.getOrNull(i)?.let { t to it } }.toMap()
+        }
+    }
+
+    /**
+     * Briefs with the sea level added for the spots that have a tide limit. A failed sea level
+     * request leaves the briefs as they are: the tide is then not checked, which the caller cannot
+     * tell from a spot with no limit, so windows may show that the tide would rule out.
+     */
+    suspend fun fetchBriefWithTide(spots: List<Spot>, days: Int = 3): List<Brief> {
+        val briefs = fetchBrief(spots.map { it.lat to it.lon }, days)
+        val tidal = spots.withIndex().filter { it.value.minTideM != null }
+        if (tidal.isEmpty()) return briefs
+        val levels = runCatching { fetchSeaLevels(tidal.map { it.value.lat to it.value.lon }, days) }.getOrNull() ?: return briefs
+        val out = briefs.toMutableList()
+        tidal.zip(levels).forEach { (s, lv) -> out[s.index] = briefs[s.index].let { b -> b.copy(seaLevelM = b.times.map { lv[it] }) } }
+        return out
+    }
+
     private fun parseRoot(body: String): JsonObject {
         val root = Json.parseToJsonElement(body).jsonObject
         root["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }

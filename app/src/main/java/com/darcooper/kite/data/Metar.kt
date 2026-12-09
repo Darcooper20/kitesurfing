@@ -49,7 +49,7 @@ object Metar {
 
     /** Every report from one station over the last [hours], for averaging across a session. */
     suspend fun history(stationId: String, hours: Int): List<com.darcooper.kite.domain.WindSample> = withContext(Dispatchers.IO) {
-        parseHistory(httpGet("https://aviationweather.gov/api/data/metar?ids=$stationId&hours=${hours.coerceIn(1, 72)}&format=json"))
+        parseHistory(httpGet("https://aviationweather.gov/api/data/metar?ids=$stationId&hours=${hours.coerceIn(1, 168)}&format=json"))
     }
 
     fun parseHistory(body: String): List<com.darcooper.kite.domain.WindSample> {

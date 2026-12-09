@@ -285,15 +285,24 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit, window
             com.darcooper.kite.domain.forecastSamples(forecast.times, forecast.utcOffsetSec, m.speedKn, m.gustKn, m.dirDeg), win.first, win.second)
     } else null
 
+    // What your own readings at this spot have shown against each source, once there are enough.
+    val stationOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id) { it.stationKn }?.takeIf { it.usable }
+    val modelOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id) { it.modelKn }?.takeIf { it.usable }
+    fun offsetNote(o: com.darcooper.kite.domain.SpotOffset?, what: String) = o?.let {
+        ". Adjusted %+d kn: your %d readings here run that far %s %s".format(it.offsetKn.roundToInt(), it.sessions, if (it.offsetKn > 0) "above" else "below", what)
+    } ?: ""
     fun useStation(w: MainViewModel.StationWindow) {
-        wind = w.wind.kn.roundToInt(); gust = w.wind.gustKn?.roundToInt(); dir = w.wind.dirDeg?.roundToInt() ?: dir
+        val add = stationOffset?.offsetKn ?: 0.0
+        wind = (w.wind.kn + add).roundToInt().coerceAtLeast(1); gust = w.wind.gustKn?.let { (it + add).roundToInt() }; dir = w.wind.dirDeg?.roundToInt() ?: dir
         windSource = "station"; fromModel = false
-        windDetail = "${w.wind.samples} readings at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} from the spot (${w.wind.minKn.roundToInt()} to ${w.wind.maxKn.roundToInt()} kn)"
+        windDetail = "${w.wind.samples} readings at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} from the spot (${w.wind.minKn.roundToInt()} to ${w.wind.maxKn.roundToInt()} kn)" +
+            offsetNote(stationOffset, "the station")
     }
     fun useModel(w: com.darcooper.kite.domain.WindowWind) {
-        wind = w.kn.roundToInt(); gust = w.gustKn?.roundToInt(); dir = w.dirDeg?.roundToInt() ?: dir
+        val add = modelOffset?.offsetKn ?: 0.0
+        wind = (w.kn + add).roundToInt().coerceAtLeast(1); gust = w.gustKn?.let { (it + add).roundToInt() }; dir = w.dirDeg?.roundToInt() ?: dir
         windSource = "model"; fromModel = true
-        windDetail = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)"
+        windDetail = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)" + offsetNote(modelOffset, "the forecast")
     }
     // Timed session: prefer a station close enough to stand in for the beach, else the forecast.
     LaunchedEffect(stationWin, stationLooked, modelWin?.kn) {
@@ -400,12 +409,14 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit, window
                 }
                 Text(
                     when {
-                        windSource == "station" -> "Averaged from an airport station over your exact session time. Airports sit inland, so adjust it if the beach felt different."
+                        windSource == "station" -> "Averaged from the nearest weather station over your exact session time. It is not on the beach, so adjust it if the wind felt different."
                         fromModel && spot != null -> "No station close enough, so this is the forecast averaged over your session. A handheld meter or a beach station reading is better if you have one."
                         fromModel -> "Filled from the forecast for that hour. Change it to what you measured if you can: " +
                             "learned ranges are only as good as these numbers."
                         wind == null && spot != null -> "Looking up the wind for that period. You can also enter your own."
                         spot == null || forecast == null -> "Enter the wind you measured or saw on a local station."
+                        spot != null && (stationWin != null || modelWin != null) ->
+                            "Your own reading. Good. It is saved beside the station and forecast figures, and after ${com.darcooper.kite.domain.MIN_OFFSET_SESSIONS} such sessions here the app corrects those for this spot."
                         else -> "Your own reading. Good."
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -442,6 +453,8 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit, window
                             board = board,
                             endMs = win.second,
                             windDetail = windDetail,
+                            stationKn = stationWin?.wind?.kn,
+                            modelKn = modelWin?.kn,
                         )
                     )
                     if (window != null) vm.discardSession()

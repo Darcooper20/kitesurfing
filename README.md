@@ -91,6 +91,14 @@ A kite's range is learned from its sessions at one spot once there are 3 there; 
 
 With the wind layer on and the slider at a future hour, the map's spot card shows the forecast for that hour (speed, gusts, direction, shore rating and kite pick), labelled with the time. At Now, or with the wind layer off, it shows the current wind as before.
 
+### Accuracy, tides and closer stations (0.10.0)
+
+- **Model check.** On a spot page, "Check the models" compares each forecast model with the nearest station over the last 7 days, at the station's own position. It shows the bias (in wind over 10 kn where there are at least 12 such hours), the average error, and the bias by wind quarter. Limits: the past values are each model's latest runs, so this is short-range bias, not multi-day skill; one week is a small sample; the station is not the beach.
+- **Tide limit.** Edit a spot to set "Tide needed: above X m". Ride windows on the spot page, the ranked list, alerts and the widget then leave out hours with the forecast sea level below it. The level is Open-Meteo's modelled sea level relative to mean sea level, not a tide gauge, and in shallow inlets its timing can be off. Hours with no sea level forecast are not ruled out.
+- **Learning the beach.** A session logged with your own wind reading also stores what the station and the forecast averaged for that window. After 5 such sessions at a spot, station and forecast figures offered for new sessions there are shifted by the average difference, if it is at least 1 kn and its scatter is 4 kn or less. Those thresholds are judgement calls.
+- **Coastal stations (Americas only).** NOAA National Data Buoy Center stations within 60 km are shown beside airport stations and used for session wind and the model check. Australia has no equivalent here: the Bureau of Meteorology's copyright notice prohibits automated extraction from its site, so the app does not read it.
+- **Wetsuit and storms.** The wetsuit guide steps up when the air is colder than the water and the wind is 15 kn or more (half the gap, up to 3 degrees: a judgement call). A ride window with a thunderstorm forecast within 3 hours either side says so.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).

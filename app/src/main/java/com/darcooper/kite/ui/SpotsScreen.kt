@@ -172,7 +172,8 @@ fun bestWindow(spot: Spot, b: Brief, range: RideRange, nowMs: Long, dayOffset: I
     val first = b.times.indexOfFirst { it.startsWith(day) }
     if (first < 0) return null
     val last = b.times.indexOfLast { it.startsWith(day) }
-    return rideWindows(b.speedKn, b.gustKn, b.dirDeg, b.isDay, b.weatherCode, spot.seaBearing, range, maxOf(first, nowIdx), last + 1, minHours)
+    return rideWindows(b.speedKn, b.gustKn, b.dirDeg, b.isDay, b.weatherCode, spot.seaBearing, range, maxOf(first, nowIdx), last + 1, minHours,
+        levelM = b.seaLevelM, minLevelM = spot.minTideM)
         .maxByOrNull { goScore(it, null) }
 }
 
@@ -198,7 +199,7 @@ private fun RankedRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, r
                         else -> listOfNotNull(
                             "%02d:00 to %02d:00".format(hourOf(rank.brief.times[w.start]), (hourOf(rank.brief.times[w.end]) + 1) % 24),
                             "${fmtKn(w.avgKn)} ${Units.speed}" + (w.avgDir?.let { " ${compass(it)}" } ?: ""),
-                            w.rainNote,
+                            w.rainNote, w.stormNote,
                             rankKites(vm.kites, vm.sessions, w.avgKn, spotId = spot.id).firstOrNull { (it.score ?: 0) >= 50 }?.kite?.name,
                             vm.distanceTo(spot)?.let(::fmtKm),
                         ).joinToString(" · ")

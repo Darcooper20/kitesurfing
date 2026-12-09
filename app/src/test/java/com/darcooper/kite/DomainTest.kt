@@ -928,3 +928,122 @@ class SpotRangeTest {
         org.junit.Assert.assertTrue(ranked.range.atSpot); org.junit.Assert.assertEquals("Ideal", ranked.label)
     }
 }
+
+class ModelCheckTest {
+    private fun s(hour: Long, kn: Double, dir: Double? = 200.0) = com.darcooper.kite.domain.WindSample(hour * 3600, kn, null, dir)
+
+    @org.junit.Test fun biasAndErrorAgainstStation() {
+        // Station: 30 hours of steady 16 kn from the south, two reports an hour.
+        val obs = (0L until 30).flatMap { h -> listOf(com.darcooper.kite.domain.WindSample(h * 3600 - 600, 16.0, null, 180.0), com.darcooper.kite.domain.WindSample(h * 3600 + 600, 16.0, null, 180.0)) }
+        val low = (0L until 30).map { s(it, 13.0) }      // reads 3 low
+        val noisy = (0L until 30).map { s(it, if (it % 2 == 0L) 21.0 else 11.0) }   // no bias, big error
+        val short = (0L until 10).map { s(it, 16.0) }    // too few hours
+        val r = com.darcooper.kite.domain.modelChecks(obs, mapOf(
+            com.darcooper.kite.data.WindModel.GFS to low, com.darcooper.kite.data.WindModel.ICON to noisy, com.darcooper.kite.data.WindModel.GEM to short))
+        org.junit.Assert.assertEquals(listOf(com.darcooper.kite.data.WindModel.GFS, com.darcooper.kite.data.WindModel.ICON), r.map { it.model })
+        org.junit.Assert.assertEquals(-3.0, r[0].biasKn, 1e-9); org.junit.Assert.assertEquals(3.0, r[0].maeKn, 1e-9)
+        org.junit.Assert.assertEquals(-3.0, r[0].windyBiasKn!!, 1e-9); org.junit.Assert.assertEquals(-3.0, r[0].byQuarter["S"]!!, 1e-9)
+        org.junit.Assert.assertEquals(0.0, r[1].biasKn, 1e-9); org.junit.Assert.assertEquals(5.0, r[1].maeKn, 1e-9)
+        org.junit.Assert.assertEquals("reads 3 kn low", com.darcooper.kite.domain.biasText(-3.0))
+        org.junit.Assert.assertEquals("about right", com.darcooper.kite.domain.biasText(0.6))
+        org.junit.Assert.assertEquals("N", com.darcooper.kite.domain.quarterOf(350.0)); org.junit.Assert.assertEquals("W", com.darcooper.kite.domain.quarterOf(260.0))
+    }
+
+    @org.junit.Test fun parsesPastModelWindAndDropsTheFuture() {
+        val body = """{"utc_offset_seconds":0,"hourly":{"time":["2026-12-02T00:00","2026-12-02T01:00","2026-12-02T02:00"],
+            "wind_speed_10m_best_match":[10.0,null,14.0],"wind_direction_10m_best_match":[200,210,220],
+            "wind_speed_10m_ecmwf_ifs025":[9.0,9.5,10.0],"wind_direction_10m_ecmwf_ifs025":[190,null,200]}}"""
+        val t0 = java.time.LocalDateTime.parse("2026-12-02T00:00").toEpochSecond(java.time.ZoneOffset.UTC)
+        val m = com.darcooper.kite.data.OpenMeteo.parseCheck(body, t0 + 3600)
+        org.junit.Assert.assertEquals(setOf(com.darcooper.kite.data.WindModel.BEST, com.darcooper.kite.data.WindModel.ECMWF), m.keys)
+        org.junit.Assert.assertEquals(1, m[com.darcooper.kite.data.WindModel.BEST]!!.size)   // null hour and the future hour are gone
+        org.junit.Assert.assertEquals(2, m[com.darcooper.kite.data.WindModel.ECMWF]!!.size)
+    }
+}
+
+class NdbcTest {
+    // Lines copied from the live files on 9 Dec 2026.
+    private val latest = """#STN       LAT      LON  YYYY MM DD hh mm WDIR WSPD   GST WVHT  DPD APD MWD   PRES  PTDY  ATMP  WTMP  DEWP  VIS   TIDE
+#text      deg      deg   yr mo day hr mn degT  m/s   m/s   m   sec sec degT   hPa   hPa  degC  degC  degC  nmi     ft
+14049   -12.000   65.000 2026 12 09 07 00  MM    MM    MM   MM  MM   MM  MM     MM    MM    MM  29.2    MM   MM     MM
+46026    37.750 -122.838 2026 12 09 08 00 100   6.0   8.0   MM  MM   MM  MM 1029.7  +0.7    MM  17.9    MM   MM     MM
+FTPC1    37.806 -122.466 2026 12 09 08 00 350   7.7   8.2   MM  MM   MM  MM 1030.8  +1.0  10.7    MM    MM   MM     MM"""
+
+    @org.junit.Test fun latestFile() {
+        val o = com.darcooper.kite.data.Ndbc.parseLatest(latest, 37.80, -122.45)
+        org.junit.Assert.assertEquals(listOf("NDBC:FTPC1", "NDBC:46026"), o.map { it.stationId })   // nearest first, no-wind row dropped
+        org.junit.Assert.assertEquals(7.7 * 1.943844, o[0].windKn!!, 1e-6); org.junit.Assert.assertEquals(350.0, o[0].dirDeg!!, 1e-9)
+        org.junit.Assert.assertEquals(10.7, o[0].tempC!!, 1e-9); org.junit.Assert.assertNull(o[1].tempC)
+        org.junit.Assert.assertTrue(o[0].distanceKm < 3)
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.Ndbc.covers(-122.4)); org.junit.Assert.assertFalse(com.darcooper.kite.data.Ndbc.covers(144.9))
+    }
+
+    @org.junit.Test fun stationHistory() {
+        val body = """#YY  MM DD hh mm WDIR WSPD GST  WVHT   DPD   APD MWD   PRES  ATMP  WTMP  DEWP  VIS PTDY  TIDE
+#yr  mo dy hr mn degT m/s  m/s     m   sec   sec degT   hPa  degC  degC  degC  nmi  hPa    ft
+2026 12 09 08 00 350  7.7  8.2    MM    MM    MM  MM 1030.8  10.7    MM    MM   MM +1.0    MM
+2026 12 09 07 54 340  7.2  8.2    MM    MM    MM  MM 1030.8  10.6    MM    MM   MM   MM    MM
+2026 12 09 07 48  MM   MM   MM    MM    MM    MM  MM     MM    MM    MM    MM   MM   MM    MM"""
+        val h = com.darcooper.kite.data.Ndbc.parseHistory(body)
+        org.junit.Assert.assertEquals(2, h.size)
+        org.junit.Assert.assertTrue(h[0].epochSec < h[1].epochSec)   // oldest first
+        org.junit.Assert.assertEquals(8.2 * 1.943844, h[1].gustKn!!, 1e-6)
+    }
+}
+
+class TideAndStormTest {
+    private val range = com.darcooper.kite.domain.RideRange(12.0, 30.0, false)
+    private fun wins(levels: List<Double?>, min: Double?, codes: List<Int?> = List(8) { 1 }) = com.darcooper.kite.domain.rideWindows(
+        List(8) { 18.0 }, List(8) { 22.0 }, List(8) { 200.0 }, List(8) { 1 }, codes, null, range, 0, minHours = 2, levelM = levels, minLevelM = min)
+
+    @org.junit.Test fun lowTideSplitsTheWindow() {
+        val levels = listOf(0.6, 0.4, 0.1, -0.2, -0.1, 0.3, 0.5, null)
+        // No limit: one 8 hour window.
+        org.junit.Assert.assertEquals(listOf(0 to 7), wins(levels, null).map { it.start to it.end })
+        // Needs 0.2 m: hours 2 to 4 are out. The last hour has no level, so it is not ruled out.
+        org.junit.Assert.assertEquals(listOf(0 to 1, 5 to 7), wins(levels, 0.2).map { it.start to it.end })
+        // A limit with no sea level data at all changes nothing.
+        org.junit.Assert.assertEquals(listOf(0 to 7), wins(emptyList(), 0.2).map { it.start to it.end })
+    }
+
+    @org.junit.Test fun stormJustOutsideAWindowIsFlagged() {
+        val w = wins(emptyList(), null, listOf(1, 1, 1, 1, 2, 95, 1, 1))
+        org.junit.Assert.assertEquals(listOf(0 to 4, 6 to 7), w.map { it.start to it.end })
+        org.junit.Assert.assertEquals("thunderstorm 1 h after", w[0].stormNote)
+        org.junit.Assert.assertEquals("thunderstorm 1 h before", w[1].stormNote)
+        org.junit.Assert.assertNull(wins(emptyList(), null)[0].stormNote)
+    }
+
+    @org.junit.Test fun seaLevelsByLocalTime() {
+        val body = """[{"hourly":{"time":["2026-12-09T00:00","2026-12-09T01:00"],"sea_level_height_msl":[0.42,null]}},
+            {"hourly":{"time":["2026-12-09T00:00"],"sea_level_height_msl":[-0.3]}}]"""
+        val l = com.darcooper.kite.data.OpenMeteo.parseSeaLevels(body)
+        org.junit.Assert.assertEquals(mapOf("2026-12-09T00:00" to 0.42), l[0]); org.junit.Assert.assertEquals(-0.3, l[1]["2026-12-09T00:00"]!!, 1e-9)
+    }
+
+    @org.junit.Test fun wetsuitStepsUpInColdWind() {
+        org.junit.Assert.assertEquals(0.0, com.darcooper.kite.domain.windChillStep(18.0, 22.0, 25.0), 1e-9)   // warm air
+        org.junit.Assert.assertEquals(0.0, com.darcooper.kite.domain.windChillStep(18.0, 12.0, 8.0), 1e-9)    // light wind
+        org.junit.Assert.assertEquals(2.0, com.darcooper.kite.domain.windChillStep(18.0, 14.0, 20.0), 1e-9)
+        org.junit.Assert.assertEquals(3.0, com.darcooper.kite.domain.windChillStep(18.0, 5.0, 20.0), 1e-9)    // capped
+        org.junit.Assert.assertEquals("4/3 mm full suit", com.darcooper.kite.domain.wetsuitFor(18.0 - 2.0))
+    }
+}
+
+class SpotOffsetTest {
+    private fun s(spot: String, kn: Double, station: Double?, source: String = "manual") =
+        com.darcooper.kite.data.Session("x$kn$station", 0, spot, "", "k", kn, power = 0, windSource = source, stationKn = station)
+
+    @org.junit.Test fun learnsHowTheBeachDiffersFromTheStation() {
+        val four = listOf(s("a", 20.0, 16.0), s("a", 19.0, 16.0), s("a", 22.0, 18.0), s("a", 18.0, 15.0))
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.spotOffset(four, "a") { it.stationKn })   // needs 5
+        // Other spots, station-sourced sessions and sessions with no station figure do not count.
+        val all = four + s("a", 21.0, 18.0) + s("b", 30.0, 10.0) + s("a", 40.0, 10.0, "station") + s("a", 40.0, null)
+        val o = com.darcooper.kite.domain.spotOffset(all, "a") { it.stationKn }!!
+        org.junit.Assert.assertEquals(5, o.sessions); org.junit.Assert.assertEquals(3.4, o.offsetKn, 1e-9)
+        org.junit.Assert.assertTrue(o.usable)
+        // Scattered differences are reported but not applied.
+        val wild = listOf(s("c", 30.0, 16.0), s("c", 10.0, 16.0), s("c", 28.0, 16.0), s("c", 12.0, 16.0), s("c", 25.0, 16.0))
+        org.junit.Assert.assertFalse(com.darcooper.kite.domain.spotOffset(wild, "c") { it.stationKn }!!.usable)
+    }
+}

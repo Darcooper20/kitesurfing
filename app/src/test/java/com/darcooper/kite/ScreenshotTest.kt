@@ -222,6 +222,20 @@ class ScreenshotTest {
         }
     }
 
+    @Test @Config(qualifiers = "w411dp-h520dp-420dpi")
+    fun modelCheck() {
+        val vm = vm()
+        fun c(m: com.darcooper.kite.data.WindModel, bias: Double, mae: Double, q: Map<String, Double>) =
+            com.darcooper.kite.domain.ModelCheck(m, 168, bias, mae, 81, bias - 1, q)
+        // Figures from a live run against Melbourne Airport on 9 Dec 2026, rounded.
+        vm.setModelCheckForTest(spot.id, MainViewModel.ModelCheckResult(
+            com.darcooper.kite.data.Observation("YMML", "Melbourne Arpt", -37.67, 144.84, 0, 14.0, null, 200.0, 18.0, 21.0),
+            listOf(c(com.darcooper.kite.data.WindModel.GFS, -3.1, 3.3, mapOf("N" to -2.3, "W" to -5.1, "S" to -4.0)),
+                c(com.darcooper.kite.data.WindModel.ICON, -3.5, 3.6, mapOf("N" to -3.3, "W" to -4.9, "S" to -4.6)),
+                c(com.darcooper.kite.data.WindModel.ECMWF, -4.3, 4.4, mapOf("N" to -8.8, "W" to -5.0, "S" to -5.8))), 169))
+        shot("model_check") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.ModelCheckCard(vm, spot) } }
+    }
+
     @Test fun mapBadges() {
         File("build/shots").mkdirs()
         listOf(8 to 0, 18 to 220, 27 to 90, 36 to 310).forEach { (kn, dir) ->

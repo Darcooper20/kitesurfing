@@ -80,7 +80,12 @@ data class RideWindow(
     val start: Int, val end: Int, val avgKn: Double, val avgDir: Double?, val score: Int,
     /** Hours of the window with rain or drizzle forecast, and how many of those are showers. */
     val wetHours: Int = 0, val showerHours: Int = 0,
+    /** Hours between the window and the nearest forecast thunderstorm, when one is within [STORM_NEAR_H]. Negative: before it starts. */
+    val stormOffsetH: Int? = null,
 ) {
+    /** "thunderstorm 1 h after" or "thunderstorm 2 h before". A storm forecast an hour or two out can easily arrive early. */
+    val stormNote: String? get() = stormOffsetH?.let { "thunderstorm ${kotlin.math.abs(it)} h ${if (it < 0) "before" else "after"}" }
+
     val hours: Int get() = end - start + 1
 
     /** "showers 2 of 4 h", "rain 1 of 3 h", or null for a dry window. */
@@ -94,6 +99,8 @@ data class RideWindow(
 fun rideWindows(
     speedKn: List<Double?>, gustKn: List<Double?>, dirDeg: List<Double?>, isDay: List<Int?>, weatherCode: List<Int?>,
     seaBearing: Int?, range: RideRange, from: Int, until: Int = speedKn.size, minHours: Int = 2,
+    /** With both set, hours whose sea level is known and below [minLevelM] are not rideable. */
+    levelM: List<Double?> = emptyList(), minLevelM: Double? = null,
 ): List<RideWindow> {
     val out = ArrayList<RideWindow>()
     var i = from.coerceAtLeast(0)
@@ -103,18 +110,31 @@ fun rideWindows(
         val scores = ArrayList<Int>()
         while (j < last) {
             val s = hourScore(speedKn[j], gustKn.getOrNull(j), dirDeg.getOrNull(j), seaBearing, isDay.getOrNull(j), weatherCode.getOrNull(j), range)
-            if (s == 0) break
+            val lvl = levelM.getOrNull(j)
+            if (s == 0 || (minLevelM != null && lvl != null && lvl < minLevelM)) break
             scores += s
             j++
         }
         if (scores.size >= minHours) {
             val dirs = (i until j).mapNotNull { dirDeg.getOrNull(it) }
             out += RideWindow(i, j - 1, (i until j).mapNotNull { speedKn[it] }.average(), meanDirection(dirs), scores.average().roundToInt(),
-                wetHours = (i until j).count { isWet(weatherCode.getOrNull(it)) }, showerHours = (i until j).count { isShowers(weatherCode.getOrNull(it)) })
+                wetHours = (i until j).count { isWet(weatherCode.getOrNull(it)) }, showerHours = (i until j).count { isShowers(weatherCode.getOrNull(it)) },
+                stormOffsetH = stormNear(weatherCode, i, j - 1))
         }
         i = if (j == i) i + 1 else j
     }
     return out
+}
+
+const val STORM_NEAR_H = 3
+
+/** Hours from the window [start]..[end] to the nearest thunderstorm hour within [STORM_NEAR_H], or null. */
+fun stormNear(weatherCode: List<Int?>, start: Int, end: Int): Int? {
+    for (d in 1..STORM_NEAR_H) {
+        if (isThunder(weatherCode.getOrNull(end + d))) return d
+        if (isThunder(weatherCode.getOrNull(start - d))) return -d
+    }
+    return null
 }
 
 /** Circular mean of compass directions, or null for none. */
@@ -148,6 +168,16 @@ fun wetsuitFor(waterC: Double?): String? = when {
     waterC >= 10 -> "5/4 mm suit, boots"
     else -> "6/5 mm suit, boots, gloves, hood"
 }
+
+/**
+ * Degrees to take off the water temperature before reading the wetsuit chart, because a kiter
+ * spends most of the session in the wind. Applies when the air is colder than the water and
+ * the wind is at least 15 kn: half the gap, up to 3 degrees. This rule is a judgement call,
+ * not a published standard.
+ */
+fun windChillStep(waterC: Double?, airC: Double?, windKn: Double?): Double =
+    if (waterC == null || airC == null || windKn == null || windKn < 15 || airC >= waterC) 0.0
+    else ((waterC - airC) / 2).coerceAtMost(3.0)
 
 fun knTo(kn: Double, unit: String): Double = when (unit) {
     "km/h" -> kn * 1.852
