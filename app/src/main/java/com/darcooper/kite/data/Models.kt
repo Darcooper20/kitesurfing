@@ -40,6 +40,10 @@ data class MapMarker(val id: String, val lat: Double, val lon: Double, val type:
     }
 }
 
+/** A session that has been started and not yet logged. [endMs] is set once Stop is pressed. */
+@Serializable
+data class ActiveSession(val startMs: Long, val spotId: String? = null, val spotName: String = "", val endMs: Long? = null)
+
 @Serializable
 data class Kite(val id: String, val name: String, val sizeM2: Double)
 
@@ -63,6 +67,10 @@ data class Session(
     val windSource: String = "manual",
     /** Board ridden: one of [BOARDS], or blank when not recorded. */
     val board: String = "",
+    /** When a timed session ended. Null for sessions logged afterwards by the hour. */
+    val endMs: Long? = null,
+    /** Where the wind figure came from, in words: "6 readings at Essendon Arpt, 16 km away". */
+    val windDetail: String = "",
 ) {
     /** Gust factor above which a session counts as gusty and is trusted less. */
     val gusty: Boolean get() = gustKn != null && windKn > 0 && gustKn / windKn >= GUSTY_FACTOR

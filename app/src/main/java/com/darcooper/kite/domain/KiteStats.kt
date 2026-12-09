@@ -44,7 +44,7 @@ private const val DEFAULT_HALF_WIDTH_KN = 4.0
  * so both count for less. The factors are judgement calls, not measured values.
  */
 fun sessionWeight(s: Session): Double =
-    (if (s.windSource == "model") 0.6 else 1.0) * (if (s.gusty) 0.6 else 1.0)
+    (when (s.windSource) { "model" -> 0.6; "station" -> 0.85; else -> 1.0 }) * (if (s.gusty) 0.6 else 1.0)
 
 /**
  * Learns a kite's range. With [board] set, only sessions on that board are used, as long as

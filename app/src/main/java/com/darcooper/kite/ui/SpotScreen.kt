@@ -72,7 +72,7 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpotScreen(
-    vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> Unit,
+    vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> Unit, onStart: () -> Unit = {},
     onMove: () -> Unit = {}, onSetBearing: () -> Unit = {},
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -150,9 +150,17 @@ fun SpotScreen(
                     Windows(vm, spot, state.data)
                     ModelChips(vm, state.data)
                     KiteSuggestions(vm, state.data)
-                    Button(onClick = onLog, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Text("  Log a session here")
+                    if (vm.active == null) {
+                        Button(onClick = onStart, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Start session here") }
+                        androidx.compose.material3.OutlinedButton(onClick = onLog, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text("  Log a past session here")
+                        }
+                    } else {
+                        Button(onClick = onLog, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Text("  Log a session here")
+                        }
                     }
                     val f = state.data.forecast
                     val main = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull()

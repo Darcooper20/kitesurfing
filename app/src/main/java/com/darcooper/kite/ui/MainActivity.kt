@@ -86,6 +86,15 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
 
     val openSpot = openSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
 
+    // True while the log screen is finishing the timed session rather than logging a past one.
+    var finishing by rememberSaveable { mutableStateOf(false) }
+    val active = vm.active
+    if (finishing && active?.endMs != null) {
+        BackHandler { finishing = false }
+        LogSessionScreen(vm, vm.spots.firstOrNull { it.id == active.spotId }, onClose = { finishing = false },
+            window = active.startMs to active.endMs, windowSpotName = active.spotName)
+        return
+    }
     if (loggingFor != null) {
         val spot = vm.spots.firstOrNull { it.id == loggingFor }
         BackHandler { loggingFor = null }
@@ -119,6 +128,7 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
     if (openSpot != null) {
         BackHandler { openSpotId = null }
         SpotScreen(vm, openSpot, onBack = { openSpotId = null }, onLog = { loggingFor = openSpot.id },
+            onStart = { vm.startSession(openSpot); openSpotId = null; tab = Tab.SESSIONS },
             onMove = { movingSpotId = openSpot.id }, onSetBearing = { bearingSpotId = openSpot.id })
         return
     }
@@ -153,10 +163,15 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
                 if (tab != Tab.SETTINGS) UpdateBanner(u.versionName, onOpen = { tab = Tab.SETTINGS },
                     modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = if (tab == Tab.MAP) 96.dp else 6.dp).zIndex(2f))
             }
+            if (active != null && tab != Tab.SESSIONS && vm.update == null) {
+                UpdateBanner("", onOpen = { tab = Tab.SESSIONS },
+                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = if (tab == Tab.MAP) 96.dp else 6.dp).zIndex(2f),
+                    text = if (active.endMs == null) "Session running · tap to stop" else "Session stopped · tap to log it")
+            }
             when (tab) {
                 Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it })
                 Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
-                Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" })
+                Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" }, onFinish = { finishing = true })
                 Tab.KITES -> KitesScreen(vm)
                 Tab.SETTINGS -> SettingsScreen(vm)
             }
@@ -210,10 +225,10 @@ fun SharedSpotContent(
 
 /** Small pill shown on every tab while an update is waiting. */
 @Composable
-fun UpdateBanner(version: String, onOpen: () -> Unit, modifier: Modifier = Modifier) {
+fun UpdateBanner(version: String, onOpen: () -> Unit, modifier: Modifier = Modifier, text: String = "Update to $version available · tap") {
     Surface(modifier, shape = androidx.compose.foundation.shape.RoundedCornerShape(50), color = androidx.compose.material3.MaterialTheme.colorScheme.primary,
         contentColor = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary, shadowElevation = 6.dp) {
-        Text("Update to $version available · tap", Modifier.clickable(onClick = onOpen).padding(horizontal = 14.dp, vertical = 7.dp),
+        Text(text, Modifier.clickable(onClick = onOpen).padding(horizontal = 14.dp, vertical = 7.dp),
             style = androidx.compose.material3.MaterialTheme.typography.labelLarge)
     }
 }

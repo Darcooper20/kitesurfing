@@ -138,12 +138,12 @@ class ScreenshotTest {
     @Test @Config(qualifiers = "w411dp-h1250dp-420dpi")
     fun kites() { val vm = vm(); shot("kites") { KitesScreen(vm) } }
 
-    @Test fun sessions() { val vm = vm(); shot("sessions") { SessionsScreen(vm) {} } }
+    @Test fun sessions() { val vm = vm(); shot("sessions") { SessionsScreen(vm, onLog = {}) } }
 
-    @Test fun sessionsEmpty() { val vm = vm(withData = false); shot("sessions_empty") { SessionsScreen(vm) {} } }
+    @Test fun sessionsEmpty() { val vm = vm(withData = false); shot("sessions_empty") { SessionsScreen(vm, onLog = {}) } }
 
     @Test @Config(qualifiers = "w411dp-h1150dp-420dpi")
-    fun log() { val vm = vm(); shot("log") { LogSessionScreen(vm, vm.spots.first { it.id == spot.id }) {} } }
+    fun log() { val vm = vm(); shot("log") { LogSessionScreen(vm, vm.spots.first { it.id == spot.id }, onClose = {}) } }
 
     @Test fun spotsRanked() {
         val vm = vm()
@@ -272,6 +272,16 @@ class ScreenshotTest {
             androidx.compose.foundation.layout.Column(Modifier.padding(12.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
                 com.darcooper.kite.ui.UpdateBanner("0.7.1", {})
                 com.darcooper.kite.ui.UpdateCard(vm)
+            }
+        }
+    }
+
+    @Test fun activeSession() {
+        shot("active_session") {
+            androidx.compose.foundation.layout.Column(Modifier.padding(12.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                val t0 = 1796780000_000L
+                com.darcooper.kite.ui.ActiveSessionCard(com.darcooper.kite.data.ActiveSession(t0, "s", "St Kilda West Beach"), {}, {}, {}, {}, nowMs = t0 + 83 * 60_000)
+                com.darcooper.kite.ui.ActiveSessionCard(com.darcooper.kite.data.ActiveSession(t0, "s", "St Kilda West Beach", t0 + 125 * 60_000), {}, {}, {}, {}, nowMs = t0 + 130 * 60_000)
             }
         }
     }

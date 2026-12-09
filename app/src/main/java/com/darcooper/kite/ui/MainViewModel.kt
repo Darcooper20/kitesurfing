@@ -646,6 +646,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         store.saveKites(kites)
     }
 
+    // ---- Timed sessions ---------------------------------------------------------------------
+    /** The session in progress, or stopped and waiting to be logged. */
+    var active by mutableStateOf(store.loadActive()); private set
+
+    private fun putActive(v: com.darcooper.kite.data.ActiveSession?) { active = v; store.saveActive(v) }
+
+    fun startSession(spot: Spot?, nowMs: Long = System.currentTimeMillis()) =
+        putActive(com.darcooper.kite.data.ActiveSession(nowMs, spot?.id, spot?.name.orEmpty()))
+
+    fun stopSession(nowMs: Long = System.currentTimeMillis()) { active?.let { if (it.endMs == null) putActive(it.copy(endMs = nowMs)) } }
+
+    /** Back on the water: undo Stop and keep the original start time. */
+    fun resumeSession() { active?.let { putActive(it.copy(endMs = null)) } }
+
+    fun discardSession() = putActive(null)
+
+    /** Spots to offer when starting: nearest first when the phone's position is known, else favourites first. */
+    fun startChoices(limit: Int = 8): List<Spot> =
+        (if (myLocation != null) spots.sortedBy { distanceTo(it) ?: Double.MAX_VALUE }
+        else spots.sortedBy { if (it.id in favourites) 0 else 1 }).take(limit)
+
+    class StationWindow(val station: com.darcooper.kite.data.Observation, val wind: com.darcooper.kite.domain.WindowWind)
+
+    /** Measured wind across a session from the nearest reporting station, or null when there is none. */
+    suspend fun stationWindow(spot: Spot, startMs: Long, endMs: Long): StationWindow? = runCatching {
+        val station = Metar.fetch(spot.lat, spot.lon).firstOrNull() ?: return null
+        val hours = ((System.currentTimeMillis() - startMs) / 3_600_000 + 2).toInt()
+        val wind = com.darcooper.kite.domain.windowWind(Metar.history(station.stationId, hours), startMs, endMs) ?: return null
+        StationWindow(station, wind)
+    }.getOrNull()
+
     fun addSession(s: Session) {
         sessions = (sessions + s).sortedByDescending { it.epochMs }
         store.saveSessions(sessions)

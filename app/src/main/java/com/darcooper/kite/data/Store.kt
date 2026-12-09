@@ -29,6 +29,12 @@ class Store(private val dir: File) {
     fun loadFavourites(): Set<String> = read("favourites.json", String.serializer()).toSet()
     fun saveFavourites(v: Set<String>) = write("favourites.json", String.serializer(), v.toList())
 
+    /** The session in progress, kept on disk so it survives the app being closed on the beach. */
+    fun loadActive(): ActiveSession? = readOne("active.json", ActiveSession.serializer())
+    fun saveActive(v: ActiveSession?) {
+        if (v == null) File(dir, "active.json").delete() else writeOne("active.json", ActiveSession.serializer(), v)
+    }
+
     fun loadSettings(): Settings = readOne("settings.json", Settings.serializer()) ?: Settings()
     fun saveSettings(v: Settings) = writeOne("settings.json", Settings.serializer(), v)
 

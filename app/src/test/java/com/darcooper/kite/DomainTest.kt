@@ -829,3 +829,59 @@ class BadgeForecastTest {
         org.junit.Assert.assertNull(f["b"])
     }
 }
+
+class TimedSessionTest {
+    private fun s(min: Long, kn: Double, gust: Double? = null, dir: Double? = null) = com.darcooper.kite.domain.WindSample(1_000_000 + min * 60, kn, gust, dir)
+    private val start = 1_000_000_000L
+    private fun ms(min: Long) = start + min * 60_000
+
+    @org.junit.Test fun averagesOnlyReadingsAroundTheSession() {
+        val samples = listOf(s(-90, 30.0), s(-20, 14.0, null, 350.0), s(10, 16.0, 24.0, 10.0), s(40, 18.0, 22.0, 10.0), s(70, 20.0), s(200, 40.0))
+        // 0 to 60 minutes, with half an hour either side: the -20, 10, 40 and 70 minute readings.
+        val w = com.darcooper.kite.domain.windowWind(samples, ms(0), ms(60))!!
+        org.junit.Assert.assertEquals(4, w.samples)
+        org.junit.Assert.assertEquals(17.0, w.kn, 1e-9)
+        org.junit.Assert.assertEquals(24.0, w.gustKn!!, 1e-9)
+        org.junit.Assert.assertEquals(14.0, w.minKn, 1e-9); org.junit.Assert.assertEquals(20.0, w.maxKn, 1e-9)
+        // Directions either side of north average to north, not south.
+        org.junit.Assert.assertTrue(w.dirDeg!! < 15 || w.dirDeg!! > 345)
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.windowWind(samples, ms(400), ms(460)))
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.windowWind(listOf(s(10, 16.0)), ms(0), ms(60))!!.gustKn)
+    }
+
+    @org.junit.Test fun forecastHoursBecomeSamplesInTheSpotsZone() {
+        val f = com.darcooper.kite.domain.forecastSamples(listOf("2026-12-09T13:00", "2026-12-09T14:00", "2026-12-09T15:00"), 39600,
+            listOf(18.0, null, 22.0), listOf(24.0, 25.0, 28.0), listOf(200.0, 205.0, 210.0))
+        org.junit.Assert.assertEquals(2, f.size)
+        org.junit.Assert.assertEquals(java.time.LocalDateTime.parse("2026-12-09T02:00").toEpochSecond(java.time.ZoneOffset.UTC), f[0].epochSec)
+        val w = com.darcooper.kite.domain.windowWind(f, f[0].epochSec * 1000, f[1].epochSec * 1000)!!
+        org.junit.Assert.assertEquals(20.0, w.kn, 1e-9); org.junit.Assert.assertEquals(28.0, w.gustKn!!, 1e-9)
+    }
+
+    @org.junit.Test fun stationHistoryParsesOldestFirst() {
+        val body = """[{"icaoId":"YMML","obsTime":1796783400,"wdir":270,"wspd":17,"wgst":null},{"icaoId":"YMML","obsTime":1796781600,"wdir":"VRB","wspd":15,"wgst":25},
+            {"icaoId":"YMML","obsTime":1796781600,"wdir":260,"wspd":15},{"icaoId":"YMML","obsTime":1796779800,"wspd":null}]"""
+        val h = com.darcooper.kite.data.Metar.parseHistory(body)
+        org.junit.Assert.assertEquals(listOf(1796781600L, 1796783400L), h.map { it.epochSec })
+        org.junit.Assert.assertEquals(25.0, h[0].gustKn!!, 1e-9); org.junit.Assert.assertNull(h[0].dirDeg)
+        org.junit.Assert.assertTrue(com.darcooper.kite.data.Metar.parseHistory("").isEmpty())
+    }
+
+    @org.junit.Test fun activeSessionSurvivesARestartAndClears() {
+        val d = java.nio.file.Files.createTempDirectory("act").toFile()
+        val st = com.darcooper.kite.data.Store(d)
+        org.junit.Assert.assertNull(st.loadActive())
+        st.saveActive(com.darcooper.kite.data.ActiveSession(5, "seed-x", "X"))
+        org.junit.Assert.assertEquals("X", com.darcooper.kite.data.Store(d).loadActive()!!.spotName)
+        st.saveActive(null)
+        org.junit.Assert.assertNull(com.darcooper.kite.data.Store(d).loadActive())
+    }
+
+    @org.junit.Test fun durationsAndTrustWeights() {
+        org.junit.Assert.assertEquals("45 min", com.darcooper.kite.domain.fmtDuration(45 * 60_000))
+        org.junit.Assert.assertEquals("2 h 05", com.darcooper.kite.domain.fmtDuration(125 * 60_000))
+        fun sess(src: String) = com.darcooper.kite.data.Session("i", 1, kiteId = "k", windKn = 20.0, power = 0, windSource = src)
+        fun w(src: String) = com.darcooper.kite.domain.sessionWeight(sess(src))
+        org.junit.Assert.assertTrue(w("manual") > w("station") && w("station") > w("model"))
+    }
+}

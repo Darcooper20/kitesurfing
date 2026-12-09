@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -72,17 +73,21 @@ import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.roundToInt
 
+/** A station this close stands in for the beach when a timed session is logged. A judgement call. */
+const val STATION_TRUST_KM = 30.0
+
 private val WHEN_FMT = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")
 
 @Composable
-fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit) {
+fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = {}) {
+    var choosing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
-        if (vm.sessions.isEmpty()) {
+        if (vm.sessions.isEmpty() && vm.active == null) {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("No sessions yet", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "After each ride, log the kite you used, the wind and how it felt. " +
-                        "The Kites tab turns that into your real wind range for each kite.",
+                    "Tap Start when you launch and Stop when you land. Kite then asks which kite you flew and how it felt, " +
+                        "and fills in the wind for exactly that time. The Kites tab turns that into your real wind range for each kite.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -92,17 +97,88 @@ fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item { Spacer(Modifier.height(4.dp)) }
+            vm.active?.let { a ->
+                item {
+                    ActiveSessionCard(a, onStop = { vm.stopSession(); onFinish() }, onFinish = onFinish,
+                        onResume = { vm.resumeSession() }, onDiscard = { vm.discardSession() })
+                }
+            }
             if (vm.sessions.isNotEmpty()) item { Summary(vm) }
             items(vm.sessions, key = { it.id }) { s -> SessionRow(vm, s) }
             item { Spacer(Modifier.height(88.dp)) }
         }
-        ExtendedFloatingActionButton(
-            onClick = onLog,
-            icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-            text = { Text("Log session") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-        )
+        Row(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.SmallFloatingActionButton(onClick = onLog) { Icon(Icons.Filled.Add, contentDescription = "Log a past session") }
+            if (vm.active == null) {
+                ExtendedFloatingActionButton(
+                    onClick = { choosing = true },
+                    icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                    text = { Text("Start session") },
+                )
+            }
+        }
     }
+    if (choosing) {
+        StartSessionDialog(vm.startChoices(), { vm.distanceTo(it) }, onPick = { vm.startSession(it); choosing = false }, onCancel = { choosing = false })
+    }
+}
+
+/** The running (or just stopped) session, with the clock and the buttons that end it. */
+@Composable
+fun ActiveSessionCard(
+    a: com.darcooper.kite.data.ActiveSession, onStop: () -> Unit, onFinish: () -> Unit, onResume: () -> Unit, onDiscard: () -> Unit,
+    nowMs: Long? = null,
+) {
+    // Tick once a minute while running.
+    var now by remember { mutableStateOf(nowMs ?: System.currentTimeMillis()) }
+    if (nowMs == null && a.endMs == null) LaunchedEffect(a.startMs) { while (true) { kotlinx.coroutines.delay(20_000); now = System.currentTimeMillis() } }
+    val end = a.endMs ?: now
+    val clock = DateTimeFormatter.ofPattern("HH:mm")
+    fun at(ms: Long) = clock.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (a.endMs == null) "On the water" else "Session stopped, not logged yet", style = MaterialTheme.typography.labelLarge)
+            Text(com.darcooper.kite.domain.fmtDuration(end - a.startMs), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+            Text(listOf(a.spotName.ifBlank { "No spot chosen" }, "started ${at(a.startMs)}" + (a.endMs?.let { ", stopped ${at(it)}" } ?: "")).joinToString(" · "),
+                style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (a.endMs == null) {
+                    Button(onClick = onStop, modifier = Modifier.weight(1f).height(52.dp)) { Text("Stop and log") }
+                } else {
+                    Button(onClick = onFinish, modifier = Modifier.weight(1f).height(52.dp)) { Text("Log it") }
+                    TextButton(onClick = onResume) { Text("Keep going") }
+                }
+                TextButton(onClick = onDiscard) { Text("Discard") }
+            }
+        }
+    }
+}
+
+/** Where are you launching? Nearest spots first when the phone's position is known. */
+@Composable
+fun StartSessionDialog(choices: List<Spot>, distance: (Spot) -> Double?, onPick: (Spot?) -> Unit, onCancel: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Start session at") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                choices.forEach { s ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPick(s) }.padding(vertical = 12.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(s.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                        distance(s)?.let { Text(fmtKm(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                }
+                Text("Somewhere else (no spot)", Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPick(null) }.padding(vertical = 12.dp, horizontal = 4.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Without a spot the wind cannot be filled in for you. To start at a spot not listed, open it and tap Start session here.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -137,15 +213,19 @@ private fun SessionRow(vm: MainViewModel, s: Session) {
                     "${s.windKn.roundToInt()} kn" + (s.gustKn?.let { ", gusts ${it.roundToInt()}" } ?: "") +
                         (s.dirDeg?.let { " · ${compass(it.toDouble())}" } ?: "") +
                         (if (s.board.isNotBlank()) " · ${s.board}" else "") +
-                        if (s.windSource == "model") " · from forecast" else "",
+                        when (s.windSource) { "model" -> " · from forecast"; "station" -> " · measured"; else -> "" },
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    listOf(s.spotName, WHEN_FMT.format(Instant.ofEpochMilli(s.epochMs).atZone(ZoneId.systemDefault())))
+                    listOf(s.spotName, WHEN_FMT.format(Instant.ofEpochMilli(s.epochMs).atZone(ZoneId.systemDefault())),
+                        s.endMs?.let { com.darcooper.kite.domain.fmtDuration(it - s.epochMs) }.orEmpty())
                         .filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                if (s.windDetail.isNotBlank()) {
+                    Text(s.windDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (s.notes.isNotBlank()) {
                     Text(s.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -159,7 +239,7 @@ private fun SessionRow(vm: MainViewModel, s: Session) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
+fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit, window: Pair<Long, Long>? = null, windowSpotName: String = "") {
     // With a spot, times are in the spot's zone and wind can be prefilled from its forecast.
     LaunchedEffect(spot?.id) { spot?.let { vm.loadConditions(it); vm.loadObservations(it) } }
     val measured = spot?.let { vm.observations[it.id] }?.firstOrNull()
@@ -167,7 +247,19 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
     val now = remember { System.currentTimeMillis() }
     val offsetSec = forecast?.utcOffsetSec ?: (TimeZone.getDefault().getOffset(now) / 1000)
 
-    var spotName by remember { mutableStateOf(spot?.name ?: "") }
+    var spotName by remember { mutableStateOf(spot?.name ?: windowSpotName) }
+    // Timed session: wind across the exact window, from the nearest station and from the forecast.
+    var stationWin by remember { mutableStateOf<MainViewModel.StationWindow?>(null) }
+    var stationLooked by remember { mutableStateOf(false) }
+    LaunchedEffect(spot?.id, window) {
+        if (spot != null && window != null) { stationWin = vm.stationWindow(spot, window.first, window.second); stationLooked = true }
+    }
+    val modelWin = if (window != null && forecast != null) forecast.models.firstOrNull()?.let { m ->
+        com.darcooper.kite.domain.windowWind(
+            com.darcooper.kite.domain.forecastSamples(forecast.times, forecast.utcOffsetSec, m.speedKn, m.gustKn, m.dirDeg), window.first, window.second)
+    } else null
+    var windSource by remember { mutableStateOf("manual") }
+    var windDetail by remember { mutableStateOf("") }
     var daysAgo by remember { mutableIntStateOf(0) }
     var hour by remember(offsetSec) { mutableIntStateOf(localHourOf(now, offsetSec).coerceIn(5, 21)) }
     var kiteId by remember { mutableStateOf(vm.kites.singleOrNull()?.id) }
@@ -182,11 +274,31 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
     var fromModel by remember { mutableStateOf(false) }
     var userEdited by remember { mutableStateOf(false) }
 
-    val epoch = epochForLocalHour(now, offsetSec, daysAgo, hour)
+    val epoch = window?.first ?: epochForLocalHour(now, offsetSec, daysAgo, hour)
+
+    fun useStation(w: MainViewModel.StationWindow) {
+        wind = w.wind.kn.roundToInt(); gust = w.wind.gustKn?.roundToInt(); dir = w.wind.dirDeg?.roundToInt() ?: dir
+        windSource = "station"; fromModel = false
+        windDetail = "${w.wind.samples} readings at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} from the spot (${w.wind.minKn.roundToInt()} to ${w.wind.maxKn.roundToInt()} kn)"
+    }
+    fun useModel(w: com.darcooper.kite.domain.WindowWind) {
+        wind = w.kn.roundToInt(); gust = w.gustKn?.roundToInt(); dir = w.dirDeg?.roundToInt() ?: dir
+        windSource = "model"; fromModel = true
+        windDetail = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)"
+    }
+    // Timed session: prefer a station close enough to stand in for the beach, else the forecast.
+    LaunchedEffect(stationWin, stationLooked, modelWin?.kn) {
+        if (window == null || userEdited) return@LaunchedEffect
+        val st = stationWin
+        when {
+            st != null && st.station.distanceKm <= STATION_TRUST_KM -> useStation(st)
+            modelWin != null && (stationLooked || spot == null) -> useModel(modelWin)
+        }
+    }
 
     // Prefill from the forecast for the chosen hour until the user changes the numbers.
     LaunchedEffect(forecast, epoch) {
-        if (forecast == null || userEdited) return@LaunchedEffect
+        if (forecast == null || userEdited || window != null) return@LaunchedEffect
         val i = indexForEpoch(forecast.times, forecast.utcOffsetSec, epoch)
         val best = forecast.models.firstOrNull()
         val s = best?.speedKn?.getOrNull(i)
@@ -217,18 +329,25 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
                     spotName, { spotName = it }, label = { Text("Spot") }, singleLine = true,
                     readOnly = spot != null, modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Today", "Yesterday", "2 days ago").forEachIndexed { i, label ->
-                        FilterChip(daysAgo == i, { daysAgo = i }, { Text(label) })
+                if (window != null) {
+                    val clock = DateTimeFormatter.ofPattern("HH:mm")
+                    fun at(ms: Long) = clock.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+                    Text("${at(window.first)} to ${at(window.second)} · ${com.darcooper.kite.domain.fmtDuration(window.second - window.first)} on the water",
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Today", "Yesterday", "2 days ago").forEachIndexed { i, label ->
+                            FilterChip(daysAgo == i, { daysAgo = i }, { Text(label) })
+                        }
                     }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("%02d:00".format(hour), Modifier.width(60.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Slider(hour.toFloat(), { hour = it.roundToInt() }, valueRange = 5f..21f, steps = 15, modifier = Modifier.weight(1f))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("%02d:00".format(hour), Modifier.width(60.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Slider(hour.toFloat(), { hour = it.roundToInt() }, valueRange = 5f..21f, steps = 15, modifier = Modifier.weight(1f))
+                    }
                 }
             }
 
-            SectionCard("Kite") {
+            SectionCard(if (window != null) "Which kite did you fly?" else "Kite") {
                 if (vm.kites.isEmpty()) {
                     QuickAddKite(vm)
                 } else {
@@ -238,18 +357,37 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
                 }
             }
 
-            SectionCard("Wind", trailing = if (fromModel) "from forecast" else null) {
+            SectionCard(if (window != null) "Wind during the session" else "Wind",
+                trailing = when { windSource == "station" && !userEdited -> "measured nearby"; fromModel -> "from forecast"; else -> null }) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Stepper("Average", wind, Modifier.weight(1f)) { wind = it; userEdited = true; fromModel = false }
-                    Stepper("Gust", gust, Modifier.weight(1f), startAt = (wind ?: 18) + 5) { gust = it; userEdited = true; fromModel = false }
+                    Stepper("Average", wind, Modifier.weight(1f)) { wind = it; userEdited = true; fromModel = false; windSource = "manual"; windDetail = "" }
+                    Stepper("Gust", gust, Modifier.weight(1f), startAt = (wind ?: 18) + 5) { gust = it; userEdited = true; fromModel = false; windSource = "manual"; windDetail = "" }
+                }
+                if (window != null) {
+                    stationWin?.let { w ->
+                        TextButton(onClick = { userEdited = false; useStation(w) }) {
+                            Text("Measured: ${w.wind.kn.roundToInt()} kn" + (w.wind.gustKn?.let { " gusting ${it.roundToInt()}" } ?: "") +
+                                " at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} away")
+                        }
+                    }
+                    modelWin?.let { w ->
+                        TextButton(onClick = { userEdited = false; useModel(w) }) {
+                            Text("Forecast for those hours: ${w.kn.roundToInt()} kn" + (w.gustKn?.let { " gusting ${it.roundToInt()}" } ?: ""))
+                        }
+                    }
+                    if (windDetail.isNotBlank()) Text(windDetail, style = MaterialTheme.typography.bodySmall)
+                    if (spot != null && stationLooked && stationWin == null) {
+                        Text("No weather station reported near this spot during the session.", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("N" to 0, "NE" to 45, "E" to 90, "SE" to 135, "S" to 180, "SW" to 225, "W" to 270, "NW" to 315).forEach { (l, d) ->
                         val selected = dir != null && compass(dir!!.toDouble()).let { it == l || (it.length == 3 && it.drop(1) == l) }
-                        FilterChip(selected, { dir = d; userEdited = true; fromModel = false }, { Text(l) })
+                        FilterChip(selected, { dir = d; userEdited = true; fromModel = false; windSource = "manual"; windDetail = "" }, { Text(l) })
                     }
                 }
-                if (measured?.windKn != null && daysAgo == 0) {
+                if (measured?.windKn != null && daysAgo == 0 && window == null) {
                     TextButton(onClick = {
                         wind = measured.windKn.roundToInt(); gust = measured.gustKn?.roundToInt(); dir = measured.dirDeg?.roundToInt() ?: dir
                         userEdited = true; fromModel = false
@@ -260,6 +398,8 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
                 }
                 Text(
                     when {
+                        window != null && windSource == "station" -> "Averaged from an airport station over your exact session time. Airports sit inland, so adjust it if the beach felt different."
+                        window != null && fromModel -> "No station close enough, so this is the forecast averaged over your session. A handheld meter or a beach station reading is better if you have one."
                         fromModel -> "Filled from the forecast for that hour. Change it to what you measured if you can: " +
                             "learned ranges are only as good as these numbers."
                         spot == null || forecast == null -> "Enter the wind you measured or saw on a local station."
@@ -295,10 +435,13 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit) {
                             dirDeg = dir,
                             power = power!!,
                             notes = notes.trim(),
-                            windSource = if (fromModel) "model" else "manual",
+                            windSource = if (window != null) windSource else if (fromModel) "model" else "manual",
                             board = board,
+                            endMs = window?.second,
+                            windDetail = if (window != null) windDetail else "",
                         )
                     )
+                    if (window != null) vm.discardSession()
                     onClose()
                 },
             ) { Text("Save session") }

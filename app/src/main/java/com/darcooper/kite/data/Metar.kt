@@ -47,6 +47,21 @@ object Metar {
             .filter { now - it.epochSec <= MAX_AGE_SEC }.take(60)
     }
 
+    /** Every report from one station over the last [hours], for averaging across a session. */
+    suspend fun history(stationId: String, hours: Int): List<com.darcooper.kite.domain.WindSample> = withContext(Dispatchers.IO) {
+        parseHistory(httpGet("https://aviationweather.gov/api/data/metar?ids=$stationId&hours=${hours.coerceIn(1, 72)}&format=json"))
+    }
+
+    fun parseHistory(body: String): List<com.darcooper.kite.domain.WindSample> {
+        if (body.isBlank()) return emptyList()
+        val root = Json.parseToJsonElement(body) as? JsonArray ?: return emptyList()
+        return root.mapNotNull { e ->
+            val o = e.jsonObject
+            val time = o["obsTime"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            com.darcooper.kite.domain.WindSample(time, num(o, "wspd") ?: return@mapNotNull null, num(o, "wgst"), num(o, "wdir"))
+        }.distinctBy { it.epochSec }.sortedBy { it.epochSec }
+    }
+
     fun parse(body: String, lat: Double, lon: Double): List<Observation> {
         if (body.isBlank()) return emptyList()
         val root = Json.parseToJsonElement(body) as? JsonArray ?: return emptyList()

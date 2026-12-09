@@ -72,6 +72,15 @@ Publishing a build: copy the APK to that repo as `kite.apk` and update `version.
 
 Every build is signed with `app/kite.keystore` so it installs over the previous one. Do not replace that file: a build signed with another key will not install without uninstalling first.
 
+### Timed sessions (0.8.0)
+
+Sessions > Start session (or "Start session here" on a spot page) when you launch, Stop and log when you land. The log screen then asks which kite you flew and how it felt, and fills in the wind for exactly that window:
+
+- from the nearest airport station when one within 30 km reported during the session (average, range and strongest gust of its readings), or
+- from the forecast averaged over those hours.
+
+Both are offered and either can be overridden with your own reading. Neither is the wind at the beach. Station-sourced sessions count 0.85 and forecast-sourced 0.6 against 1.0 for your own reading when kite ranges are learned; those weights are judgement calls. The running session is kept on disk, so closing the app does not lose it. The app does not track GPS during a session.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).
