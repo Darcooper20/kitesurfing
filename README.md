@@ -99,6 +99,10 @@ With the wind layer on and the slider at a future hour, the map's spot card show
 - **Coastal stations (Americas only).** NOAA National Data Buoy Center stations within 60 km are shown beside airport stations and used for session wind and the model check. Australia has no equivalent here: the Bureau of Meteorology's copyright notice prohibits automated extraction from its site, so the app does not read it.
 - **Wetsuit and storms.** The wetsuit guide steps up when the air is colder than the water and the wind is 15 kn or more (half the gap, up to 3 degrees: a judgement call). A ride window with a thunderstorm forecast within 3 hours either side says so.
 
+### Choosing the spot for a session (0.11.0)
+
+Logging a past session, finishing a timed one started without a spot, and starting a session all use the same chooser: search your spots (nearest first when the phone's position is known), or "Choose on the map" to tap a spot there. A place not yet in the app can be added on the map with the pin button and then chosen. Changing the spot on the log screen restarts that form, because the forecast and time zone belong to the spot.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).

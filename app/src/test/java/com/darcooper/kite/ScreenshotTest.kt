@@ -236,6 +236,29 @@ class ScreenshotTest {
         shot("model_check") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.ModelCheckCard(vm, spot) } }
     }
 
+    @Test fun spotPicker() {
+        val vm = vm()
+        shot("spot_picker") {
+            com.darcooper.kite.ui.StartSessionDialog(vm.startChoices(Int.MAX_VALUE), { vm.distanceTo(it) }, onPick = {}, onCancel = {},
+                title = "Where was the session?", onMap = {})
+        }
+    }
+
+    @Test fun logNoSpot() { val vm = vm(); shot("log_no_spot") { LogSessionScreen(vm, null, onClose = {}, onPickSpot = {}, onPickOnMap = {}) } }
+
+    @Test @Config(qualifiers = "w411dp-h300dp-420dpi")
+    fun peekChoose() {
+        val vm = vm()
+        shot("peek_choose") {
+            Box(Modifier.fillMaxSize()) {
+                com.darcooper.kite.ui.ChooseBanner("Tap a spot, then Use this spot. Not there? Add it with the pin button first.", {}, Modifier.padding(12.dp))
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                    SpotPeek(vm, vm.spots.first { it.id == spot.id }, {}, {}, {}, Modifier.padding(12.dp), chooseLabel = "Use this spot")
+                }
+            }
+        }
+    }
+
     @Test fun mapBadges() {
         File("build/shots").mkdirs()
         listOf(8 to 0, 18 to 220, 27 to 90, 36 to 310).forEach { (kn, dir) ->

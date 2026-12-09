@@ -89,16 +89,44 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
     // True while the log screen is finishing the timed session rather than logging a past one.
     var finishing by rememberSaveable { mutableStateOf(false) }
     val active = vm.active
+    // The map is open only to choose a spot: "log" for a past session, "finish" for the timed one being logged, "start" for a new one.
+    var mapChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    if (mapChoice != null) {
+        val why = mapChoice
+        BackHandler { mapChoice = null }
+        MapScreen(
+            vm, onOpenSpot = {},
+            onLogAt = { id ->
+                val s = vm.spots.firstOrNull { it.id == id }
+                when (why) {
+                    "log" -> loggingFor = id
+                    "finish" -> s?.let { vm.setActiveSpot(it) }
+                    else -> { vm.startSession(s); tab = Tab.SESSIONS }
+                }
+                mapChoice = null
+            },
+            chooseFor = "Tap a spot, then Use this spot. Not there? Add it with the pin button first.",
+            onChooseCancel = { mapChoice = null },
+        )
+        return
+    }
     if (finishing && active?.endMs != null) {
         BackHandler { finishing = false }
-        LogSessionScreen(vm, vm.spots.firstOrNull { it.id == active.spotId }, onClose = { finishing = false },
-            window = active.startMs to active.endMs, windowSpotName = active.spotName)
+        androidx.compose.runtime.key(active.spotId) {
+            LogSessionScreen(vm, vm.spots.firstOrNull { it.id == active.spotId }, onClose = { finishing = false },
+                window = active.startMs to active.endMs, windowSpotName = active.spotName,
+                onPickSpot = { vm.setActiveSpot(it) }, onPickOnMap = { mapChoice = "finish" })
+        }
         return
     }
     if (loggingFor != null) {
         val spot = vm.spots.firstOrNull { it.id == loggingFor }
         BackHandler { loggingFor = null }
-        LogSessionScreen(vm, spot, onClose = { loggingFor = null })
+        // A different spot means a different forecast and time zone, so the form starts again.
+        androidx.compose.runtime.key(loggingFor) {
+            LogSessionScreen(vm, spot, onClose = { loggingFor = null },
+                onPickSpot = { loggingFor = it.id }, onPickOnMap = { mapChoice = "log" })
+        }
         return
     }
     val movingSpot = movingSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
@@ -171,7 +199,7 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
             when (tab) {
                 Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it })
                 Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
-                Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" }, onFinish = { finishing = true })
+                Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" }, onFinish = { finishing = true }, onChooseOnMap = { mapChoice = "start" })
                 Tab.KITES -> KitesScreen(vm)
                 Tab.SETTINGS -> SettingsScreen(vm)
             }

@@ -1047,3 +1047,14 @@ class SpotOffsetTest {
         org.junit.Assert.assertFalse(com.darcooper.kite.domain.spotOffset(wild, "c") { it.stationKn }!!.usable)
     }
 }
+
+class SpotPickerTest {
+    @org.junit.Test fun searchMatchesEveryWordAnywhereInTheName() {
+        val spots = listOf("St Kilda West Beach", "Duck Point (Yanakie)", "Inverloch", "Point Henry").mapIndexed { i, n -> com.darcooper.kite.data.Spot("s$i", n, 0.0, 0.0) }
+        fun f(q: String) = com.darcooper.kite.ui.filterSpots(spots, q).map { it.name }
+        org.junit.Assert.assertEquals(4, f("  ").size)
+        org.junit.Assert.assertEquals(listOf("Duck Point (Yanakie)", "Point Henry"), f("point"))
+        org.junit.Assert.assertEquals(listOf("St Kilda West Beach"), f("kilda WEST"))
+        org.junit.Assert.assertTrue(f("torquay").isEmpty())
+    }
+}

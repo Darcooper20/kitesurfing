@@ -692,6 +692,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun discardSession() = putActive(null)
 
+    /** Sets or changes where the running or stopped session is, for one started without a spot. */
+    fun setActiveSpot(spot: Spot) { active?.let { putActive(it.copy(spotId = spot.id, spotName = spot.name)) } }
+
     /** Spots to offer when starting: nearest first when the phone's position is known, else favourites first. */
     fun startChoices(limit: Int = 8): List<Spot> =
         (if (myLocation != null) spots.sortedBy { distanceTo(it) ?: Double.MAX_VALUE }

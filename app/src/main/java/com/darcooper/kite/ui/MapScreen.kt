@@ -218,6 +218,9 @@ fun MapScreen(
     onPickCancel: () -> Unit = {},
     pickBearing: Boolean = false,
     onBearingPicked: (Int) -> Unit = {},
+    /** Set while the map is only being used to choose a spot: the text of the banner. Tapping a spot then offers one button, which calls [onLogAt]. */
+    chooseFor: String? = null,
+    onChooseCancel: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -609,6 +612,9 @@ fun MapScreen(
             }
         }
 
+        if (chooseFor != null && !picking) {
+            ChooseBanner(chooseFor, onChooseCancel, Modifier.align(Alignment.TopCenter).padding(top = 96.dp, start = 12.dp, end = 12.dp))
+        }
         val peek = peekId?.let { id -> spots.firstOrNull { it.id == id } }
         val bottom = Modifier.align(Alignment.BottomCenter).padding(12.dp)
         when {
@@ -620,6 +626,7 @@ fun MapScreen(
                 modifier = bottom,
                 hoursAhead = if (vm.windLayerOn) hoursAhead else 0,
                 forecast = if (vm.windLayerOn && hoursAhead > 0) nowSnapshot[peek.id] else null,
+                chooseLabel = if (chooseFor != null) "Use this spot" else null,
             )
             stationPeek != null -> StationPeek(stationPeek!!, onClose = { stationPeek = null }, modifier = bottom)
             markerPeek != null -> MarkerPeek(
@@ -853,6 +860,8 @@ fun SpotPeek(
     hoursAhead: Int = 0,
     /** The forecast for that hour, when [hoursAhead] is above 0. Null means the grid has nothing here. */
     forecast: NowWind? = null,
+    /** When set, the card offers this one button (calling [onLog]) instead of Forecast and Log session. */
+    chooseLabel: String? = null,
 ) {
     val future = hoursAhead > 0
     val w = if (future) forecast else vm.nowWind[spot.id]
@@ -897,8 +906,12 @@ fun SpotPeek(
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
             }
             Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("Forecast") }
-                OutlinedButton(onClick = onLog, modifier = Modifier.weight(1f)) { Text("Log session") }
+                if (chooseLabel != null) {
+                    Button(onClick = onLog, modifier = Modifier.weight(1f)) { Text(chooseLabel) }
+                } else {
+                    Button(onClick = onOpen, modifier = Modifier.weight(1f)) { Text("Forecast") }
+                    OutlinedButton(onClick = onLog, modifier = Modifier.weight(1f)) { Text("Log session") }
+                }
             }
         }
     }
@@ -1098,6 +1111,18 @@ fun RadarNote(epochSec: Long?, status: String?, modifier: Modifier = Modifier, n
  * the loaded area take the forecast for that hour; spots outside it keep no value rather than
  * showing the current wind against a future time.
  */
+/** Shown across the map while it is being used to choose a spot. */
+@Composable
+fun ChooseBanner(text: String, onCancel: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = 6.dp) {
+        Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
+            androidx.compose.material3.TextButton(onClick = onCancel) { Text("Cancel") }
+        }
+    }
+}
+
 /** "Forecast · Sat 14:00 (+26 h)": tells the reader the card is not showing the current wind. */
 fun peekTimeLabel(hoursAhead: Int, nowMs: Long = System.currentTimeMillis(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
     val t = java.time.Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L).atZone(zone)

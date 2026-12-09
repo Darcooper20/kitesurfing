@@ -35,6 +35,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -79,7 +80,7 @@ const val STATION_TRUST_KM = 30.0
 private val WHEN_FMT = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")
 
 @Composable
-fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = {}) {
+fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = {}, onChooseOnMap: () -> Unit = {}) {
     var choosing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
         if (vm.sessions.isEmpty() && vm.active == null) {
@@ -119,7 +120,8 @@ fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = 
         }
     }
     if (choosing) {
-        StartSessionDialog(vm.startChoices(), { vm.distanceTo(it) }, onPick = { vm.startSession(it); choosing = false }, onCancel = { choosing = false })
+        StartSessionDialog(vm.startChoices(Int.MAX_VALUE), { vm.distanceTo(it) }, onPick = { vm.startSession(it); choosing = false }, onCancel = { choosing = false },
+            onMap = { choosing = false; onChooseOnMap() })
     }
 }
 
@@ -155,24 +157,55 @@ fun ActiveSessionCard(
     }
 }
 
-/** Where are you launching? Nearest spots first when the phone's position is known. */
+/** Spots whose name contains every word typed, in the order given. Blank text keeps them all. */
+fun filterSpots(spots: List<Spot>, query: String): List<Spot> {
+    val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return if (words.isEmpty()) spots else spots.filter { s -> words.all { s.name.lowercase().contains(it) } }
+}
+
+/** Most rows the spot chooser shows at once. Typing narrows the list. */
+const val PICKER_ROWS = 30
+
+/**
+ * Choose a spot: search the ones you have, open the map to pick or add one, or carry on
+ * without. [choices] come nearest first when the phone's position is known.
+ */
 @Composable
-fun StartSessionDialog(choices: List<Spot>, distance: (Spot) -> Double?, onPick: (Spot?) -> Unit, onCancel: () -> Unit) {
+fun StartSessionDialog(
+    choices: List<Spot>, distance: (Spot) -> Double?, onPick: (Spot?) -> Unit, onCancel: () -> Unit,
+    title: String = "Start session at", onMap: (() -> Unit)? = null,
+) {
+    var query by remember { mutableStateOf("") }
+    val shown = filterSpots(choices, query)
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Start session at") },
+        title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                choices.forEach { s ->
+                if (choices.size > 8) {
+                    OutlinedTextField(query, { query = it }, label = { Text("Search your spots") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                if (onMap != null) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onMap).padding(vertical = 12.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Map, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Choose on the map", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                shown.take(PICKER_ROWS).forEach { s ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPick(s) }.padding(vertical = 12.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(s.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                         distance(s)?.let { Text(fmtKm(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     }
                 }
+                if (shown.isEmpty()) Text("No spot of yours matches. Choose on the map to find or add it.", Modifier.padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (shown.size > PICKER_ROWS) Text("${shown.size - PICKER_ROWS} more. Type to narrow the list.", Modifier.padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Somewhere else (no spot)", Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onPick(null) }.padding(vertical = 12.dp, horizontal = 4.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Without a spot the wind cannot be filled in for you. To start at a spot not listed, open it and tap Start session here.",
+                Text("Without a spot the wind cannot be filled in for you.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
@@ -239,7 +272,18 @@ private fun SessionRow(vm: MainViewModel, s: Session) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit, window: Pair<Long, Long>? = null, windowSpotName: String = "") {
+fun LogSessionScreen(
+    vm: MainViewModel, spot: Spot?, onClose: () -> Unit, window: Pair<Long, Long>? = null, windowSpotName: String = "",
+    /** Called with the spot chosen from the list. Null hides the chooser. */
+    onPickSpot: ((Spot) -> Unit)? = null,
+    onPickOnMap: (() -> Unit)? = null,
+) {
+    var pickingSpot by remember { mutableStateOf(false) }
+    if (pickingSpot && onPickSpot != null) {
+        StartSessionDialog(vm.startChoices(Int.MAX_VALUE), { vm.distanceTo(it) }, title = "Where was the session?",
+            onPick = { s -> pickingSpot = false; if (s != null) onPickSpot(s) }, onCancel = { pickingSpot = false },
+            onMap = onPickOnMap?.let { go -> { pickingSpot = false; go() } })
+    }
     // With a spot, times are in the spot's zone and wind can be prefilled from its forecast.
     LaunchedEffect(spot?.id) { spot?.let { vm.loadConditions(it); vm.loadObservations(it) } }
     val forecast = (spot?.let { vm.conditions[it.id] } as? LoadState.Ready)?.data?.forecast
@@ -329,10 +373,25 @@ fun LogSessionScreen(vm: MainViewModel, spot: Spot?, onClose: () -> Unit, window
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SectionCard("Where and when") {
-                OutlinedTextField(
-                    spotName, { spotName = it }, label = { Text("Spot") }, singleLine = true,
-                    readOnly = spot != null, modifier = Modifier.fillMaxWidth(),
-                )
+                if (onPickSpot != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text(spot?.name ?: "No spot chosen", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (spot == null) Text("Choose one so the wind can be filled in and the kite's range learned for that spot.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.OutlinedButton(onClick = { pickingSpot = true }) { Text(if (spot == null) "Choose spot" else "Change") }
+                    }
+                }
+                if (spot == null) {
+                    OutlinedTextField(
+                        spotName, { spotName = it }, label = { Text(if (onPickSpot != null) "Or just type a place name" else "Spot") }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (onPickSpot == null) {
+                    OutlinedTextField(spotName, { spotName = it }, label = { Text("Spot") }, singleLine = true, readOnly = true, modifier = Modifier.fillMaxWidth())
+                }
                 if (window != null) {
                     val clock = DateTimeFormatter.ofPattern("HH:mm")
                     fun at(ms: Long) = clock.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
