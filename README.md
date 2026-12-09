@@ -83,6 +83,10 @@ A session logged afterwards works the same way: pick the day (up to two days bac
 
 Both are offered and either can be overridden with your own reading. Neither is the wind at the beach. Station-sourced sessions count 0.85 and forecast-sourced 0.6 against 1.0 for your own reading when kite ranges are learned; those weights are judgement calls. The running session is kept on disk, so closing the app does not lose it. The app does not track GPS during a session.
 
+### Kite ranges per spot (0.9.0)
+
+A kite's range is learned from its sessions at one spot once there are 3 there; until then it uses sessions from every spot. The Kites tab has a spot filter, and spot pages, ride windows, the ranked list and the map card use the spot's own range automatically (marked with a dot on the spot page). Three sessions is the minimum for a fit, not enough for a trustworthy one: the confidence label still applies.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).

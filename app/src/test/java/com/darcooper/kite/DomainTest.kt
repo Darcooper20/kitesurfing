@@ -885,3 +885,40 @@ class TimedSessionTest {
         org.junit.Assert.assertTrue(w("manual") > w("station") && w("station") > w("model"))
     }
 }
+
+class SpotRangeTest {
+    private fun s(spot: String?, kn: Double, power: Int, board: String = "") =
+        com.darcooper.kite.data.Session(java.util.UUID.randomUUID().toString(), 1, spotId = spot, kiteId = "k", windKn = kn, power = power, board = board)
+    // Flat-water spot A: the 9 m works from lower wind. Choppy spot B: it needs about 6 kn more.
+    private val all = listOf(s("A", 14.0, -1), s("A", 18.0, 0), s("A", 22.0, 1), s("B", 20.0, -1), s("B", 24.0, 0), s("B", 28.0, 1), s("C", 30.0, 2))
+
+    @org.junit.Test fun aSpotWithEnoughSessionsGetsItsOwnRange() {
+        val a = com.darcooper.kite.domain.learnRange("k", all, spotId = "A")
+        val b = com.darcooper.kite.domain.learnRange("k", all, spotId = "B")
+        org.junit.Assert.assertTrue(a.atSpot && b.atSpot)
+        org.junit.Assert.assertEquals(3, a.sessions)
+        org.junit.Assert.assertEquals(18.0, a.sweetKn!!, 0.01); org.junit.Assert.assertEquals(24.0, b.sweetKn!!, 0.01)
+        // 21 kn: powered at A, underpowered at B.
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.predictedPower(a, 21.0)!! > 0)
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.predictedPower(b, 21.0)!! < 0)
+    }
+
+    @org.junit.Test fun tooFewSessionsAtASpotFallBackToEverySpot() {
+        val everywhere = com.darcooper.kite.domain.learnRange("k", all)
+        val c = com.darcooper.kite.domain.learnRange("k", all, spotId = "C")
+        org.junit.Assert.assertFalse(c.atSpot); org.junit.Assert.assertEquals(com.darcooper.kite.domain.KiteRange.Scope.ALL, c.scope)
+        org.junit.Assert.assertEquals(7, c.sessions); org.junit.Assert.assertEquals(everywhere.sweetKn!!, c.sweetKn!!, 1e-9)
+        org.junit.Assert.assertFalse(com.darcooper.kite.domain.learnRange("k", all, spotId = "nowhere").atSpot)
+    }
+
+    @org.junit.Test fun spotAndBoardNarrowTogetherThenRelax() {
+        val mixed = listOf(s("A", 14.0, -1, "Foil"), s("A", 18.0, 0, "Foil"), s("A", 22.0, 1, "Foil"), s("A", 26.0, 0, "Twintip"), s("B", 20.0, 0, "Twintip"), s("B", 24.0, 1, "Twintip"))
+        fun scope(board: String?, spot: String?) = com.darcooper.kite.domain.rangeSessions("k", mixed, board, spot).second
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.KiteRange.Scope.SPOT_BOARD, scope("Foil", "A"))
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.KiteRange.Scope.SPOT, scope("Twintip", "A"))     // 1 twintip session at A, 4 sessions at A
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.KiteRange.Scope.BOARD, scope("Twintip", "B"))    // 2 at B, 3 twintip overall
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.KiteRange.Scope.ALL, scope(null, "B"))
+        val ranked = com.darcooper.kite.domain.rankKites(listOf(com.darcooper.kite.data.Kite("k", "9 m", 9.0)), mixed, 18.0, "Foil", "A").single()
+        org.junit.Assert.assertTrue(ranked.range.atSpot); org.junit.Assert.assertEquals("Ideal", ranked.label)
+    }
+}

@@ -871,7 +871,7 @@ fun SpotPeek(vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Uni
                         vm.distanceTo(spot)?.let(::fmtKm),
                         rating?.label,
                         w?.speedKn?.let { kn ->
-                            rankKites(vm.kites, vm.sessions, kn).firstOrNull { it.score != null && it.score >= 50 }
+                            rankKites(vm.kites, vm.sessions, kn, spotId = spot.id).firstOrNull { it.score != null && it.score >= 50 }
                                 ?.let { "Take the ${it.kite.name}" }
                         },
                     )

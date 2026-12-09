@@ -149,7 +149,7 @@ fun SpotScreen(
                     Measured(vm, spot, state.data)
                     Windows(vm, spot, state.data)
                     ModelChips(vm, state.data)
-                    KiteSuggestions(vm, state.data)
+                    KiteSuggestions(vm, state.data, spot)
                     if (vm.active == null) {
                         Button(onClick = onStart, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Start session here") }
                         androidx.compose.material3.OutlinedButton(onClick = onLog, modifier = Modifier.fillMaxWidth()) {
@@ -354,7 +354,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                 Column(Modifier.weight(1f)) {
                     Text("${dayLabel(f.times[w.start])}, %02d:00 to %02d:00".format(hourOf(f.times[w.start]), (hourOf(f.times[w.end]) + 1) % 24),
                         fontWeight = FontWeight.SemiBold)
-                    val kite = rankKites(vm.kites, vm.sessions, w.avgKn).firstOrNull { (it.score ?: 0) >= 50 }
+                    val kite = rankKites(vm.kites, vm.sessions, w.avgKn, spotId = spot.id).firstOrNull { (it.score ?: 0) >= 50 }
                     Text(listOfNotNull("${w.hours} h", w.avgDir?.let { compass(it) }, w.rainNote, kite?.let { "take the ${it.kite.name}" }).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -380,20 +380,28 @@ private fun ModelChips(vm: MainViewModel, data: SpotConditions) {
 
 /** The quiver ranked for the current wind, from logged sessions. */
 @Composable
-private fun KiteSuggestions(vm: MainViewModel, data: SpotConditions) {
+private fun KiteSuggestions(vm: MainViewModel, data: SpotConditions, spot: Spot? = null) {
     val f = data.forecast
     val i = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis())
     val model = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull()
     val speed = model?.speedKn?.getOrNull(i) ?: return
     if (vm.kites.isEmpty()) return
     SectionCard("Your kites at ${fmtKn(speed)} ${Units.speed}") {
-        rankKites(vm.kites, vm.sessions, speed).forEach { k ->
+        val ranked = rankKites(vm.kites, vm.sessions, speed, spotId = spot?.id)
+        ranked.forEach { k ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(k.kite.name, Modifier.width(96.dp), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 ScoreBar(k.score, Modifier.weight(1f))
-                Text(k.label, Modifier.width(112.dp), style = MaterialTheme.typography.bodySmall,
+                Text(k.label + if (k.range.atSpot) " ●" else "", Modifier.width(112.dp), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
+        }
+        if (spot != null && ranked.any { it.score != null }) {
+            val n = ranked.count { it.range.atSpot }
+            Text(
+                if (n > 0) "● learned from your sessions at this spot. The rest use sessions from every spot until a kite has 3 here."
+                else "From your sessions at every spot. A kite gets its own range here after 3 sessions at this spot.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.darcooper.kite.ui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,6 +46,10 @@ fun KitesScreen(vm: MainViewModel) {
     var wind by rememberSaveable { mutableFloatStateOf(20f) }
     var board by rememberSaveable { mutableStateOf<String?>(null) }
     val boardsUsed = vm.sessions.map { it.board }.filter { it.isNotBlank() }.distinct()
+    var spotId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Spots with sessions, busiest first, named as they are now (or as logged if since deleted).
+    val spotsUsed = vm.sessions.filter { it.spotId != null }.groupBy { it.spotId!! }.entries.sortedByDescending { it.value.size }
+        .map { (id, ss) -> Triple(id, vm.spots.firstOrNull { it.id == id }?.name ?: ss.first().spotName.ifBlank { "Spot" }, ss.size) }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -71,14 +76,21 @@ fun KitesScreen(vm: MainViewModel) {
                     boardsUsed.forEach { b -> FilterChip(board == b, { board = b }, { Text(b) }) }
                 }
             }
-            rankKites(vm.kites, vm.sessions, wind.roundToInt().toDouble(), board).forEach { KiteCard(vm, it, wind, board) }
+            if (spotsUsed.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(spotId == null, { spotId = null }, { Text("All spots") })
+                    spotsUsed.forEach { (id, name, n) -> FilterChip(spotId == id, { spotId = id }, { Text("$name ($n)") }) }
+                }
+            }
+            rankKites(vm.kites, vm.sessions, wind.roundToInt().toDouble(), board, spotId).forEach { KiteCard(vm, it, wind, board, spotId) }
         }
         AddKite(vm)
         Text(
             "Bars show the usable range, the black tick is the ideal wind, and each dot is a logged session " +
                 "(blue underpowered, green ideal, red overpowered). With 3 or more sessions spread over at least 3 kn " +
                 "a line is fitted; before that the range is just the span of sessions that felt fine. The ± figure is " +
-                "the statistical error on the ideal wind and shrinks as sessions agree. Ranges are always in knots. It will shift " +
+                "the statistical error on the ideal wind and shrinks as sessions agree. Pick a spot to see a kite's range " +
+                "from sessions there alone, once it has 3; spot pages and ride suggestions use that range automatically. Ranges are always in knots. It will shift " +
                 "as you log more, and it is only as accurate as the wind numbers you record.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -87,12 +99,13 @@ fun KitesScreen(vm: MainViewModel) {
 }
 
 @Composable
-private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float, board: String? = null) {
+private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float, board: String? = null, spotId: String? = null) {
     val r = k.range
     val all = vm.sessions.filter { it.kiteId == k.kite.id }
-    // Mirrors learnRange: a board with too few sessions falls back to every session.
     val onBoard = board?.let { b -> all.filter { it.board == b } }
-    val mine = onBoard?.takeIf { it.size >= 3 } ?: all
+    // The same sessions the range was learned from, so the dots match the bar.
+    val mine = com.darcooper.kite.domain.rangeSessions(k.kite.id, vm.sessions, board, spotId).first
+    val here = spotId?.let { id -> all.count { it.spotId == id } }
     SectionCard(null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(k.kite.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -117,6 +130,12 @@ private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float, board: 
             },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (spotId != null && here != null) {
+            Text(
+                if (r.atSpot) "From this kite's $here sessions at this spot only."
+                else "Only $here session(s) with this kite at this spot, so this uses every spot. It needs 3.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+        }
         if (board != null && onBoard != null && onBoard.size < 3) {
             Text("Only ${onBoard.size} session(s) on a ${board.lowercase()}, so this uses all boards.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)

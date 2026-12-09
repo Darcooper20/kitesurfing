@@ -19,7 +19,14 @@ data class KiteRange(
     val method: Method,
     /** One standard error of the ideal wind, in knots, when a line was fitted to 4 or more sessions. */
     val plusMinusKn: Double? = null,
+    /** Which sessions the range was learned from. */
+    val scope: Scope = Scope.ALL,
 ) {
+    /** True when the range comes only from sessions at the spot that was asked for. */
+    val atSpot: Boolean get() = scope == Scope.SPOT || scope == Scope.SPOT_BOARD
+
+    enum class Scope { SPOT_BOARD, SPOT, BOARD, ALL }
+
     /** How far to trust the range. */
     val confidence: String get() = when {
         method != Method.FIT -> "Low"
@@ -32,7 +39,7 @@ data class KiteRange(
 }
 
 /** Sessions needed, with at least this spread of wind, before a line is fitted. */
-private const val MIN_FIT_SESSIONS = 3
+const val MIN_FIT_SESSIONS = 3
 private const val MIN_FIT_SPREAD_KN = 3.0
 
 /** Used when all good sessions sit at one wind speed, so no width can be measured yet. */
@@ -47,12 +54,31 @@ fun sessionWeight(s: Session): Double =
     (when (s.windSource) { "model" -> 0.6; "station" -> 0.85; else -> 1.0 }) * (if (s.gusty) 0.6 else 1.0)
 
 /**
- * Learns a kite's range. With [board] set, only sessions on that board are used, as long as
- * there are at least [MIN_FIT_SESSIONS] of them; otherwise every session counts.
+ * The sessions a kite's range is learned from. The narrowest group asked for that has at least
+ * [MIN_FIT_SESSIONS] wins: this spot on this board, then this spot, then this board, then
+ * everything. The same kite can need different wind at different spots (flat water against
+ * chop, steady wind against gusty), so a spot's own sessions are preferred once there are enough.
  */
-fun learnRange(kiteId: String, all: List<Session>, board: String? = null): KiteRange {
+fun rangeSessions(kiteId: String, all: List<Session>, board: String? = null, spotId: String? = null): Pair<List<Session>, KiteRange.Scope> {
     val mine = all.filter { it.kiteId == kiteId }
-    val s = board?.let { b -> mine.filter { it.board == b } }?.takeIf { it.size >= MIN_FIT_SESSIONS } ?: mine
+    val here = spotId?.let { id -> mine.filter { it.spotId == id } }
+    val hereOnBoard = if (here != null && board != null) here.filter { it.board == board } else null
+    val onBoard = board?.let { b -> mine.filter { it.board == b } }
+    return when {
+        hereOnBoard != null && hereOnBoard.size >= MIN_FIT_SESSIONS -> hereOnBoard to KiteRange.Scope.SPOT_BOARD
+        here != null && here.size >= MIN_FIT_SESSIONS -> here to KiteRange.Scope.SPOT
+        onBoard != null && onBoard.size >= MIN_FIT_SESSIONS -> onBoard to KiteRange.Scope.BOARD
+        else -> mine to KiteRange.Scope.ALL
+    }
+}
+
+/** Learns a kite's range from the sessions [rangeSessions] picks. */
+fun learnRange(kiteId: String, all: List<Session>, board: String? = null, spotId: String? = null): KiteRange {
+    val (s, scope) = rangeSessions(kiteId, all, board, spotId)
+    return fitRange(kiteId, s).copy(scope = scope)
+}
+
+private fun fitRange(kiteId: String, s: List<Session>): KiteRange {
     if (s.isEmpty()) return KiteRange(kiteId, 0, null, null, null, KiteRange.Method.INSUFFICIENT)
 
     // Preferred: least squares line power = a + b * wind. More wind must mean more power,
@@ -138,9 +164,9 @@ val powerChoices: List<Pair<Int, String>> = listOf(
 )
 
 /** Ranks the quiver for a wind speed, best first. Kites with no data sort last. */
-fun rankKites(kites: List<Kite>, sessions: List<Session>, windKn: Double, board: String? = null): List<KiteSuitability> =
+fun rankKites(kites: List<Kite>, sessions: List<Session>, windKn: Double, board: String? = null, spotId: String? = null): List<KiteSuitability> =
     kites.map { k ->
-        val r = learnRange(k.id, sessions, board)
+        val r = learnRange(k.id, sessions, board, spotId)
         val p = predictedPower(r, windKn)
         val score = p?.let { (100 - 50 * abs(it)).toInt().coerceIn(0, 100) }
         KiteSuitability(k, r, p, score, p?.let(::powerLabel) ?: "No sessions yet")

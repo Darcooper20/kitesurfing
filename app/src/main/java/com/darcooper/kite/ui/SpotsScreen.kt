@@ -199,7 +199,7 @@ private fun RankedRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, r
                             "%02d:00 to %02d:00".format(hourOf(rank.brief.times[w.start]), (hourOf(rank.brief.times[w.end]) + 1) % 24),
                             "${fmtKn(w.avgKn)} ${Units.speed}" + (w.avgDir?.let { " ${compass(it)}" } ?: ""),
                             w.rainNote,
-                            rankKites(vm.kites, vm.sessions, w.avgKn).firstOrNull { (it.score ?: 0) >= 50 }?.kite?.name,
+                            rankKites(vm.kites, vm.sessions, w.avgKn, spotId = spot.id).firstOrNull { (it.score ?: 0) >= 50 }?.kite?.name,
                             vm.distanceTo(spot)?.let(::fmtKm),
                         ).joinToString(" · ")
                     },
