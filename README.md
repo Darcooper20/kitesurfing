@@ -79,6 +79,8 @@ Sessions > Start session (or "Start session here" on a spot page) when you launc
 - from the nearest airport station when one within 30 km reported during the session (average, range and strongest gust of its readings), or
 - from the forecast averaged over those hours.
 
+A session logged afterwards works the same way: pick the day (up to two days back), the start time to the quarter hour and how long you were out, and the wind is looked up for that period.
+
 Both are offered and either can be overridden with your own reading. Neither is the wind at the beach. Station-sourced sessions count 0.85 and forecast-sourced 0.6 against 1.0 for your own reading when kite ranges are learned; those weights are judgement calls. The running session is kept on disk, so closing the app does not lose it. The app does not track GPS during a session.
 
 ## Build
