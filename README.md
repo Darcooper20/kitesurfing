@@ -66,7 +66,7 @@ Imported spots are marked approximate. The app does not fetch spot lists from WO
 
 ### Updating from inside the app (0.7.0)
 
-Kite checks a public releases repo (`darcooper20/kitesurfing-releases`) when it opens. If a newer build is there, a pill appears and More > App update offers "Update now", which downloads the build, checks its SHA-256 and opens Android's install prompt. Android always asks for confirmation; a sideloaded app cannot update silently.
+Kite checks the `releases` branch of this repo, which must stay public for that to work, when it opens. If a newer build is there, a pill appears and More > App update offers "Update now", which downloads the build, checks its SHA-256 and opens Android's install prompt. Android always asks for confirmation; a sideloaded app cannot update silently.
 
 Publishing a build: copy the APK to that repo as `kite.apk` and update `version.json` (`versionCode`, `versionName`, `sha256`, `sizeBytes`, `notes`).
 

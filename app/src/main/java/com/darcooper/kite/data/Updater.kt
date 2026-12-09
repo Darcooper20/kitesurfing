@@ -30,7 +30,7 @@ data class UpdateInfo(
  * outside the Play Store cannot update itself silently.
  */
 object Updater {
-    const val BASE = "https://raw.githubusercontent.com/darcooper20/kitesurfing-releases/main/"
+    const val BASE = "https://raw.githubusercontent.com/darcooper20/kitesurfing/releases/"
     private val json = Json { ignoreUnknownKeys = true }
 
     fun parse(body: String): UpdateInfo = json.decodeFromString(UpdateInfo.serializer(), body)
