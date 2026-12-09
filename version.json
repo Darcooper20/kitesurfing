@@ -1,0 +1,8 @@
+{
+  "versionCode": 26,
+  "versionName": "0.11.0",
+  "apk": "kite.apk",
+  "sha256": "1b36f0740d7c1c948f5876bf306f2d9b9748c39fb56068ffbefbc3cf23d50465",
+  "sizeBytes": 39080859,
+  "notes": "Choose the session's spot from a searchable list or on the map."
+}
