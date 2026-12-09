@@ -1,0 +1,8 @@
+{
+  "versionCode": 28,
+  "versionName": "0.13.0",
+  "apk": "kite.apk",
+  "sha256": "4a62155866d58ab84e16c714ef5d4076f9a363ca64f11dc1f8725cdcae61f035",
+  "sizeBytes": 39179163,
+  "notes": "Bureau of Meteorology stations for Australian spots. The chart now shows the forecast as it stood and can be tapped to read a time."
+}
