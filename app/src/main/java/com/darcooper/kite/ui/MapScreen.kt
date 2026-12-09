@@ -618,6 +618,8 @@ fun MapScreen(
                 onLog = { onLogAt(peek.id) },
                 onClose = { peekId = null },
                 modifier = bottom,
+                hoursAhead = if (vm.windLayerOn) hoursAhead else 0,
+                forecast = if (vm.windLayerOn && hoursAhead > 0) nowSnapshot[peek.id] else null,
             )
             stationPeek != null -> StationPeek(stationPeek!!, onClose = { stationPeek = null }, modifier = bottom)
             markerPeek != null -> MarkerPeek(
@@ -845,8 +847,15 @@ fun BearingOverlay(
 
 /** Summary card shown over the map when a spot is tapped. */
 @Composable
-fun SpotPeek(vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
-    val w = vm.nowWind[spot.id]
+fun SpotPeek(
+    vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier,
+    /** Hours ahead the card describes. 0 means the current wind. */
+    hoursAhead: Int = 0,
+    /** The forecast for that hour, when [hoursAhead] is above 0. Null means the grid has nothing here. */
+    forecast: NowWind? = null,
+) {
+    val future = hoursAhead > 0
+    val w = if (future) forecast else vm.nowWind[spot.id]
     Surface(
         modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -861,8 +870,12 @@ fun SpotPeek(vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Uni
                 Column(Modifier.weight(1f)) {
                     Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (future) {
+                        Text(peekTimeLabel(hoursAhead), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                     Text(
-                        if (w?.speedKn == null) "Loading wind…"
+                        if (w?.speedKn == null) (if (future) "No forecast here for this hour yet" else "Loading wind…")
                         else "${fmtKn(w.speedKn)} ${Units.speed}, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { " · ${compass(it)}" } ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -1085,6 +1098,12 @@ fun RadarNote(epochSec: Long?, status: String?, modifier: Modifier = Modifier, n
  * the loaded area take the forecast for that hour; spots outside it keep no value rather than
  * showing the current wind against a future time.
  */
+/** "Forecast · Sat 14:00 (+26 h)": tells the reader the card is not showing the current wind. */
+fun peekTimeLabel(hoursAhead: Int, nowMs: Long = System.currentTimeMillis(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+    val t = java.time.Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L).atZone(zone)
+    return "Forecast · ${java.time.format.DateTimeFormatter.ofPattern("EEE HH:00", java.util.Locale.ENGLISH).format(t)} (+$hoursAhead h)"
+}
+
 fun badgeWinds(now: Map<String, NowWind>, spots: List<Spot>, probe: ((Double, Double) -> MainViewModel.Probe?)?): Map<String, NowWind> {
     if (probe == null) return now
     return spots.mapNotNull { s -> probe(s.lat, s.lon)?.let { s.id to NowWind(it.speedKn, it.gustKn, it.dirDeg, 0) } }.toMap()

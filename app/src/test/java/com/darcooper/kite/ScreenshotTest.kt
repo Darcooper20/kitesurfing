@@ -211,6 +211,17 @@ class ScreenshotTest {
         }
     }
 
+    @Test @Config(qualifiers = "w411dp-h300dp-420dpi")
+    fun peekForecast() {
+        val vm = vm()
+        shot("peek_forecast") {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                SpotPeek(vm, vm.spots.first { it.id == spot.id }, {}, {}, {}, Modifier.padding(12.dp),
+                    hoursAhead = 26, forecast = com.darcooper.kite.data.NowWind(24.0, 31.0, 200.0, 0))
+            }
+        }
+    }
+
     @Test fun mapBadges() {
         File("build/shots").mkdirs()
         listOf(8 to 0, 18 to 220, 27 to 90, 36 to 310).forEach { (kn, dir) ->

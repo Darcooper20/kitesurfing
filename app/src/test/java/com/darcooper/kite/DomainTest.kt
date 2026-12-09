@@ -828,6 +828,12 @@ class BadgeForecastTest {
         org.junit.Assert.assertEquals(24.0, f["a"]!!.speedKn!!, 1e-9); org.junit.Assert.assertEquals(200.0, f["a"]!!.dirDeg!!, 1e-9)
         org.junit.Assert.assertNull(f["b"])
     }
+
+    @org.junit.Test fun cardNamesTheForecastHour() {
+        // 2026-12-09 00:30 UTC plus 26 h is Thursday 02:30 UTC.
+        val now = java.time.Instant.parse("2026-12-09T00:30:00Z").toEpochMilli()
+        org.junit.Assert.assertEquals("Forecast · Thu 02:00 (+26 h)", com.darcooper.kite.ui.peekTimeLabel(26, now, java.time.ZoneOffset.UTC))
+    }
 }
 
 class TimedSessionTest {

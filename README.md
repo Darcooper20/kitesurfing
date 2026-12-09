@@ -87,6 +87,10 @@ Both are offered and either can be overridden with your own reading. Neither is 
 
 A kite's range is learned from its sessions at one spot once there are 3 there; until then it uses sessions from every spot. The Kites tab has a spot filter, and spot pages, ride windows, the ranked list and the map card use the spot's own range automatically (marked with a dot on the spot page). Three sessions is the minimum for a fit, not enough for a trustworthy one: the confidence label still applies.
 
+### Spot card follows the slider (0.9.1)
+
+With the wind layer on and the slider at a future hour, the map's spot card shows the forecast for that hour (speed, gusts, direction, shore rating and kite pick), labelled with the time. At Now, or with the wind layer off, it shows the current wind as before.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).

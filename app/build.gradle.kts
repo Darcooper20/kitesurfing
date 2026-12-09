@@ -19,8 +19,8 @@ android {
         applicationId = "com.darcooper.kite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.9.0"
+        versionCode = 22
+        versionName = "0.9.1"
         // Phones only: leaving out emulator (x86) libraries roughly halves the download.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
