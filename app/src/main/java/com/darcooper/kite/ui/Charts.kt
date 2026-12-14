@@ -491,3 +491,59 @@ fun ScoreBar(score: Int?, modifier: Modifier = Modifier) {
     }
 }
 
+
+/**
+ * Forecast against measured wind across [startSec]..[endSec]: the forecast as a bright line that
+ * runs on past now, the station as a paler line that stops at its last report, and its gusts as dots.
+ */
+@Composable
+fun WindCompareChart(
+    forecast: List<com.darcooper.kite.domain.WindSample>, actual: List<com.darcooper.kite.domain.WindSample>,
+    startSec: Long, endSec: Long, nowSec: Long, utcOffsetSec: Int, modifier: Modifier = Modifier,
+) {
+    val f = forecast.filter { it.epochSec in startSec..endSec }
+    val a = actual.filter { it.epochSec in startSec..endSec }
+    val top = (((f.map { it.kn } + a.map { it.gustKn ?: it.kn }).maxOrNull() ?: 20.0) / 10).let { kotlin.math.ceil(it + 0.2) * 10 }.coerceAtLeast(20.0)
+    val forecastColor = Color(0xFF29B6F6)
+    val actualColor = Color(0xFFB0BEC5)
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    val grid = MaterialTheme.colorScheme.outlineVariant
+    val nowColor = MaterialTheme.colorScheme.tertiary
+    Canvas(modifier.fillMaxWidth().height(190.dp)) {
+        val padLeft = 30.dp.toPx(); val padBottom = 22.dp.toPx(); val padTop = 8.dp.toPx()
+        val w = size.width - padLeft; val h = size.height - padTop - padBottom
+        fun x(t: Long) = padLeft + ((t - startSec).toDouble() / (endSec - startSec) * w).toFloat()
+        fun y(kn: Double) = (padTop + h - kn / top * h).toFloat()
+        val axis = textPaint(dim.toArgb(), 10.dp.toPx())
+        var kn = 0.0
+        while (kn <= top) {
+            drawLine(grid, Offset(padLeft, y(kn)), Offset(size.width, y(kn)))
+            drawLabel("%.0f".format(kn), 14.dp.toPx(), y(kn) + 4.dp.toPx(), axis)
+            kn += 10
+        }
+        // A tick every 6 hours on one day, at midnight and midday on longer spans.
+        val step = if (endSec - startSec <= 86_400) 6 else 12
+        var t = startSec
+        while (t <= endSec) {
+            val hr = (Math.floorMod(t + utcOffsetSec, 86_400L) / 3600).toInt()
+            if (hr % step == 0 && t > startSec && t < endSec) {
+                drawLine(grid, Offset(x(t), padTop), Offset(x(t), padTop + h), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
+                val label = if (hr == 0) java.time.Instant.ofEpochSecond(t).atOffset(java.time.ZoneOffset.ofTotalSeconds(utcOffsetSec)).dayOfWeek
+                    .getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH) else "%02d".format(hr)
+                drawLabel(label, x(t), size.height - 6.dp.toPx(), axis)
+            }
+            t += 3600
+        }
+        if (nowSec in startSec..endSec) drawLine(nowColor, Offset(x(nowSec), padTop), Offset(x(nowSec), padTop + h), strokeWidth = 1.5.dp.toPx())
+        fun line(pts: List<com.darcooper.kite.domain.WindSample>, color: Color, width: Float) {
+            if (pts.size < 2) return
+            val p = Path()
+            // A gap of more than 2 hours between reports is left open rather than bridged.
+            pts.forEachIndexed { n, s -> if (n == 0 || s.epochSec - pts[n - 1].epochSec > 7200) p.moveTo(x(s.epochSec), y(s.kn)) else p.lineTo(x(s.epochSec), y(s.kn)) }
+            drawPath(p, color, style = Stroke(width, cap = StrokeCap.Round))
+        }
+        a.forEach { s -> s.gustKn?.let { drawCircle(actualColor.copy(alpha = 0.55f), 1.6.dp.toPx(), Offset(x(s.epochSec), y(it))) } }
+        line(a, actualColor, 2.dp.toPx())
+        line(f, forecastColor, 2.8.dp.toPx())
+    }
+}

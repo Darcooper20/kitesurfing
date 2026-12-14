@@ -78,3 +78,22 @@ fun spotOffset(sessions: List<Session>, spotId: String?, ref: (Session) -> Doubl
     val mean = d.average()
     return SpotOffset(d.size, mean, kotlin.math.sqrt(d.sumOf { (it - mean) * (it - mean) } / d.size))
 }
+
+/** How the station and the forecast compared over the hours both cover, up to now. */
+data class CompareSummary(val hours: Int, val actualKn: Double, val forecastKn: Double) {
+    val diffKn: Double get() = actualKn - forecastKn
+}
+
+/**
+ * Averages of the station and of the forecast over the whole hours from [startSec] to [nowSec]
+ * that have both. Null with fewer than 2 such hours.
+ */
+fun compareSummary(forecast: List<WindSample>, actual: List<WindSample>, startSec: Long, nowSec: Long): CompareSummary? {
+    val o = hourlyObs(actual)
+    val pairs = forecast.filter { it.epochSec in startSec..nowSec }.mapNotNull { f -> o[f.epochSec / 3600]?.let { f.kn to it.first } }
+    if (pairs.size < 2) return null
+    return CompareSummary(pairs.size, pairs.map { it.second }.average(), pairs.map { it.first }.average())
+}
+
+/** Local midnight at or before [nowSec], as epoch seconds, for a place [utcOffsetSec] from UTC. */
+fun localDayStart(nowSec: Long, utcOffsetSec: Int): Long = Math.floorDiv(nowSec + utcOffsetSec, 86_400L) * 86_400L - utcOffsetSec

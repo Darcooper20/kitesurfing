@@ -259,6 +259,25 @@ class ScreenshotTest {
         }
     }
 
+    @Test @Config(qualifiers = "w411dp-h520dp-420dpi")
+    fun windCompare() {
+        val vm = vm()
+        val data = (vm.conditions[spot.id] as LoadState.Ready).data
+        // 18:50 local today, with a station that ran a few knots under the forecast and reported every 10 minutes.
+        val offset = data.forecast.utcOffsetSec
+        val day = com.darcooper.kite.domain.localDayStart(System.currentTimeMillis() / 1000, offset)
+        val now = day + 18 * 3600 + 50 * 60
+        val samples = (0..(18 * 6 + 5)).map { n ->
+            val t = day + n * 600L
+            val h = n / 6.0
+            val kn = 7 + 7 * maxOf(0.0, sin(PI * (h - 9) / 12.0)) + 1.5 * sin(n * 1.7)
+            com.darcooper.kite.domain.WindSample(t, kn, kn * 1.3 + 1, 220.0)
+        }
+        vm.setStationHistoryForTest(spot.id, MainViewModel.StationHistory(
+            com.darcooper.kite.data.Observation("YMEN", "Essendon Arpt", -37.728, 144.902, now, 10.0, 13.0, 225.0, 21.0, 15.9), samples))
+        shot("wind_chart") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.ActualVsForecastCard(vm, spot, data, nowMs = now * 1000) } }
+    }
+
     @Test fun mapBadges() {
         File("build/shots").mkdirs()
         listOf(8 to 0, 18 to 220, 27 to 90, 36 to 310).forEach { (kn, dir) ->

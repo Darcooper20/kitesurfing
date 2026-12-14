@@ -109,7 +109,7 @@ fun SpotScreen(
                             tint = if (fav) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = { vm.loadConditions(spot, force = true); vm.loadObservations(spot, force = true) }) { Icon(Icons.Filled.Refresh, "Refresh") }
+                    IconButton(onClick = { vm.loadConditions(spot, force = true); vm.loadObservations(spot, force = true); vm.loadStationHistory(spot, force = true) }) { Icon(Icons.Filled.Refresh, "Refresh") }
                     IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, "Edit spot") }
                 },
             )
@@ -146,6 +146,7 @@ fun SpotScreen(
                         )
                     }
                     Hero(vm, spot, state.data)
+                    ActualVsForecastCard(vm, spot, state.data)
                     Measured(vm, spot, state.data)
                     ModelCheckCard(vm, spot)
                     Windows(vm, spot, state.data)
@@ -340,6 +341,60 @@ private fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                 } ?: ""),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/**
+ * The standard forecast view: the wind forecast for today and up to 4 days after as a line, with
+ * the wind measured at the nearest station drawn over it as far as now.
+ */
+@Composable
+fun ActualVsForecastCard(vm: MainViewModel, spot: Spot, data: SpotConditions, nowMs: Long = System.currentTimeMillis()) {
+    val obs = vm.observations[spot.id]
+    androidx.compose.runtime.LaunchedEffect(spot.id, obs?.firstOrNull()?.stationId) { if (!obs.isNullOrEmpty()) vm.loadStationHistory(spot) }
+    val hist = vm.stationHistory[spot.id]
+    val f = data.forecast
+    val model = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull() ?: return
+    var days by remember { mutableStateOf(1) }
+    val nowSec = nowMs / 1000
+    val startSec = com.darcooper.kite.domain.localDayStart(nowSec, f.utcOffsetSec)
+    val endSec = startSec + days * 86_400L
+    val forecast = com.darcooper.kite.domain.forecastSamples(f.times, f.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg)
+    SectionCard("Wind: forecast and actual", trailing = model.model.label) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(1 to "1-Day", 3 to "3-Day", 5 to "5-Day").forEach { (d, label) -> FilterChip(days == d, { days = d }, { Text(label) }) }
+        }
+        WindCompareChart(forecast, hist?.samples ?: emptyList(), startSec, endSec, nowSec, f.utcOffsetSec)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            LegendDot(Color(0xFF29B6F6), "Forecast at the spot")
+            LegendDot(Color(0xFFB0BEC5), "Measured (dots: gusts)")
+        }
+        if (hist == null) {
+            Text(if (obs == null) "Looking for a weather station nearby to draw the measured wind." else if (obs.isEmpty()) "No weather station is reporting near this spot, so only the forecast is drawn." else "Loading the station's readings…",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            return@SectionCard
+        }
+        val sum = com.darcooper.kite.domain.compareSummary(forecast, hist.samples, startSec, nowSec)
+        val last = hist.samples.lastOrNull()
+        Text(
+            "Measured at ${hist.station.stationName}, ${fmtKm(hist.station.distanceKm)} from the spot" +
+                (last?.let { ", last report ${fmtAge(nowMs - it.epochSec * 1000)}" } ?: "") + ". " +
+                (sum?.let {
+                    val d = kotlin.math.abs(it.diffKn)
+                    "So far today (${it.hours} h) the station averaged ${fmtOne(knTo(it.actualKn, Units.speed))} ${Units.speed} against a forecast of ${fmtOne(knTo(it.forecastKn, Units.speed))}" +
+                        (if (d < 1) ", about the same." else ", ${fmtOne(knTo(d, Units.speed))} ${if (it.diffKn > 0) "above" else "below"} it.")
+                } ?: "Not enough reports today to compare yet.") +
+                " The station is not on the beach, so part of any gap is the distance, not the forecast.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun LegendDot(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        androidx.compose.foundation.Canvas(Modifier.width(14.dp).height(4.dp)) { drawRect(color) }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

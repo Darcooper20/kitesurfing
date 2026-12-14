@@ -1058,3 +1058,27 @@ class SpotPickerTest {
         org.junit.Assert.assertTrue(f("torquay").isEmpty())
     }
 }
+
+class CompareTest {
+    private fun s(sec: Long, kn: Double) = com.darcooper.kite.domain.WindSample(sec, kn, null, null)
+
+    @org.junit.Test fun averagesOnlyHoursBothHaveUpToNow() {
+        val forecast = (0L..10).map { s(it * 3600, 18.0) }
+        // Station reports for hours 2 to 5 only, two an hour.
+        val actual = (2L..5).flatMap { listOf(s(it * 3600 - 600, 12.0), s(it * 3600 + 600, 14.0)) }
+        val c = com.darcooper.kite.domain.compareSummary(forecast, actual, 0, 4 * 3600)!!   // now is hour 4
+        org.junit.Assert.assertEquals(3, c.hours)
+        org.junit.Assert.assertEquals(13.0, c.actualKn, 1e-9); org.junit.Assert.assertEquals(18.0, c.forecastKn, 1e-9)
+        org.junit.Assert.assertEquals(-5.0, c.diffKn, 1e-9)
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.compareSummary(forecast, actual, 0, 2 * 3600))   // one hour is not enough
+    }
+
+    @org.junit.Test fun localMidnight() {
+        // 2026-12-14 08:00 UTC is 19:00 in Melbourne (UTC+11); local midnight was 13:00 UTC the day before.
+        val now = java.time.Instant.parse("2026-12-14T08:00:00Z").epochSecond
+        org.junit.Assert.assertEquals(java.time.Instant.parse("2026-12-13T13:00:00Z").epochSecond, com.darcooper.kite.domain.localDayStart(now, 11 * 3600))
+        // West of Greenwich: 01:00 UTC is still the previous local day at UTC-4.
+        val early = java.time.Instant.parse("2026-12-14T01:00:00Z").epochSecond
+        org.junit.Assert.assertEquals(java.time.Instant.parse("2026-12-13T04:00:00Z").epochSecond, com.darcooper.kite.domain.localDayStart(early, -4 * 3600))
+    }
+}

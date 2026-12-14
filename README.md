@@ -103,6 +103,10 @@ With the wind layer on and the slider at a future hour, the map's spot card show
 
 Logging a past session, finishing a timed one started without a spot, and starting a session all use the same chooser: search your spots (nearest first when the phone's position is known), or "Choose on the map" to tap a spot there. A place not yet in the app can be added on the map with the pin button and then chosen. Changing the spot on the log screen restarts that form, because the forecast and time zone belong to the spot.
 
+### Forecast and actual chart (0.12.0)
+
+The spot page now leads with a line chart of the wind forecast for 1, 3 or 5 days from this morning, with the wind measured at the nearest station drawn over it up to now (gusts as dots) and a line marking the present. A sentence under it gives the station's average against the forecast for today so far. The forecast is for the spot and the measurement is from the station, which in Australia is an airport and can be tens of km away, so the gap between the lines is partly distance. The hourly table is still further down the page.
+
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).

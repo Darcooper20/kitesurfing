@@ -126,6 +126,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The nearest station and its reports over the last 3 days, per spot id, for the actual vs forecast chart. */
+    class StationHistory(val station: Observation, val samples: List<com.darcooper.kite.domain.WindSample>)
+    val stationHistory = mutableStateMapOf<String, StationHistory>()
+    private val historyAt = HashMap<String, Long>()
+
+    fun loadStationHistory(spot: Spot, force: Boolean = false) {
+        val t = System.currentTimeMillis()
+        if (!force && t - (historyAt[spot.id] ?: 0) < OBS_CACHE_MS) return
+        historyAt[spot.id] = t
+        viewModelScope.launch {
+            runCatching {
+                val station = (observations[spot.id]?.firstOrNull() ?: com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon).firstOrNull()) ?: return@runCatching null
+                StationHistory(station, com.darcooper.kite.data.Ndbc.historyOf(station.stationId, 74))
+            }.onSuccess { if (it != null) stationHistory[spot.id] = it }.onFailure { historyAt.remove(spot.id) }
+        }
+    }
+    fun setStationHistoryForTest(spotId: String, h: StationHistory) { stationHistory[spotId] = h; historyAt[spotId] = System.currentTimeMillis() }
+
     /** How the models did against the nearest station over the last week, per spot id. */
     class ModelCheckResult(val station: Observation, val checks: List<com.darcooper.kite.domain.ModelCheck>, val obsHours: Int)
     val modelChecks = mutableStateMapOf<String, ModelCheckResult>()
