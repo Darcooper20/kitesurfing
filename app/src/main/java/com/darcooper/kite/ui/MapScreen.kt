@@ -1016,10 +1016,10 @@ fun StationPeek(o: com.darcooper.kite.data.Observation, onClose: () -> Unit, mod
             WindBadge(o.windKn, o.dirDeg, 52.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("${o.stationName} (${o.stationId})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                Text(o.stationName + (if (stationSource(o.stationId) == o.stationId) " (${o.stationId})" else ""), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${fmtKn(o.windKn)} ${Units.speed}" + (o.gustKn?.let { ", gusts ${fmtKn(it)}" } ?: "") + (o.dirDeg?.let { " · ${compass(it)}" } ?: " · variable"))
-                Text("Measured ${fmtAge(System.currentTimeMillis() - o.epochSec * 1000)}" + (o.tempC?.let { " · ${fmtTemp(it)} °${Units.temp}" } ?: "") + " · airport station",
+                Text("Measured ${fmtAge(System.currentTimeMillis() - o.epochSec * 1000)}" + (o.tempC?.let { " · ${fmtTemp(it)} °${Units.temp}" } ?: "") + " · ${stationKind(o.stationId)}",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }

@@ -79,6 +79,21 @@ fun spotOffset(sessions: List<Session>, spotId: String?, ref: (Session) -> Doubl
     return SpotOffset(d.size, mean, kotlin.math.sqrt(d.sumOf { (it - mean) * (it - mean) } / d.size))
 }
 
+/**
+ * The station reading of a session, for [spotOffset], counted only when it was taken at
+ * [stationId]: an offset learned against an airport says nothing about a pier station.
+ * Sessions saved before station ids were kept were measured at airports or NOAA buoys, so they
+ * count for those and not for a Bureau of Meteorology station.
+ */
+fun stationRef(stationId: String?): (Session) -> Double? = { s ->
+    when {
+        stationId == null -> null
+        s.stationId == stationId -> s.stationKn
+        s.stationId == null && !stationId.startsWith("BOM:") -> s.stationKn
+        else -> null
+    }
+}
+
 /** How the station and the forecast compared over the hours both cover, up to now. */
 data class CompareSummary(val hours: Int, val actualKn: Double, val forecastKn: Double) {
     val diffKn: Double get() = actualKn - forecastKn

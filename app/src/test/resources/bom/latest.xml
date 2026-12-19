@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Made-up readings in the layout of the Bureau of Meteorology state observation files (IDx60920.xml). Not Bureau data. -->
+<product xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="v1.7.1" xsi:noNamespaceSchemaLocation="http://www.bom.gov.au/schema/v1.7/product.xsd">
+  <amoc>
+    <source><sender>Test fixture</sender><region>Victoria</region><office>TEST</office><copyright>none</copyright></source>
+    <identifier>IDV60920</identifier>
+    <issue-time-utc>2026-12-19T04:41:38+00:00</issue-time-utc>
+    <issue-time-local tz="EDT">2026-12-19T15:41:38+11:00</issue-time-local>
+    <status>O</status>
+  </amoc>
+  <observations>
+    <station wmo-id="99991" bom-id="099001" tz="Australia/Melbourne" stn-name="TESTVILLE HARBOUR" stn-height="6.00" type="AWS" lat="-37.8640" lon="144.9639" forecast-district-id="VIC_PW007" description="Testville Harbour">
+      <period index="0" time-utc="2026-12-19T04:30:00+00:00" time-local="2026-12-19T15:30:00+11:00" wind-src="OMD">
+        <level index="0" type="surface">
+          <element units="Celsius" type="apparent_temp">17.2</element>
+          <element units="Celsius" type="delta_t">4.1</element>
+          <element units="km/h" type="gust_kmh">44</element>
+          <element units="knots" type="wind_gust_spd">24</element>
+          <element units="Celsius" type="air_temperature">21.3</element>
+          <element units="Celsius" type="dew_point">12.0</element>
+          <element units="hPa" type="pres">1012.1</element>
+          <element units="%" type="rel-humidity">55</element>
+          <element type="wind_dir">SSW</element>
+          <element units="deg" type="wind_dir_deg">203</element>
+          <element units="km/h" type="wind_spd_kmh">33</element>
+          <element units="knots" type="wind_spd">18</element>
+          <element start-time-local="2026-12-19T09:00:00+11:00" end-time-local="2026-12-19T15:30:00+11:00" duration="390" start-time-utc="2026-12-18T22:00:00+00:00" end-time-utc="2026-12-19T04:30:00+00:00" units="mm" type="rainfall">0.0</element>
+          <element units="Celsius" type="maximum_air_temperature" time-utc="2026-12-19T02:10:00+00:00" time-local="2026-12-19T13:10:00+11:00">23.9</element>
+          <element units="knots" type="maximum_gust_spd" time-utc="2026-12-19T03:12:00+00:00" time-local="2026-12-19T14:12:00+11:00">31</element>
+          <element units="km/h" type="maximum_gust_kmh" time-utc="2026-12-19T03:12:00+00:00" time-local="2026-12-19T14:12:00+11:00">57</element>
+          <element type="maximum_gust_dir" time-utc="2026-12-19T03:12:00+00:00" time-local="2026-12-19T14:12:00+11:00">SW</element>
+        </level>
+      </period>
+    </station>
+    <station wmo-id="99992" bom-id="099002" tz="Australia/Melbourne" stn-name="STILLWATER AIRPORT" stn-height="113.40" type="AWS" lat="-37.6700" lon="144.8300" forecast-district-id="VIC_PW007" description="Stillwater Airport">
+      <period index="0" time-utc="2026-12-19T04:30:00+00:00" time-local="2026-12-19T15:30:00+11:00" wind-src="OMD">
+        <level index="0" type="surface">
+          <element units="knots" type="wind_gust_spd">0</element>
+          <element units="Celsius" type="air_temperature">24.0</element>
+          <element type="wind_dir">CALM</element>
+          <element units="deg" type="wind_dir_deg">0</element>
+          <element units="km/h" type="wind_spd_kmh">0</element>
+          <element units="knots" type="wind_spd">0</element>
+        </level>
+      </period>
+    </station>
+    <station wmo-id="99993" bom-id="099003" tz="Australia/Melbourne" stn-name="RAIN GAUGE ONLY" stn-height="20.00" type="AWS" lat="-37.9000" lon="145.0000" forecast-district-id="VIC_PW007" description="Rain Gauge Only">
+      <period index="0" time-utc="2026-12-19T04:30:00+00:00" time-local="2026-12-19T15:30:00+11:00">
+        <level index="0" type="surface">
+          <element units="Celsius" type="air_temperature">22.0</element>
+          <element start-time-utc="2026-12-18T22:00:00+00:00" end-time-utc="2026-12-19T04:30:00+00:00" units="mm" type="rainfall">1.2</element>
+        </level>
+      </period>
+    </station>
+    <station wmo-id="99994" bom-id="099004" tz="Australia/Melbourne" stn-name="METRIC POINT" stn-height="3.00" type="AWS" lat="-38.1000" lon="144.6000" forecast-district-id="VIC_PW007">
+      <period index="0" time-local="2026-12-19T15:20:00+11:00">
+        <level index="0" type="surface">
+          <element units="km/h" type="gust_kmh">54</element>
+          <element type="wind_dir">W</element>
+          <element units="km/h" type="wind_spd_kmh">37</element>
+        </level>
+      </period>
+    </station>
+    <station bom-id="099005" tz="Australia/Melbourne" stn-name="NO WMO NUMBER" stn-height="3.00" type="AWS" lat="-38.3000" lon="144.7000" description="No Wmo Number">
+      <period index="0" time-utc="2026-12-19T04:30:00+00:00">
+        <level index="0" type="surface">
+          <element type="wind_dir">N</element>
+          <element units="deg" type="wind_dir_deg">360</element>
+          <element units="knots" type="wind_spd">9</element>
+        </level>
+      </period>
+    </station>
+    <station wmo-id="99996" bom-id="099006" stn-name="NOWHERE" description="Nowhere">
+      <period index="0" time-utc="2026-12-19T04:30:00+00:00">
+        <level index="0" type="surface">
+          <element units="knots" type="wind_spd">12</element>
+        </level>
+      </period>
+    </station>
+  </observations>
+</product>

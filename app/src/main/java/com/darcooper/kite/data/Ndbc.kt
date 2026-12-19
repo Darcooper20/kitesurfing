@@ -20,16 +20,6 @@ object Ndbc {
     /** The Americas and the eastern Pacific. Elsewhere the file is not worth downloading. */
     fun covers(lon: Double) = lon in -180.0..-30.0
 
-    /** Airport and coastal stations together, nearest first. A failed buoy request still returns the airports. */
-    suspend fun withMetar(lat: Double, lon: Double): List<Observation> {
-        val metar = Metar.fetch(lat, lon)
-        val buoys = if (covers(lon)) runCatching { near(lat, lon) }.getOrDefault(emptyList()) else emptyList()
-        return (metar + buoys).sortedBy { it.distanceKm }.take(4)
-    }
-
-    suspend fun historyOf(stationId: String, hours: Int): List<WindSample> =
-        if (stationId.startsWith(PREFIX)) history(stationId, hours) else Metar.history(stationId, hours)
-
     private var cache: Pair<Long, String>? = null
     private const val CACHE_MS = 10 * 60 * 1000L
 

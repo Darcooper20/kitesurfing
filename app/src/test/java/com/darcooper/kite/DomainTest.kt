@@ -1046,6 +1046,28 @@ class SpotOffsetTest {
         val wild = listOf(s("c", 30.0, 16.0), s("c", 10.0, 16.0), s("c", 28.0, 16.0), s("c", 12.0, 16.0), s("c", 25.0, 16.0))
         org.junit.Assert.assertFalse(com.darcooper.kite.domain.spotOffset(wild, "c") { it.stationKn }!!.usable)
     }
+
+    @org.junit.Test fun readingsTakenAtAnotherStationDoNotCountTowardThisOne() {
+        fun at(kn: Double, station: Double, id: String?) = s("a", kn, station).copy(id = "$kn$id", stationId = id)
+        // Five sessions measured against the airport, then the nearest station becomes a Bureau one.
+        val airport = (1..5).map { at(20.0 + it, 15.0, "YMML") }
+        val bureau = (1..5).map { at(20.0 + it, 19.0, "BOM:V95864") }
+        val all = airport + bureau
+        val ref = com.darcooper.kite.domain.stationRef("BOM:V95864")
+        val o = com.darcooper.kite.domain.spotOffset(all, "a", ref)!!
+        org.junit.Assert.assertEquals(5, o.sessions)
+        org.junit.Assert.assertEquals(4.0, o.offsetKn, 1e-9)   // 23 average against 19, not against the airport's 15
+        org.junit.Assert.assertEquals(8.0, com.darcooper.kite.domain.spotOffset(all, "a", com.darcooper.kite.domain.stationRef("YMML"))!!.offsetKn, 1e-9)
+    }
+
+    @org.junit.Test fun sessionsSavedBeforeStationsWereNamedCountForAirportsAndBuoysOnly() {
+        val old = (1..5).map { s("a", 20.0 + it, 15.0).copy(id = "old$it") }   // no station id kept
+        org.junit.Assert.assertEquals(5, com.darcooper.kite.domain.spotOffset(old, "a", com.darcooper.kite.domain.stationRef("YMML"))!!.sessions)
+        org.junit.Assert.assertEquals(5, com.darcooper.kite.domain.spotOffset(old, "a", com.darcooper.kite.domain.stationRef("NDBC:46026"))!!.sessions)
+        // Bureau stations did not exist in the app then, so those sessions were not measured at one.
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.spotOffset(old, "a", com.darcooper.kite.domain.stationRef("BOM:V95864")))
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.spotOffset(old, "a", com.darcooper.kite.domain.stationRef(null)))
+    }
 }
 
 class SpotPickerTest {

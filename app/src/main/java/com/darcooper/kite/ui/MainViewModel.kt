@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.darcooper.kite.data.Backup
+import com.darcooper.kite.data.Bom
+import com.darcooper.kite.data.Stations
 import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Kite
 import com.darcooper.kite.data.Metar
@@ -104,11 +106,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!force && t - (obsAt[spot.id] ?: 0) < OBS_CACHE_MS) return
         obsAt[spot.id] = t
         viewModelScope.launch {
-            runCatching { com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon) }
+            runCatching { Stations.near(spot.lat, spot.lon) { early -> observations[spot.id] = early } }
                 .onSuccess { observations[spot.id] = it }
                 .onFailure { obsAt.remove(spot.id) }
+            if (Bom.covers(spot.lat, spot.lon)) bureauNote = Bom.feed.status?.takeIf { !it.ok }?.text
         }
     }
+
+    /** Why the Bureau of Meteorology stations did not load, or null when they did or were not asked for. */
+    var bureauNote by mutableStateOf<String?>(null); private set
+    fun setBureauNoteForTest(v: String?) { bureauNote = v }
 
     val tides = mutableStateMapOf<String, TideTable>()
     private val noaaStations by lazy {
@@ -137,8 +144,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         historyAt[spot.id] = t
         viewModelScope.launch {
             runCatching {
-                val station = (observations[spot.id]?.firstOrNull() ?: com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon).firstOrNull()) ?: return@runCatching null
-                StationHistory(station, com.darcooper.kite.data.Ndbc.historyOf(station.stationId, 74))
+                val station = (observations[spot.id]?.firstOrNull() ?: Stations.near(spot.lat, spot.lon).firstOrNull()) ?: return@runCatching null
+                StationHistory(station, Stations.historyOf(station.stationId, 74))
             }.onSuccess { if (it != null) stationHistory[spot.id] = it }.onFailure { historyAt.remove(spot.id) }
         }
     }
@@ -158,12 +165,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         modelCheckStatus[spot.id] = "Checking…"
         viewModelScope.launch {
             runCatching {
-                val station = (observations[spot.id]?.firstOrNull() ?: com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon).firstOrNull())
+                val station = (observations[spot.id]?.firstOrNull() ?: Stations.near(spot.lat, spot.lon).firstOrNull())
                     ?: error("no station is reporting near this spot")
-                val obs = com.darcooper.kite.data.Ndbc.historyOf(station.stationId, OpenMeteo.CHECK_DAYS * 24)
+                val obs = Stations.historyOf(station.stationId, minOf(OpenMeteo.CHECK_DAYS * 24, Stations.historyHours(station.stationId)))
                 val models = OpenMeteo.fetchCheck(station.lat, station.lon)
                 val checks = withContext(Dispatchers.Default) { com.darcooper.kite.domain.modelChecks(obs, models) }
-                if (checks.isEmpty()) error("the station has too few readings this week")
+                if (checks.isEmpty()) error("the station has too few readings to compare")
                 ModelCheckResult(station, checks, com.darcooper.kite.domain.hourlyObs(obs).size)
             }.onSuccess { modelChecks[spot.id] = it; modelCheckStatus.remove(spot.id) }
                 .onFailure { modelCheckStatus[spot.id] = "Could not check: ${it.message ?: it.javaClass.simpleName}" }
@@ -328,10 +335,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (key == stationsKey) return
         stationsKey = key
         viewModelScope.launch {
-            runCatching {
-                val buoys = if (com.darcooper.kite.data.Ndbc.covers((w + e) / 2)) runCatching { com.darcooper.kite.data.Ndbc.inBox(s, w, n, e) }.getOrDefault(emptyList()) else emptyList()
-                Metar.fetchBox(s, w, n, e) + buoys
-            }.onSuccess { stations = it }.onFailure { stationsKey = "" }
+            runCatching { Stations.inBox(s, w, n, e) }.onSuccess { stations = it }.onFailure { stationsKey = "" }
         }
     }
 
@@ -722,9 +726,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Measured wind across a session from the nearest reporting station, or null when there is none. */
     suspend fun stationWindow(spot: Spot, startMs: Long, endMs: Long): StationWindow? = runCatching {
-        val station = com.darcooper.kite.data.Ndbc.withMetar(spot.lat, spot.lon).firstOrNull() ?: return null
+        val station = Stations.near(spot.lat, spot.lon).firstOrNull() ?: return null
         val hours = ((System.currentTimeMillis() - startMs) / 3_600_000 + 2).toInt()
-        val wind = com.darcooper.kite.domain.windowWind(com.darcooper.kite.data.Ndbc.historyOf(station.stationId, hours), startMs, endMs) ?: return null
+        val wind = com.darcooper.kite.domain.windowWind(Stations.historyOf(station.stationId, hours), startMs, endMs) ?: return null
         StationWindow(station, wind)
     }.getOrNull()
 

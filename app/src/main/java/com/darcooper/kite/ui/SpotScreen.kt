@@ -203,7 +203,8 @@ fun SpotScreen(
             }
             if (spot.notes.isNotBlank()) SectionCard("Notes") { Text(spot.notes) }
             Text(
-                "Weather and marine data: Open-Meteo.com (CC BY 4.0). Station readings: aviationweather.gov. " +
+                "Weather and marine data: Open-Meteo.com (CC BY 4.0). Station readings: aviationweather.gov, NOAA NDBC and the " +
+                    "Australian Bureau of Meteorology (its data is for personal use only). " +
                     "US tides: NOAA CO-OPS. Map: OpenFreeMap, © OpenStreetMap contributors. " +
                     "Forecasts are model output, not observations. Not for navigation.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -302,10 +303,38 @@ private fun Hero(vm: MainViewModel, spot: Spot, data: SpotConditions) {
 }
 
 /** Readings from the nearest weather stations, set against the forecast for this hour. */
+/** Who runs a station, for the line under its reading: "BoM", "NOAA" or an airport's ICAO code. */
+fun stationSource(stationId: String): String = when {
+    stationId.startsWith(com.darcooper.kite.data.Bom.PREFIX) -> "BoM"
+    stationId.startsWith(com.darcooper.kite.data.Ndbc.PREFIX) -> "NOAA"
+    else -> stationId
+}
+
+/** "airport station", "Bureau of Meteorology station" or "NOAA station". */
+fun stationKind(stationId: String): String = when (stationSource(stationId)) {
+    "BoM" -> "Bureau of Meteorology station"
+    "NOAA" -> "NOAA station"
+    else -> "airport station"
+}
+
+/** What to keep in mind about the nearest station's reading, by the kind of station it is. */
+fun stationCaveat(stationId: String): String = when {
+    stationId.startsWith(com.darcooper.kite.data.Bom.PREFIX) ->
+        "Bureau of Meteorology stations report every 10 to 30 minutes. This one is not on your beach, so the wind there can still differ."
+    stationId.startsWith(com.darcooper.kite.data.Ndbc.PREFIX) ->
+        "NOAA coastal stations and buoys report every 6 to 60 minutes. This one is not on your beach, so the wind there can still differ."
+    else -> "Airports sit inland and report every 30 to 60 minutes, so beach wind can differ, most of all in a sea breeze."
+}
+
 @Composable
-private fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
+fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
     val obs = vm.observations[spot.id] ?: return
     SectionCard("Measured nearby", trailing = "weather stations") {
+        val bureau = vm.bureauNote?.takeIf { com.darcooper.kite.data.Bom.covers(spot.lat, spot.lon) }
+        if (bureau != null) {
+            Text("Bureau of Meteorology stations did not load ($bureau), so only airports are shown. Refresh to try again in a few minutes.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
         if (obs.isEmpty()) {
             Text("No station has reported within about 150 km in the last 3 hours.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -321,7 +350,7 @@ private fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                 Column(Modifier.weight(1f)) {
                     Text("${fmtKn(o.windKn)} ${Units.speed}" + (o.gustKn?.let { ", gusts ${fmtKn(it)}" } ?: "") +
                         (o.dirDeg?.let { " · ${compass(it)}" } ?: " · variable"), fontWeight = FontWeight.SemiBold)
-                    Text("${o.stationName} (${o.stationId}) · ${fmtKm(o.distanceKm)} away · ${fmtAge(System.currentTimeMillis() - o.epochSec * 1000)}",
+                    Text("${o.stationName} · ${stationSource(o.stationId)} · ${fmtKm(o.distanceKm)} away · ${fmtAge(System.currentTimeMillis() - o.epochSec * 1000)}",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -334,8 +363,8 @@ private fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                 val d = knTo(kotlin.math.abs(it), Units.speed).roundToInt()
                 if (d <= 2) "The nearest station matches the forecast. "
                 else "The nearest station reads $d ${Units.speed} ${if (it > 0) "above" else "below"} the forecast. "
-            } ?: "") + "Airports sit inland and report every 30 to 60 minutes, so beach wind can differ, most of all in a sea breeze." +
-                (com.darcooper.kite.domain.spotOffset(vm.sessions, spot.id) { it.stationKn }?.let {
+            } ?: "") + stationCaveat(near.stationId) +
+                (com.darcooper.kite.domain.spotOffset(vm.sessions, spot.id, com.darcooper.kite.domain.stationRef(near.stationId))?.let {
                     " Your own readings here have run ${fmtOne(kotlin.math.abs(it.offsetKn))} kn ${if (it.offsetKn >= 0) "above" else "below"} the station over ${it.sessions} sessions" +
                         (if (it.usable) "." else ", too small or too scattered to apply.")
                 } ?: ""),
@@ -403,9 +432,13 @@ private fun LegendDot(color: Color, label: String) {
 fun ModelCheckCard(vm: MainViewModel, spot: Spot) {
     val r = vm.modelChecks[spot.id]
     val status = vm.modelCheckStatus[spot.id]
-    SectionCard("Model check", trailing = "last ${com.darcooper.kite.data.OpenMeteo.CHECK_DAYS} days") {
+    // The Bureau keeps 72 hours of a station's readings; the other services keep a week or more.
+    val days = (r?.station ?: vm.observations[spot.id]?.firstOrNull())
+        ?.let { minOf(com.darcooper.kite.data.OpenMeteo.CHECK_DAYS, com.darcooper.kite.data.Stations.historyHours(it.stationId) / 24) }
+        ?: com.darcooper.kite.data.OpenMeteo.CHECK_DAYS
+    SectionCard("Model check", trailing = "last $days days") {
         if (r == null) {
-            Text("See which forecast model has been closest to the nearest station this week.",
+            Text("See which forecast model has been closest to the nearest station over the last $days days.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             androidx.compose.material3.OutlinedButton(onClick = { vm.loadModelCheck(spot) }, enabled = status != "Checking…") {
                 Text(if (status == "Checking…") "Checking…" else "Check the models")
@@ -429,7 +462,7 @@ fun ModelCheckCard(vm: MainViewModel, spot: Spot) {
                 if (n == 0) Pill("closest", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
             }
         }
-        Text("Models are compared at the station, not the beach. The past values are each model's most recent runs, so this shows short-range bias, not how good a 5-day forecast is. A week is a small sample: one weather pattern can dominate it.",
+        Text("Models are compared at the station, not the beach. The past values are each model's most recent runs, so this shows short-range bias, not how good a 5-day forecast is. ${if (days <= 3) "Three days are" else "A week is"} a small sample: one weather pattern can dominate it.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

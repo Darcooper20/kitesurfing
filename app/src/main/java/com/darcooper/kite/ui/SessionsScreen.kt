@@ -330,7 +330,7 @@ fun LogSessionScreen(
     } else null
 
     // What your own readings at this spot have shown against each source, once there are enough.
-    val stationOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id) { it.stationKn }?.takeIf { it.usable }
+    val stationOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id, com.darcooper.kite.domain.stationRef(stationWin?.station?.stationId))?.takeIf { it.usable }
     val modelOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id) { it.modelKn }?.takeIf { it.usable }
     fun offsetNote(o: com.darcooper.kite.domain.SpotOffset?, what: String) = o?.let {
         ". Adjusted %+d kn: your %d readings here run that far %s %s".format(it.offsetKn.roundToInt(), it.sessions, if (it.offsetKn > 0) "above" else "below", what)
@@ -513,6 +513,7 @@ fun LogSessionScreen(
                             endMs = win.second,
                             windDetail = windDetail,
                             stationKn = stationWin?.wind?.kn,
+                            stationId = stationWin?.station?.stationId,
                             modelKn = modelWin?.kn,
                         )
                     )

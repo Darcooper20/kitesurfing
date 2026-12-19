@@ -278,6 +278,27 @@ class ScreenshotTest {
         shot("wind_chart") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.ActualVsForecastCard(vm, spot, data, nowMs = now * 1000) } }
     }
 
+    @Test @Config(qualifiers = "w411dp-h470dp-420dpi")
+    fun measuredBureau() {
+        val vm = vm()
+        val data = (vm.conditions[spot.id] as LoadState.Ready).data
+        val nowSec = System.currentTimeMillis() / 1000
+        vm.setObservationsForTest(spot.id, listOf(
+            com.darcooper.kite.data.Observation("BOM:V99991", "Testville Harbour", -37.864, 144.964, nowSec - 420, 19.0, 25.0, 205.0, 20.4, 1.2),
+            com.darcooper.kite.data.Observation("BOM:V99992", "Testville Beacon", -37.91, 144.93, nowSec - 540, 21.0, 27.0, 210.0, 19.8, 6.8),
+            com.darcooper.kite.data.Observation("YMEN", "Essendon Arpt", -37.728, 144.902, nowSec - 1500, 14.0, 22.0, 200.0, 21.0, 15.9),
+        ))
+        shot("measured_bureau") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.Measured(vm, spot, data) } }
+    }
+
+    @Test @Config(qualifiers = "w411dp-h400dp-420dpi")
+    fun measuredBureauDown() {
+        val vm = vm()
+        val data = (vm.conditions[spot.id] as LoadState.Ready).data
+        vm.setBureauNoteForTest("connect timed out")
+        shot("measured_bureau_down") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.Measured(vm, spot, data) } }
+    }
+
     @Test fun mapBadges() {
         File("build/shots").mkdirs()
         listOf(8 to 0, 18 to 220, 27 to 90, 36 to 310).forEach { (kn, dir) ->

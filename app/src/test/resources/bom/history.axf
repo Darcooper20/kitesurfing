@@ -1,0 +1,18 @@
+[notice]
+copyright="Made-up readings in the layout of the Bureau of Meteorology 72-hour files. Not Bureau data."
+[header]
+refresh_message="Issued at  3:42 pm EDT Saturday 19 December 2026"
+ID="IDV60910"
+main_ID="IDV60911"
+name="Axf Only, Vic"
+state_time_zone="VIC"
+time_zone="EDT"
+product_name="Weather Observations"
+state="Victoria"
+
+[data]
+sort_order,wmo,name[80],history_product[80],local_date_time[80],local_date_time_full[80],aifstime_utc[80],lat,lon,apparent_t,cloud[80],cloud_base_m,cloud_oktas,cloud_type[80],cloud_type_id,delta_t,gust_kmh,gust_kt,air_temp,dewpt,press,press_msl,press_qnh,press_tend[80],rain_trace[80],rel_hum,sea_state[80],swell_dir_worded[80],swell_height,swell_period,vis_km[80],weather[80],wind_dir[80],wind_spd_kmh,wind_spd_kt
+0,99992,"Axf Only, Vic","IDV60910","19/03:30pm","20261219153000","20261219043000",-37.9,144.9,17.2,"-",-9999,-9999,"-",-9999,4.1,50,27,21.3,12.0,1012.1,1012.1,1012.1,"-","0.0",55,"-","-",-9999.0,-9999,"-","-","WSW",39,21
+1,99992,"Axf Only, Vic","IDV60910","19/03:00pm","20261219150000","20261219040000",-37.9,144.9,17.2,"-",-9999,-9999,"-",-9999,4.1,-9999,-9999,21.0,12.0,1012.1,1012.1,1012.1,"-","0.0",55,"-","-",-9999.0,-9999,"-","-","-",-9999,-9999
+2,99992,"Axf Only, Vic","IDV60910","19/02:30pm","20261219143000","20261219033000",-37.9,144.9,17.2,"-",-9999,-9999,"-",-9999,4.1,0,0,20.5,12.0,1012.1,1012.1,1012.1,"-","0.0",55,"-","-",-9999.0,-9999,"-","-","CALM",0,0
+[$]

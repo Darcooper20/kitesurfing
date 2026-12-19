@@ -83,6 +83,8 @@ data class Session(
      */
     val stationKn: Double? = null,
     val modelKn: Double? = null,
+    /** Which station [stationKn] was read at. Null for sessions saved before stations were named. */
+    val stationId: String? = null,
 ) {
     /** Gust factor above which a session counts as gusty and is trusted less. */
     val gusty: Boolean get() = gustKn != null && windKn > 0 && gustKn / windKn >= GUSTY_FACTOR
@@ -135,7 +137,7 @@ data class NowWind(val speedKn: Double?, val gustKn: Double?, val dirDeg: Double
 @Serializable
 data class SpotConditions(val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long)
 
-/** A measured wind reading from a weather station (airport METAR). */
+/** A measured wind reading from a weather station: an airport (METAR), a NOAA buoy or a Bureau of Meteorology station. */
 data class Observation(
     val stationId: String,
     val stationName: String,
