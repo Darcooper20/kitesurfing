@@ -57,7 +57,7 @@ fun upcomingWindows(spot: Spot, brief: Brief, range: RideRange, nowMs: Long, min
     return rideWindows(
         brief.speedKn, brief.gustKn, brief.dirDeg, brief.isDay, brief.weatherCode,
         spot.seaBearing, range, from, from + horizonHours, minHours,
-        levelM = brief.seaLevelM, minLevelM = spot.minTideM,
+        levelM = brief.seaLevelM, minLevelM = spot.minTideM, dirMask = spot.dirMask,
     ).map { SpotWindow(spot, it, brief) }
 }
 

@@ -138,17 +138,18 @@ private fun SpotRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, ran
             Column(Modifier.weight(1f)) {
                 Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val rating = w?.dirDeg?.let { d -> spot.seaBearing?.let { shoreRating(d, it) } }
+                val rating = com.darcooper.kite.domain.dirNote(w?.dirDeg, spot.seaBearing, spot.dirMask)
                 val bits = listOfNotNull(
                     w?.speedKn?.let { "${fmtKn(it)} ${Units.speed}, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { d -> " ${compass(d)}" } ?: "") },
-                    rating?.label,
+                    rating?.text,
                     vm.distanceTo(spot)?.let(::fmtKm),
                 )
                 Text(
                     bits.ifEmpty { listOf(if (spot.approx) "Approximate location" else "Tap for forecast") }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (rating?.caution == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    // Two lines: a warning about the wind direction must not be cut off.
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
             IconButton(onClick = { vm.toggleFavourite(spot.id) }) {
@@ -173,7 +174,7 @@ fun bestWindow(spot: Spot, b: Brief, range: RideRange, nowMs: Long, dayOffset: I
     if (first < 0) return null
     val last = b.times.indexOfLast { it.startsWith(day) }
     return rideWindows(b.speedKn, b.gustKn, b.dirDeg, b.isDay, b.weatherCode, spot.seaBearing, range, maxOf(first, nowIdx), last + 1, minHours,
-        levelM = b.seaLevelM, minLevelM = spot.minTideM)
+        levelM = b.seaLevelM, minLevelM = spot.minTideM, dirMask = spot.dirMask)
         .maxByOrNull { goScore(it, null) }
 }
 

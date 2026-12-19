@@ -162,12 +162,14 @@ const val TINT_MAYBE = 0xFFF6C445.toInt()
 const val TINT_NO = 0xFF7A8690.toInt()
 const val TINT_DANGER = 0xFFE8453C.toInt()
 
-/** Colour for a spot's badge from the rider's own wind range and the beach direction. */
+/** Colour for a spot's badge from the rider's own wind range and the directions that work at the spot. */
 fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange): Int? {
     val kn = w?.speedKn ?: return null
-    val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution
+    // Red for wind that blows out to sea, unless the spot's own list says that direction works here.
+    val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution &&
+        com.darcooper.kite.domain.directionWorks(w.dirDeg, spot.seaBearing, spot.dirMask) != true
     if (offshore && kn >= range.lowKn * 0.6) return TINT_DANGER
-    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, null, null, range)
+    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, null, null, range, spot.dirMask)
     return when {
         score >= 70 -> TINT_GO
         score > 0 -> TINT_MAYBE
@@ -888,10 +890,10 @@ fun SpotPeek(
                         else "${fmtKn(w.speedKn)} ${Units.speed}, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { " · ${compass(it)}" } ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    val rating = w?.dirDeg?.let { d -> spot.seaBearing?.let { shoreRating(d, it) } }
+                    val rating = com.darcooper.kite.domain.dirNote(w?.dirDeg, spot.seaBearing, spot.dirMask)
                     val bits = listOfNotNull(
                         vm.distanceTo(spot)?.let(::fmtKm),
-                        rating?.label,
+                        rating?.text,
                         w?.speedKn?.let { kn ->
                             rankKites(vm.kites, vm.sessions, kn, spotId = spot.id).firstOrNull { it.score != null && it.score >= 50 }
                                 ?.let { "Take the ${it.kite.name}" }
@@ -900,7 +902,7 @@ fun SpotPeek(
                     if (bits.isNotEmpty()) {
                         Text(bits.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
                             color = if (rating?.caution == true) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }

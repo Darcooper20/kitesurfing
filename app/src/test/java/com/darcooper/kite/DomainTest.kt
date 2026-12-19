@@ -419,6 +419,24 @@ class V5Test {
         org.junit.Assert.assertEquals(18.0, learned.lowKn, 0.01); org.junit.Assert.assertEquals(26.0, learned.highKn, 0.01)
     }
 
+    @org.junit.Test fun aSessionOrTwoDoesNotShrinkTheRideRangeToAPoint() {
+        val settings = com.darcooper.kite.data.Settings(minKn = 14, maxKn = 28)
+        val kites = listOf(com.darcooper.kite.data.Kite("a", "9 m", 9.0), com.darcooper.kite.data.Kite("b", "12 m", 12.0))
+        fun s(w: Double, p: Int, kite: String = "a") = com.darcooper.kite.data.Session("$w$p$kite", 0, null, "", kite, w, null, null, p)
+        // One good session says the kite works at 18 kn. It does not say it works at 18 kn only.
+        val one = com.darcooper.kite.domain.rideRange(kites, listOf(s(18.0, 0)), settings)
+        org.junit.Assert.assertEquals(14.0, one.lowKn, 0.0); org.junit.Assert.assertEquals(28.0, one.highKn, 0.0)
+        org.junit.Assert.assertFalse(one.learned)
+        // Good sessions outside the range from Settings stretch it.
+        val wide = com.darcooper.kite.domain.rideRange(kites, listOf(s(12.0, 0), s(12.5, 0), s(31.0, 1, "b")), settings)
+        org.junit.Assert.assertEquals(12.0, wide.lowKn, 0.0); org.junit.Assert.assertEquals(31.0, wide.highKn, 0.0)
+        org.junit.Assert.assertFalse(wide.learned)
+        // Once one kite has a fitted range, a kite with a single session adds the wind it has shown.
+        val mixed = com.darcooper.kite.domain.rideRange(kites, listOf(s(18.0, -1), s(22.0, 0), s(26.0, 1), s(13.0, 0, "b")), settings)
+        org.junit.Assert.assertEquals(13.0, mixed.lowKn, 0.01); org.junit.Assert.assertEquals(26.0, mixed.highKn, 0.01)
+        org.junit.Assert.assertTrue(mixed.learned)
+    }
+
     @org.junit.Test fun kiteFitWeightsBoardsAndConfidence() {
         fun s(w: Double, p: Int, board: String = "Twintip", gust: Double? = null, src: String = "manual") =
             com.darcooper.kite.data.Session("$w$p$board", 0, null, "", "k", w, gust, null, p, "", src, board)

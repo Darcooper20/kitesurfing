@@ -8,7 +8,7 @@ private val COMPASS = listOf(
     "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
 )
 
-fun compass(deg: Double): String = COMPASS[(((deg % 360 + 360) % 360) / 22.5).roundToInt() % 16]
+fun compass(deg: Double): String = COMPASS[sectorOf(deg)]
 
 fun compassToDeg(name: String): Int? = COMPASS.indexOf(name).takeIf { it >= 0 }?.let { (it * 22.5).roundToInt() }
 
@@ -93,5 +93,91 @@ fun agreement(speedsKn: List<Double>): Agreement? {
         spread <= 4 -> Agreement.GOOD
         spread <= 8 -> Agreement.FAIR
         else -> Agreement.POOR
+    }
+}
+
+// ---- A spot's own list of working directions --------------------------------------------------
+
+/** Every one of the 16 compass sectors, as a mask with one bit each: bit 0 is N, bit 4 is E. */
+const val ALL_SECTORS = 0xFFFF
+
+/** Index 0..15 of the 16-point compass sector that [deg] falls in: 0 is N, 4 is E, 8 is S. */
+fun sectorOf(deg: Double): Int = (((deg % 360 + 360) % 360) / 22.5).roundToInt() % 16
+
+/** The sector under a touch [dx] to the right of and [dy] below the centre of a compass rose. */
+fun sectorAt(dx: Float, dy: Float): Int = sectorOf(Math.toDegrees(kotlin.math.atan2(dx.toDouble(), -dy.toDouble())))
+
+/** A mask of the named compass points ("S", "SSW"). Names that are not compass points are ignored. */
+fun maskOf(vararg names: String): Int = names.fold(0) { m, n -> COMPASS.indexOf(n).let { if (it >= 0) m or (1 shl it) else m } }
+
+fun maskHas(mask: Int, deg: Double): Boolean = mask and (1 shl sectorOf(deg)) != 0
+
+/**
+ * Whether wind from [dirDeg] suits a spot, or null when that cannot be judged. A spot's own list
+ * of working directions ([dirMask]) decides when it has one, even for a direction that blows out
+ * to sea: whoever made the list knows the spot. Without a list the beach direction decides, and
+ * wind blowing out to sea does not work.
+ */
+fun directionWorks(dirDeg: Double?, seaBearing: Int?, dirMask: Int?): Boolean? = when {
+    dirDeg == null -> null
+    dirMask != null && dirMask and ALL_SECTORS != 0 -> maskHas(dirMask, dirDeg)
+    seaBearing != null -> !shoreRating(dirDeg, seaBearing).caution
+    else -> null
+}
+
+/** The directions in [mask] in words, clockwise from north, neighbours joined: "NE, S to WSW". */
+fun maskText(mask: Int): String {
+    if (mask and ALL_SECTORS == ALL_SECTORS) return "any direction"
+    return sectorRuns(mask).joinToString(", ") { (start, n) ->
+        if (n == 1) COMPASS[start] else COMPASS[start] + " to " + COMPASS[(start + n - 1) % 16]
+    }
+}
+
+/** The directions that do not blow out to sea from a beach facing [seaBearing]: a starting point for a spot's list. */
+fun maskFromBeach(seaBearing: Int): Int =
+    (0..15).fold(0) { m, i -> if (shoreRating(i * 22.5, seaBearing).caution) m else m or (1 shl i) }
+
+/** How many sessions were logged at the spot in each sector, for sessions that recorded a direction. */
+fun riddenSectors(sessions: List<com.darcooper.kite.data.Session>, spotId: String): Map<Int, Int> =
+    sessions.filter { it.spotId == spotId }.mapNotNull { it.dirDeg }.groupingBy { sectorOf(it.toDouble()) }.eachCount()
+
+/** Runs of neighbouring sectors in [mask] as (first sector, how many), clockwise from north. The full circle is one run. */
+fun sectorRuns(mask: Int): List<Pair<Int, Int>> {
+    val m = mask and ALL_SECTORS
+    if (m == 0) return emptyList()
+    if (m == ALL_SECTORS) return listOf(0 to 16)
+    fun has(i: Int) = m and (1 shl Math.floorMod(i, 16)) != 0
+    return (0..15).filter { has(it) && !has(it - 1) }.map { start ->
+        var n = 1
+        while (has(start + n)) n++
+        start to n
+    }
+}
+
+/** The ridden sectors in words, clockwise from north: "S once, SW twice, W 3 times". */
+fun riddenText(ridden: Map<Int, Int>): String = ridden.toSortedMap().entries.joinToString(", ") { (i, n) ->
+    COMPASS[Math.floorMod(i, 16)] + " " + when (n) { 1 -> "once"; 2 -> "twice"; else -> "$n times" }
+}
+
+/** The few words shown beside a spot's wind about its direction, and whether they are a warning. */
+data class DirNote(val text: String, val caution: Boolean)
+
+/**
+ * What to say about wind from [dirDeg] at a spot, or null when nothing is known. A direction left
+ * off the spot's list is a warning. One on the list is not, even when it blows out to sea, but
+ * it still says so.
+ */
+fun dirNote(dirDeg: Double?, seaBearing: Int?, dirMask: Int?): DirNote? {
+    if (dirDeg == null) return null
+    val shore = seaBearing?.let { shoreRating(dirDeg, it) }
+    val listed = dirMask?.takeIf { it and ALL_SECTORS != 0 }?.let { maskHas(it, dirDeg) }
+    return when (listed) {
+        null -> shore?.let { DirNote(it.label, it.caution) }
+        false -> DirNote(if (shore != null) "${shore.label}, not a working direction" else "Not a working direction", true)
+        true -> when {
+            shore == null -> DirNote("Working direction", false)
+            shore.caution -> DirNote("${shore.label}, marked as working", false)
+            else -> DirNote(shore.label, false)
+        }
     }
 }

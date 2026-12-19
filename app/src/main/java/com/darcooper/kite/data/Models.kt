@@ -25,6 +25,12 @@ data class Spot(
      * tide gauge.
      */
     val minTideM: Double? = null,
+    /**
+     * The wind directions that work here, one bit per 16-point compass sector (bit 0 is N, bit 4
+     * is E), or null when no list has been made. With a list, only those directions count as
+     * rideable; without one, the beach direction rules out wind blowing out to sea.
+     */
+    val dirMask: Int? = null,
 ) {
     companion object {
         const val SOURCE_SEED = "seed"

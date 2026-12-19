@@ -10,13 +10,19 @@ import kotlin.math.roundToInt
 data class RideRange(val lowKn: Double, val highKn: Double, val learned: Boolean)
 
 /**
- * The span covered by the kites with a learned range, or the range from settings when no
- * kite has one yet.
+ * The wind you can ride. Once a kite has a fitted range (enough sessions across enough wind to
+ * draw a line through) it is the span of the kites' ranges. Until then it is the range from
+ * Settings, stretched to take in any wind a session has shown to work: one good session at
+ * 18 kn says the kite works at 18 kn, not that it works at 18 kn only.
  */
 fun rideRange(kites: List<Kite>, sessions: List<Session>, settings: Settings): RideRange {
     val ranges = kites.map { learnRange(it.id, sessions) }.filter { it.lowKn != null && it.highKn != null }
-    if (ranges.isEmpty()) return RideRange(settings.minKn.toDouble(), settings.maxKn.toDouble(), false)
-    return RideRange(ranges.minOf { it.lowKn!! }, ranges.maxOf { it.highKn!! }, true)
+    val fromSettings = RideRange(settings.minKn.toDouble(), settings.maxKn.toDouble(), false)
+    if (ranges.isEmpty()) return fromSettings
+    val low = ranges.minOf { it.lowKn!! }
+    val high = ranges.maxOf { it.highKn!! }
+    if (ranges.none { it.method == KiteRange.Method.FIT }) return RideRange(minOf(fromSettings.lowKn, low), maxOf(fromSettings.highKn, high), false)
+    return RideRange(low, high, true)
 }
 
 fun isThunder(code: Int?): Boolean = code != null && code >= 95
@@ -47,19 +53,20 @@ fun weatherWarning(code: Int?): String? = when {
 }
 
 /**
- * How good one hour is, 0 to 100. Zero means do not go: wind outside the range, blowing out
- * to sea, dark, or a thunderstorm. Inside the range the score peaks in the middle and loses
- * points for gusty wind and for rain (most for showers). With no beach direction set the wind direction cannot be judged and
- * is not penalised.
+ * How good one hour is, 0 to 100. Zero means do not go: wind outside the range, from a direction
+ * that does not work at the spot (off its own list, [dirMask], or with no list blowing out to
+ * sea), dark, or a thunderstorm. Inside the range the score peaks in the middle and loses
+ * points for gusty wind and for rain (most for showers). With neither a list nor a beach
+ * direction the wind direction cannot be judged and is not penalised.
  */
 fun hourScore(
     speedKn: Double?, gustKn: Double?, dirDeg: Double?, seaBearing: Int?,
-    isDay: Int?, weatherCode: Int?, range: RideRange,
+    isDay: Int?, weatherCode: Int?, range: RideRange, dirMask: Int? = null,
 ): Int {
     if (speedKn == null) return 0
     if (isDay == 0 || isThunder(weatherCode)) return 0
     if (speedKn < range.lowKn || speedKn > range.highKn) return 0
-    if (dirDeg != null && seaBearing != null && shoreRating(dirDeg, seaBearing).caution) return 0
+    if (directionWorks(dirDeg, seaBearing, dirMask) == false) return 0
     val mid = (range.lowKn + range.highKn) / 2
     val half = ((range.highKn - range.lowKn) / 2).coerceAtLeast(1.0)
     var score = 100 - 40 * abs(speedKn - mid) / half
@@ -101,6 +108,7 @@ fun rideWindows(
     seaBearing: Int?, range: RideRange, from: Int, until: Int = speedKn.size, minHours: Int = 2,
     /** With both set, hours whose sea level is known and below [minLevelM] are not rideable. */
     levelM: List<Double?> = emptyList(), minLevelM: Double? = null,
+    dirMask: Int? = null,
 ): List<RideWindow> {
     val out = ArrayList<RideWindow>()
     var i = from.coerceAtLeast(0)
@@ -109,7 +117,7 @@ fun rideWindows(
         var j = i
         val scores = ArrayList<Int>()
         while (j < last) {
-            val s = hourScore(speedKn[j], gustKn.getOrNull(j), dirDeg.getOrNull(j), seaBearing, isDay.getOrNull(j), weatherCode.getOrNull(j), range)
+            val s = hourScore(speedKn[j], gustKn.getOrNull(j), dirDeg.getOrNull(j), seaBearing, isDay.getOrNull(j), weatherCode.getOrNull(j), range, dirMask)
             val lvl = levelM.getOrNull(j)
             if (s == 0 || (minLevelM != null && lvl != null && lvl < minLevelM)) break
             scores += s

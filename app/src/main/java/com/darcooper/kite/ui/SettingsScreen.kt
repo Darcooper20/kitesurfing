@@ -106,7 +106,7 @@ fun SettingsScreen(vm: MainViewModel) {
             val range = vm.rideRange
             Text(
                 if (range.learned) "Using ${range.lowKn.roundToInt()} to ${range.highKn.roundToInt()} kn, learned from your kites. The slider below applies only until kites have ranges."
-                else "No kite has a learned range yet, so ranking and alerts use this range.",
+                else "No kite has a fitted range yet (that takes ${com.darcooper.kite.domain.MIN_FIT_SESSIONS} sessions across 3 kn or more of wind), so ranking and alerts use this range, widened to any wind a logged session has shown to work.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text("${s.minKn} to ${s.maxKn} kn", fontWeight = FontWeight.SemiBold)

@@ -77,7 +77,13 @@ import com.darcooper.kite.domain.knTo
 import com.darcooper.kite.domain.rideWindows
 import com.darcooper.kite.domain.wetsuitFor
 import com.darcooper.kite.domain.rankKites
-import com.darcooper.kite.domain.shoreRating
+import com.darcooper.kite.domain.ALL_SECTORS
+import com.darcooper.kite.domain.MIN_FIT_SESSIONS
+import com.darcooper.kite.domain.dirNote
+import com.darcooper.kite.domain.maskFromBeach
+import com.darcooper.kite.domain.maskText
+import com.darcooper.kite.domain.riddenSectors
+import com.darcooper.kite.domain.riddenText
 import com.darcooper.kite.domain.windColor
 import kotlin.math.roundToInt
 
@@ -256,16 +262,18 @@ private fun Hero(vm: MainViewModel, spot: Spot, data: SpotConditions) {
                 }
                 Text("Gusts ${fmtKn(gust)} ${Units.speed}" + (dir?.let { " · ${compass(it)} ${it.roundToInt()}°" } ?: ""),
                     style = MaterialTheme.typography.titleMedium)
-                if (dir != null && spot.seaBearing != null) {
-                    val r = shoreRating(dir, spot.seaBearing)
-                    if (r.caution) {
-                        Pill("${r.label} · blows out to sea", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                dirNote(dir, spot.seaBearing, spot.dirMask)?.let { note ->
+                    val listed = spot.dirMask?.let { it and ALL_SECTORS != 0 } == true
+                    if (note.caution) {
+                        // With a list the note already says why; without one the warning is that the wind blows out to sea.
+                        Pill(if (listed) note.text else "${note.text} · blows out to sea",
+                            MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                     } else {
-                        Pill(r.label, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                        Pill(note.text, MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     }
                 }
             }
-            CompassDial(dir, speed, spot.seaBearing)
+            CompassDial(dir, speed, spot.seaBearing, dirMask = spot.dirMask)
         }
         val all = f.models.mapNotNull { it.speedKn.getOrNull(i) }
         agreement(all)?.let { a ->
@@ -541,7 +549,8 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
     val levels = data.marine?.let { m -> val byTime = m.times.zip(m.seaLevelM).toMap(); f.times.map { byTime[it] } } ?: emptyList()
     val tideChecked = spot.minTideM != null && levels.any { it != null }
     val wins = rideWindows(model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, spot.seaBearing, range, now, now + 120, vm.settings.minHours,
-        levelM = levels, minLevelM = spot.minTideM).take(4)
+        levelM = levels, minLevelM = spot.minTideM, dirMask = spot.dirMask).take(4)
+    val list = spot.dirMask?.takeIf { it and ALL_SECTORS != 0 }
     SectionCard("When to ride", trailing = "${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed}") {
         if (wins.isEmpty()) {
             Text("No rideable window in the next 5 days on ${model.model.label}.")
@@ -560,8 +569,12 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions) {
             }
         }
         Text(
-            (if (range.learned) "Range learned from your kites. " else "Range from Settings until your kites have logged sessions. ") +
-                "Daylight only, no thunderstorms, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) else if (spot.minTideM != null) ", tide not checked (no sea level forecast here)" else "") + (if (spot.seaBearing != null) ", no wind blowing out to sea." else ". Beach direction not set, so offshore wind is not ruled out."),
+            (if (range.learned) "Range learned from your kites. " else "Range from Settings until a kite has $MIN_FIT_SESSIONS sessions across 3 kn or more of wind. ") +
+                "Daylight only, no thunderstorms, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) else if (spot.minTideM != null) ", tide not checked (no sea level forecast here)" else "") + when {
+                    list != null -> ", wind from ${maskText(list)} only."
+                    spot.seaBearing != null -> ", no wind blowing out to sea."
+                    else -> ". Beach direction not set, so offshore wind is not ruled out."
+                },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -604,6 +617,7 @@ private fun KiteSuggestions(vm: MainViewModel, data: SpotConditions, spot: Spot?
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun EditSpotDialog(
     vm: MainViewModel, spot: Spot, onClose: () -> Unit, onDeleted: () -> Unit, onMove: () -> Unit, onSetBearing: () -> Unit,
@@ -612,7 +626,11 @@ private fun EditSpotDialog(
     var bearing by remember { mutableStateOf(spot.seaBearing) }
     var notes by remember { mutableStateOf(spot.notes) }
     var minTide by remember { mutableStateOf(spot.minTideM) }
-    fun save() = vm.saveSpot(spot.copy(name = name.trim().ifBlank { spot.name }, seaBearing = bearing, notes = notes.trim(), minTideM = minTide))
+    // The ticked wind directions, one bit per compass sector. Nothing ticked means the spot has no list.
+    var dirMask by remember { mutableStateOf((spot.dirMask ?: 0) and ALL_SECTORS) }
+    val ridden = remember(vm.sessions, spot.id) { riddenSectors(vm.sessions, spot.id) }
+    fun save() = vm.saveSpot(spot.copy(name = name.trim().ifBlank { spot.name }, seaBearing = bearing, notes = notes.trim(), minTideM = minTide,
+        dirMask = dirMask.takeIf { it != 0 }))
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -644,6 +662,26 @@ private fun EditSpotDialog(
                     }
                     OutlinedButton(onClick = { save(); onSetBearing() }) { Text("Set on map") }
                 }
+
+                Text("Wind directions that work", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                DirectionRose(dirMask, { dirMask = dirMask xor (1 shl it) }, bearing, ridden.keys, Modifier.align(Alignment.CenterHorizontally))
+                Text(
+                    when {
+                        dirMask != 0 -> "Works in: ${maskText(dirMask)}"
+                        bearing != null -> "No list. The beach direction decides: wind that blows out to sea is ruled out."
+                        else -> "No list and no beach direction: no wind direction is ruled out."
+                    },
+                )
+                if (ridden.isNotEmpty()) {
+                    Text("Ridden here: ${riddenText(ridden)}.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = bearing != null, onClick = { bearing?.let { dirMask = maskFromBeach(it) } }) { Text("From beach") }
+                    OutlinedButton(enabled = ridden.isNotEmpty(), onClick = { dirMask = ridden.keys.fold(0) { m, i -> m or (1 shl i) } }) { Text("Use ridden") }
+                    TextButton(enabled = dirMask != 0, onClick = { dirMask = 0 }) { Text("Clear list") }
+                }
+                Text("Tap the directions the wind can blow from for a session here. With a list, only those count for ride windows, alerts and the map, even one that blows out to sea. The middle shows the sea (blue) and the land (sand); white dots are directions you have ridden here.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Text("Tide needed", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -120,15 +120,15 @@ fun windBadgeBitmap(kn: Int?, dirFrom: Int?, px: Int, fillColor: Int? = null): B
     return bmp
 }
 
+/** A short label on a coloured ground. A long one wraps on to a second line: a warning must never be cut off. */
 @Composable
 fun Pill(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
     Text(
         text,
-        modifier.clip(RoundedCornerShape(50)).background(container).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier.clip(RoundedCornerShape(14.dp)).background(container).padding(horizontal = 10.dp, vertical = 4.dp),
         color = content,
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
     )
 }
 

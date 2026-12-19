@@ -64,7 +64,9 @@ import com.darcooper.kite.domain.tideLevelAt
 import com.darcooper.kite.domain.dayLabel
 import com.darcooper.kite.domain.hourOf
 import com.darcooper.kite.domain.indexForEpoch
-import com.darcooper.kite.domain.shoreRating
+import com.darcooper.kite.domain.directionWorks
+import com.darcooper.kite.domain.sectorAt
+import com.darcooper.kite.domain.sectorRuns
 import com.darcooper.kite.domain.tideEvents
 import com.darcooper.kite.domain.timeLabelAt
 import com.darcooper.kite.domain.windColor
@@ -73,16 +75,21 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** The sea side of a beach, and the land side, wherever a compass shows which way a beach faces. */
+val SEA_BLUE = Color(0xFF2979B8)
+val LAND_SAND = Color(0xFFC9A66B)
+
 /**
  * Compass showing where the wind comes from and, when the beach bearing is known,
- * which half is sea (blue) and which is land (sand).
+ * which half is sea (blue) and which is land (sand). A spot's own list of working
+ * directions ([dirMask]) is the green band inside the ring.
  */
 @Composable
-fun CompassDial(windFrom: Double?, kn: Double?, seaBearing: Int?, size: Dp = 124.dp) {
+fun CompassDial(windFrom: Double?, kn: Double?, seaBearing: Int?, size: Dp = 124.dp, dirMask: Int? = null) {
     val onSurface = MaterialTheme.colorScheme.onSurfaceVariant
     val ring = MaterialTheme.colorScheme.outline
-    val sea = Color(0xFF2979B8)
-    val land = Color(0xFFC9A66B)
+    val sea = SEA_BLUE
+    val land = LAND_SAND
     Canvas(Modifier.size(size)) {
         val r = this.size.minDimension / 2
         val ringR = r * 0.80f
@@ -96,6 +103,13 @@ fun CompassDial(windFrom: Double?, kn: Double?, seaBearing: Int?, size: Dp = 124
             drawArc(land, start + 180f, 180f, false, tl, box, style = Stroke(stroke, cap = StrokeCap.Butt))
         } else {
             drawCircle(ring, ringR, style = Stroke(stroke))
+        }
+        if (dirMask != null) {
+            val bandR = ringR - stroke * 1.15f
+            sectorRuns(dirMask).forEach { (first, n) ->
+                drawArc(WORKS_GREEN, first * 22.5f - 11.25f - 90f, n * 22.5f, false, Offset(center.x - bandR, center.y - bandR),
+                    Size(bandR * 2, bandR * 2), style = Stroke(stroke * 0.75f, cap = StrokeCap.Butt))
+            }
         }
         val p = textPaint(onSurface.toArgb(), r * 0.2f, bold = true)
         listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0).forEach { (l, deg) ->
@@ -265,8 +279,9 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
                     val d = main.dirDeg.getOrNull(i)
                     val (aTop, aH) = next()
                     if (d != null) {
-                        val offshore = spot.seaBearing != null && shoreRating(d, spot.seaBearing).caution
-                        drawWindArrow(d.toFloat(), Offset(cx, aTop + aH / 2), aH * 0.72f, if (offshore) err else onSurface)
+                        // Red for a direction that does not work here: off the spot's list, or out to sea when it has no list.
+                        val rulesOut = directionWorks(d, spot.seaBearing, spot.dirMask) == false
+                        drawWindArrow(d.toFloat(), Offset(cx, aTop + aH / 2), aH * 0.72f, if (rulesOut) err else onSurface)
                     }
 
                     others.forEach { m ->
@@ -507,6 +522,74 @@ fun ScoreBar(score: Int?, modifier: Modifier = Modifier) {
     }
 }
 
+
+/** Test tag of the compass rose on which a spot's working wind directions are ticked. */
+const val DIR_ROSE_TAG = "dirRose"
+
+/** The colour of a spot's working wind directions, on its compass and on the rose that edits them. */
+val WORKS_GREEN = Color(0xFF3DDC84)
+
+/**
+ * A compass rose of 16 sectors on which the wind directions that work at a spot are ticked: a tap
+ * on a sector calls [onToggle] with its index (0 is N, 4 is E). Ticked sectors are green, a white
+ * dot marks a sector in [ridden], and the disc in the middle shows the sea (blue) and the land
+ * (sand) when the beach direction is known.
+ */
+@Composable
+fun DirectionRose(mask: Int, onToggle: (Int) -> Unit, seaBearing: Int?, ridden: Set<Int>, modifier: Modifier = Modifier, size: Dp = 232.dp) {
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val hub = MaterialTheme.colorScheme.outline
+    val toggle by rememberUpdatedState(onToggle)
+    Canvas(
+        modifier.size(size).testTag(DIR_ROSE_TAG)
+            .semantics { contentDescription = "Compass rose of wind directions. Tap a direction to tick or untick it." }
+            .pointerInput(Unit) {
+                detectTapGestures { p ->
+                    val dx = p.x - this.size.width / 2f
+                    val dy = p.y - this.size.height / 2f
+                    // The middle of the rose shows the beach and is not a direction.
+                    if (kotlin.math.hypot(dx, dy) >= minOf(this.size.width, this.size.height) / 2f * ROSE_INNER) toggle(sectorAt(dx, dy))
+                }
+            },
+    ) {
+        val r = this.size.minDimension / 2
+        val inner = r * ROSE_INNER
+        val outer = r * ROSE_OUTER
+        val mid = (inner + outer) / 2
+        val box = Size(mid * 2, mid * 2)
+        val tl = Offset(center.x - mid, center.y - mid)
+        for (i in 0 until 16) {
+            val on = mask and (1 shl i) != 0
+            // Compose angles start at 3 o'clock; compass bearings start at 12. A sliver between sectors keeps them apart.
+            drawArc(if (on) WORKS_GREEN else track, i * 22.5f - 11.25f - 90f + 1.2f, 22.5f - 2.4f, false, tl, box,
+                style = Stroke(outer - inner, cap = StrokeCap.Butt))
+            if (i in ridden) {
+                val a = Math.toRadians(i * 22.5 - 90)
+                val dotR = inner + (outer - inner) * 0.78f
+                drawCircle(if (on) Color(0xFF00391A) else Color.White, r * 0.032f, Offset(center.x + (dotR * cos(a)).toFloat(), center.y + (dotR * sin(a)).toFloat()))
+            }
+        }
+        val hubR = inner * 0.78f
+        if (seaBearing != null) {
+            val hubBox = Size(hubR * 2, hubR * 2)
+            val hubTl = Offset(center.x - hubR, center.y - hubR)
+            drawArc(SEA_BLUE, seaBearing - 180f, 180f, true, hubTl, hubBox)
+            drawArc(LAND_SAND, seaBearing.toFloat(), 180f, true, hubTl, hubBox)
+        } else {
+            drawCircle(hub, hubR, style = Stroke(1.5.dp.toPx()))
+        }
+        val p = textPaint(labelColor.toArgb(), r * 0.115f, bold = true)
+        listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW").forEachIndexed { k, l ->
+            val a = Math.toRadians(k * 45.0 - 90)
+            drawLabel(l, center.x + (r * 0.92f * cos(a)).toFloat(), center.y + (r * 0.92f * sin(a)).toFloat(), p)
+        }
+    }
+}
+
+/** Where the rose's ring of sectors starts and ends, as shares of its radius. */
+private const val ROSE_INNER = 0.30f
+private const val ROSE_OUTER = 0.80f
 
 /** Test tag of the forecast-and-actual chart. */
 const val WIND_CHART_TAG = "windChart"
