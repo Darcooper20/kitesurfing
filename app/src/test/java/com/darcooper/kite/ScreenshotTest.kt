@@ -259,7 +259,7 @@ class ScreenshotTest {
         }
     }
 
-    @Test @Config(qualifiers = "w411dp-h520dp-420dpi")
+    @Test @Config(qualifiers = "w411dp-h640dp-420dpi")
     fun windCompare() {
         val vm = vm()
         val data = (vm.conditions[spot.id] as LoadState.Ready).data
@@ -275,6 +275,11 @@ class ScreenshotTest {
         }
         vm.setStationHistoryForTest(spot.id, MainViewModel.StationHistory(
             com.darcooper.kite.data.Observation("YMEN", "Essendon Arpt", -37.728, 144.902, now, 10.0, 13.0, 225.0, 21.0, 15.9), samples))
+        shot("wind_chart_nothing_kept") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.ActualVsForecastCard(vm, spot, data, nowMs = now * 1000) } }
+        // The forecast as it stood at 21:40 last night (a little lower) and at 07:05 this morning (a little higher).
+        fun asItStood(plusKn: Double, takenSec: Long) = com.darcooper.kite.domain.snapshotOf(
+            data.forecast.copy(models = data.forecast.models.map { m -> m.copy(speedKn = m.speedKn.map { it?.plus(plusKn) }) }), takenSec)
+        vm.setKeptForTest(spot.id, com.darcooper.kite.data.KeptForecasts(first = asItStood(2.5, day + 7 * 3600 + 300), prev = asItStood(-2.0, day - 2 * 3600 - 1200)))
         shot("wind_chart") { Box(Modifier.padding(12.dp)) { com.darcooper.kite.ui.ActualVsForecastCard(vm, spot, data, nowMs = now * 1000) } }
     }
 

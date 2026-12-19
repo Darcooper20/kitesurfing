@@ -91,6 +91,10 @@ object Alerts {
         val settings = store.loadSettings()
         val range = rideRange(store.loadKites(), store.loadSessions(), settings)
         val briefs = OpenMeteo.fetchBriefWithTide(spots)
+        // Keep the day's first outlook for each starred spot, so its chart can later show the forecast as it stood.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            spots.zip(briefs).forEach { (s, b) -> runCatching { store.keepBrief(s.id, b) } }
+        }
         val now = System.currentTimeMillis()
         val found = spots.zip(briefs).flatMap { (s, b) -> upcomingWindows(s, b, range, now, settings.minHours) }
             .sortedBy { it.brief.times[it.window.start] }

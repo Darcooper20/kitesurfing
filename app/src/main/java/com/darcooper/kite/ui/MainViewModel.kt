@@ -77,6 +77,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val conditions = mutableStateMapOf<String, LoadState>()
 
+    /** Forecasts kept as they stood when downloaded, per spot id, for the forecast-and-actual chart. */
+    val keptForecasts = mutableStateMapOf<String, com.darcooper.kite.data.KeptForecasts>()
+    fun setKeptForTest(spotId: String, k: com.darcooper.kite.data.KeptForecasts) { keptForecasts[spotId] = k }
+
     /** Current wind per spot id, for map badges and the spot list. */
     val nowWind = mutableStateMapOf<String, NowWind>().apply { putAll(store.loadNow()) }
 
@@ -512,6 +516,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var camera: Triple<Double, Double, Double>? = null
 
     fun loadConditions(spot: Spot, force: Boolean = false) {
+        // Read again each time: the background check may have kept an outlook since.
+        store.loadKept(spot.id)?.let { keptForecasts[spot.id] = it }
         val current = conditions[spot.id]
         if (current is LoadState.Loading || (current as? LoadState.Ready)?.offline == "Refreshing…") return
         if (!force && current is LoadState.Ready &&
@@ -527,7 +533,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             conditions[spot.id] = runCatching { OpenMeteo.fetch(spot.lat, spot.lon) }
                 .fold(
-                    { store.saveConditions(spot.id, it); LoadState.Ready(it) },
+                    {
+                        store.saveConditions(spot.id, it)
+                        // Keep the day's first forecast as it stood, to set against what the wind then did.
+                        runCatching { store.keepDownload(spot.id, kept, it) }.getOrNull()?.let { k -> keptForecasts[spot.id] = k }
+                        LoadState.Ready(it)
+                    },
                     { e ->
                         val why = e.message ?: e.javaClass.simpleName
                         if (kept != null) LoadState.Ready(kept, offline = why) else LoadState.Failed(why)
@@ -543,6 +554,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             conditions.remove(spot.id)
             nowWind.remove(spot.id)
             store.dropConditions(spot.id)
+            store.dropKept(spot.id); keptForecasts.remove(spot.id)
             observations.remove(spot.id); obsAt.remove(spot.id); tides.remove(spot.id); briefs.remove(spot.id)
         }
         userSpots = userSpots.filter { it.id != spot.id } + spot
@@ -557,6 +569,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         userSpots = userSpots.filter { it.id != id }
         store.saveUserSpots(userSpots)
         conditions.remove(id)
+        // A seed or OSM spot may spring back to where it was: what was kept for the edited place no longer fits.
+        store.dropConditions(id)
+        store.dropKept(id); keptForecasts.remove(id)
     }
 
     fun isUserEdited(id: String) = userSpots.any { it.id == id }

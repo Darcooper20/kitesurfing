@@ -1085,14 +1085,15 @@ class CompareTest {
     private fun s(sec: Long, kn: Double) = com.darcooper.kite.domain.WindSample(sec, kn, null, null)
 
     @org.junit.Test fun averagesOnlyHoursBothHaveUpToNow() {
-        val forecast = (0L..10).map { s(it * 3600, 18.0) }
+        val line = (0L..10).map {
+            com.darcooper.kite.domain.ForecastPoint(s(it * 3600, 18.0), if (it <= 4) com.darcooper.kite.domain.ForecastKind.MODEL_NOW else com.darcooper.kite.domain.ForecastKind.LATEST)
+        }
         // Station reports for hours 2 to 5 only, two an hour.
         val actual = (2L..5).flatMap { listOf(s(it * 3600 - 600, 12.0), s(it * 3600 + 600, 14.0)) }
-        val c = com.darcooper.kite.domain.compareSummary(forecast, actual, 0, 4 * 3600)!!   // now is hour 4
+        val c = com.darcooper.kite.domain.lineSummary(line, actual, 0, 4 * 3600)!!   // now is hour 4
         org.junit.Assert.assertEquals(3, c.hours)
         org.junit.Assert.assertEquals(13.0, c.actualKn, 1e-9); org.junit.Assert.assertEquals(18.0, c.forecastKn, 1e-9)
-        org.junit.Assert.assertEquals(-5.0, c.diffKn, 1e-9)
-        org.junit.Assert.assertNull(com.darcooper.kite.domain.compareSummary(forecast, actual, 0, 2 * 3600))   // one hour is not enough
+        org.junit.Assert.assertNull(com.darcooper.kite.domain.lineSummary(line, actual, 0, 2 * 3600))   // one hour is not enough
     }
 
     @org.junit.Test fun localMidnight() {

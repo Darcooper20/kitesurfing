@@ -100,7 +100,7 @@ With the wind layer on and the slider at a future hour, the map's spot card show
 - **Model check.** On a spot page, "Check the models" compares each forecast model with the nearest station over the last 7 days, at the station's own position. It shows the bias (in wind over 10 kn where there are at least 12 such hours), the average error, and the bias by wind quarter. Limits: the past values are each model's latest runs, so this is short-range bias, not multi-day skill; one week is a small sample; the station is not the beach.
 - **Tide limit.** Edit a spot to set "Tide needed: above X m". Ride windows on the spot page, the ranked list, alerts and the widget then leave out hours with the forecast sea level below it. The level is Open-Meteo's modelled sea level relative to mean sea level, not a tide gauge, and in shallow inlets its timing can be off. Hours with no sea level forecast are not ruled out.
 - **Learning the beach.** A session logged with your own wind reading also stores what the station and the forecast averaged for that window. After 5 such sessions at a spot, station and forecast figures offered for new sessions there are shifted by the average difference, if it is at least 1 kn and its scatter is 4 kn or less. Those thresholds are judgement calls.
-- **Coastal stations (Americas only).** NOAA National Data Buoy Center stations within 60 km are shown beside airport stations and used for session wind and the model check. Australia has no equivalent here: the Bureau of Meteorology's copyright notice prohibits automated extraction from its site, so the app does not read it.
+- **Coastal stations (Americas only).** NOAA National Data Buoy Center stations within 60 km are shown beside airport stations and used for session wind and the model check. Australia had no equivalent in this version: the Bureau of Meteorology's copyright notice prohibits automated extraction from its website, so the app does not read that. (Since 0.13.0 the app reads the Bureau's FTP service instead; see below.)
 - **Wetsuit and storms.** The wetsuit guide steps up when the air is colder than the water and the wind is 15 kn or more (half the gap, up to 3 degrees: a judgement call). A ride window with a thunderstorm forecast within 3 hours either side says so.
 
 ### Choosing the spot for a session (0.11.0)
@@ -110,6 +110,13 @@ Logging a past session, finishing a timed one started without a spot, and starti
 ### Forecast and actual chart (0.12.0)
 
 The spot page now leads with a line chart of the wind forecast for 1, 3 or 5 days from this morning, with the wind measured at the nearest station drawn over it up to now (gusts as dots) and a line marking the present. A sentence under it gives the station's average against the forecast for today so far. The forecast is for the spot and the measurement is from the station, which in Australia is an airport and can be tens of km away, so the gap between the lines is partly distance. The hourly table is still further down the page.
+
+### Bureau of Meteorology stations, and a chart that shows what was forecast (0.13.0)
+
+- **Bureau of Meteorology stations (Australia).** For Australian spots the app reads the Bureau's weather stations, many of them on piers, beacons and headlands, from the Bureau's anonymous FTP service (the channel it provides for this; the app still does not read its website). They appear under "Measured nearby", as station badges on the map, in the chart, in the model check and as session wind. The readings file is renewed every 10 minutes. A station's history covers 72 hours, so the model check uses 3 days there instead of 7. If the Bureau's server cannot be reached, the spot page says so in red and shows airports only.
+  **Not yet run against the Bureau's real server.** The machine the app is built on cannot make FTP connections, so the download code was tested against a stand-in FTP server, and the file readers against hand-made files in the layouts the Bureau documents. The first run on a phone is the real test. Some mobile networks block FTP.
+- **The forecast line shows what was forecast.** Until now the past part of the forecast line used the model's current values, which are revised after the fact, so the line flattered the forecast. The app now keeps the first forecast it downloads for a spot each day, the last one from the day before, and for starred spots an early outlook from the background check. Passed hours are drawn dashed from the forecast as it stood before them, and the sentence under the chart compares the station only with those and says when they were made. Where nothing was kept, the line is thin and faint, the legend calls it "Model now, with hindsight", and the sentence says the comparison is not a test of the forecast. Nothing is kept for a spot until it has been opened or starred.
+- **Reading the chart.** Tap or drag on the chart to read the measured and the forecast wind at that time, and when that forecast was made. Arrows under the chart give the direction: grey as measured, blue as forecast. Night is shaded. Forecast gusts are blue dots for the hours to come. A green band marks the wind you can ride, from your kites' learned ranges or the range in settings. The axis follows your speed unit.
 
 ## Build
 
@@ -135,7 +142,8 @@ Needs JDK 17+ and the Android SDK (platform 35).
 - None of the 0.6.0 map layers has been run on a phone. Satellite, clustering, markers, station badges and offline saving are checked by compiling and by unit tests only.
 - Offline saving depends on the tile host allowing bulk download and on the map library's tile cap (6,000 tiles by default). Satellite imagery is never saved offline.
 - Markers are your own notes. They are not official zones.
-- Station badges are airports only, so many beaches have none nearby.
+- Station badges are airports, NOAA buoy stations in the Americas and Bureau of Meteorology stations in Australia. Many beaches still have none nearby.
+- The Bureau of Meteorology feed has not been run against the Bureau's server (see 0.13.0 above).
 
 ## Data and attribution
 
@@ -144,6 +152,7 @@ Needs JDK 17+ and the Android SDK (platform 35).
 - Rain radar: [RainViewer](https://www.rainviewer.com), free for personal use with credit.
 - Satellite imagery: Esri World Imagery (Powered by Esri; sources Esri, Maxar, Earthstar Geographics). Esri's terms for use outside its own software without an account are not clear cut. Personal use only; do not distribute a build with this layer without checking them.
 - Spots: OpenStreetMap via the Overpass API (ODbL).
-- Station readings: [Aviation Weather Center](https://aviationweather.gov/data/api/).
+- Station readings: [Aviation Weather Center](https://aviationweather.gov/data/api/) and [NOAA National Data Buoy Center](https://www.ndbc.noaa.gov).
+- Australian station readings: © Bureau of Meteorology, from its [anonymous FTP service](https://www.bom.gov.au/catalogue/anon-ftp.shtml). Its default terms allow personal use; the data may not be supplied to others or used commercially.
 - US tide predictions: [NOAA CO-OPS](https://tidesandcurrents.noaa.gov).
 - Ground height: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (Mapzen Terrarium).

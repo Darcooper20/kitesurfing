@@ -19,14 +19,15 @@ android {
         applicationId = "com.darcooper.kite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.12.0"
+        versionCode = 28
+        versionName = "0.13.0"
         // Phones only: leaving out emulator (x86) libraries roughly halves the download.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     // One fixed key, kept in the repo, so every build installs over the last one. Android
-    // refuses an update signed with a different key. Personal app: the key is not a secret
-    // worth more than the private repo it sits in.
+    // refuses an update signed with a different key. The repo is public, so this key is not a
+    // secret: anyone can sign a build that Android would accept as an update to this app. The
+    // app itself only offers builds from this repo's releases branch.
     signingConfigs {
         getByName("debug") {
             storeFile = file("kite.keystore")

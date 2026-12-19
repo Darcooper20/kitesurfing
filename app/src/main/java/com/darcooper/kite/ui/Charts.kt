@@ -17,8 +17,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.darcooper.kite.domain.DirMark
+import com.darcooper.kite.domain.ForecastKind
+import com.darcooper.kite.domain.ForecastPoint
+import com.darcooper.kite.domain.Readout
+import com.darcooper.kite.domain.WindSample
+import com.darcooper.kite.domain.axisStep
+import com.darcooper.kite.domain.axisTop
+import com.darcooper.kite.domain.knTo
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -492,58 +508,153 @@ fun ScoreBar(score: Int?, modifier: Modifier = Modifier) {
 }
 
 
+/** Test tag of the forecast-and-actual chart. */
+const val WIND_CHART_TAG = "windChart"
+
+/** Width of the chart's value axis, left of the plot. */
+val WIND_CHART_PAD_LEFT = 30.dp
+
+val FORECAST_BLUE = Color(0xFF29B6F6)
+val MEASURED_GREY = Color(0xFFB0BEC5)
+val RANGE_GREEN = Color(0xFF6DD49A)
+
+/** The moment under a touch at [px] across a chart [widthPx] wide whose plot starts [padPx] in. */
+private fun chartTimeAt(px: Float, widthPx: Int, padPx: Float, startSec: Long, endSec: Long): Long =
+    startSec + (((px - padPx) / (widthPx - padPx)).coerceIn(0f, 1f).toDouble() * (endSec - startSec)).toLong()
+
 /**
- * Forecast against measured wind across [startSec]..[endSec]: the forecast as a bright line that
- * runs on past now, the station as a paler line that stops at its last report, and its gusts as dots.
+ * Forecast against measured wind across [startSec]..[endSec], in the display [unit].
+ *
+ * The forecast [line] is drawn by where each hour comes from: solid for hours still to come,
+ * dashed for passed hours as they were forecast beforehand, thin and faint for passed hours that
+ * only have the model's current values. The station is the grey line. Gusts are dots: grey as
+ * measured, blue as forecast for the hours still to come.
+ * Behind them: [night] shaded, and [bandKn], the wind the user can ride, as a green band. Under
+ * the plot a row of direction arrows ([marks]). A touch calls [onSelect] with the time under it;
+ * [readout] is the reading to mark.
  */
 @Composable
 fun WindCompareChart(
-    forecast: List<com.darcooper.kite.domain.WindSample>, actual: List<com.darcooper.kite.domain.WindSample>,
-    startSec: Long, endSec: Long, nowSec: Long, utcOffsetSec: Int, modifier: Modifier = Modifier,
+    line: List<ForecastPoint>, actual: List<WindSample>,
+    startSec: Long, endSec: Long, nowSec: Long, utcOffsetSec: Int, unit: String,
+    modifier: Modifier = Modifier,
+    night: List<Pair<Long, Long>> = emptyList(), marks: List<DirMark> = emptyList(),
+    bandKn: ClosedFloatingPointRange<Double>? = null,
+    readout: Readout? = null, onSelect: (Long) -> Unit = {},
 ) {
-    val f = forecast.filter { it.epochSec in startSec..endSec }
-    val a = actual.filter { it.epochSec in startSec..endSec }
-    val top = (((f.map { it.kn } + a.map { it.gustKn ?: it.kn }).maxOrNull() ?: 20.0) / 10).let { kotlin.math.ceil(it + 0.2) * 10 }.coerceAtLeast(20.0)
-    val forecastColor = Color(0xFF29B6F6)
-    val actualColor = Color(0xFFB0BEC5)
+    val a = remember(actual, startSec, endSec) { actual.filter { it.epochSec in startSec..endSec } }
+    // Room for everything drawn: the forecast, its gusts in the hours to come, and the measured gusts.
+    val maxKn = (line.map { if (it.kind == ForecastKind.LATEST) it.sample.gustKn ?: it.sample.kn else it.sample.kn } + a.map { it.gustKn ?: it.kn }).maxOrNull() ?: 0.0
+    val step = axisStep(unit)
+    val top = axisTop(knTo(maxKn, unit), unit)
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val grid = MaterialTheme.colorScheme.outlineVariant
     val nowColor = MaterialTheme.colorScheme.tertiary
-    Canvas(modifier.fillMaxWidth().height(190.dp)) {
-        val padLeft = 30.dp.toPx(); val padBottom = 22.dp.toPx(); val padTop = 8.dp.toPx()
-        val w = size.width - padLeft; val h = size.height - padTop - padBottom
+    val cursor = MaterialTheme.colorScheme.onSurface
+    val surface = MaterialTheme.colorScheme.surfaceContainer
+    val select by rememberUpdatedState(onSelect)
+    Canvas(
+        modifier.fillMaxWidth().height(220.dp).testTag(WIND_CHART_TAG)
+            .semantics { contentDescription = "Wind chart. Tap or drag to read a time." }
+            .pointerInput(startSec, endSec) {
+                detectTapGestures { select(chartTimeAt(it.x, size.width, WIND_CHART_PAD_LEFT.toPx(), startSec, endSec)) }
+            }
+            .pointerInput(startSec, endSec) {
+                detectHorizontalDragGestures(
+                    onDragStart = { select(chartTimeAt(it.x, size.width, WIND_CHART_PAD_LEFT.toPx(), startSec, endSec)) },
+                ) { change, _ ->
+                    change.consume()
+                    select(chartTimeAt(change.position.x, size.width, WIND_CHART_PAD_LEFT.toPx(), startSec, endSec))
+                }
+            },
+    ) {
+        val padLeft = WIND_CHART_PAD_LEFT.toPx(); val padTop = 8.dp.toPx()
+        val arrowsH = if (marks.isEmpty()) 0f else 18.dp.toPx()
+        val labelsH = 20.dp.toPx()
+        val w = size.width - padLeft; val h = size.height - padTop - arrowsH - labelsH
+        val bottom = padTop + h
         fun x(t: Long) = padLeft + ((t - startSec).toDouble() / (endSec - startSec) * w).toFloat()
-        fun y(kn: Double) = (padTop + h - kn / top * h).toFloat()
+        fun yOf(value: Double) = (bottom - (value / top).coerceIn(0.0, 1.0) * h).toFloat()
+        fun y(kn: Double) = yOf(knTo(kn, unit))
         val axis = textPaint(dim.toArgb(), 10.dp.toPx())
-        var kn = 0.0
-        while (kn <= top) {
-            drawLine(grid, Offset(padLeft, y(kn)), Offset(size.width, y(kn)))
-            drawLabel("%.0f".format(kn), 14.dp.toPx(), y(kn) + 4.dp.toPx(), axis)
-            kn += 10
+
+        // Night, then the wind the user can ride, both behind everything else.
+        night.forEach { (from, to) -> drawRect(Color.Black.copy(alpha = 0.3f), Offset(x(from), padTop), Size(x(to) - x(from), h)) }
+        if (bandKn != null && knTo(bandKn.start, unit) < top) {
+            val yTop = y(bandKn.endInclusive); val yLow = y(bandKn.start)
+            drawRect(RANGE_GREEN.copy(alpha = 0.13f), Offset(padLeft, yTop), Size(w, yLow - yTop))
+            drawLine(RANGE_GREEN.copy(alpha = 0.45f), Offset(padLeft, yLow), Offset(size.width, yLow))
+            if (knTo(bandKn.endInclusive, unit) < top) drawLine(RANGE_GREEN.copy(alpha = 0.45f), Offset(padLeft, yTop), Offset(size.width, yTop))
         }
+
+        var v = 0.0
+        while (v <= top + 1e-6) {
+            drawLine(grid, Offset(padLeft, yOf(v)), Offset(size.width, yOf(v)))
+            drawLabel("%.0f".format(v), 14.dp.toPx(), yOf(v) + 4.dp.toPx(), axis)
+            v += step
+        }
+        drawLabel(unit, padLeft + 5.dp.toPx(), padTop + 7.dp.toPx(), textPaint(dim.toArgb(), 10.dp.toPx(), align = Paint.Align.LEFT))
+
         // A tick every 6 hours on one day, at midnight and midday on longer spans.
-        val step = if (endSec - startSec <= 86_400) 6 else 12
+        val tick = if (endSec - startSec <= 86_400) 6 else 12
         var t = startSec
         while (t <= endSec) {
             val hr = (Math.floorMod(t + utcOffsetSec, 86_400L) / 3600).toInt()
-            if (hr % step == 0 && t > startSec && t < endSec) {
-                drawLine(grid, Offset(x(t), padTop), Offset(x(t), padTop + h), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
+            if (hr % tick == 0 && t > startSec && t < endSec) {
+                drawLine(grid, Offset(x(t), padTop), Offset(x(t), bottom), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
                 val label = if (hr == 0) java.time.Instant.ofEpochSecond(t).atOffset(java.time.ZoneOffset.ofTotalSeconds(utcOffsetSec)).dayOfWeek
                     .getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.ENGLISH) else "%02d".format(hr)
-                drawLabel(label, x(t), size.height - 6.dp.toPx(), axis)
+                drawLabel(label, x(t), size.height - labelsH / 2 + 2.dp.toPx(), axis)
             }
             t += 3600
         }
-        if (nowSec in startSec..endSec) drawLine(nowColor, Offset(x(nowSec), padTop), Offset(x(nowSec), padTop + h), strokeWidth = 1.5.dp.toPx())
-        fun line(pts: List<com.darcooper.kite.domain.WindSample>, color: Color, width: Float) {
-            if (pts.size < 2) return
+        if (nowSec in startSec..endSec) drawLine(nowColor, Offset(x(nowSec), padTop), Offset(x(nowSec), bottom), strokeWidth = 1.5.dp.toPx())
+
+        // Measured: gusts as dots, the wind as a line. A gap of more than 2 hours between reports is left open.
+        a.forEach { s -> s.gustKn?.let { drawCircle(MEASURED_GREY.copy(alpha = 0.55f), 1.6.dp.toPx(), Offset(x(s.epochSec), y(it))) } }
+        if (a.size >= 2) {
             val p = Path()
-            // A gap of more than 2 hours between reports is left open rather than bridged.
-            pts.forEachIndexed { n, s -> if (n == 0 || s.epochSec - pts[n - 1].epochSec > 7200) p.moveTo(x(s.epochSec), y(s.kn)) else p.lineTo(x(s.epochSec), y(s.kn)) }
-            drawPath(p, color, style = Stroke(width, cap = StrokeCap.Round))
+            a.forEachIndexed { n, s -> if (n == 0 || s.epochSec - a[n - 1].epochSec > 7200) p.moveTo(x(s.epochSec), y(s.kn)) else p.lineTo(x(s.epochSec), y(s.kn)) }
+            drawPath(p, MEASURED_GREY, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
         }
-        a.forEach { s -> s.gustKn?.let { drawCircle(actualColor.copy(alpha = 0.55f), 1.6.dp.toPx(), Offset(x(s.epochSec), y(it))) } }
-        line(a, actualColor, 2.dp.toPx())
-        line(f, forecastColor, 2.8.dp.toPx())
+
+        // Forecast gusts for the hours still to come, as dots like the measured ones.
+        line.forEach { p ->
+            val gust = p.sample.gustKn
+            if (p.kind == ForecastKind.LATEST && gust != null) drawCircle(FORECAST_BLUE.copy(alpha = 0.7f), 1.6.dp.toPx(), Offset(x(p.sample.epochSec), y(gust)))
+        }
+
+        // The forecast, each stretch drawn by where its later hour comes from.
+        val paths = ForecastKind.entries.associateWith { Path() }
+        var open: ForecastKind? = null
+        for (n in 1 until line.size) {
+            val from = line[n - 1].sample; val to = line[n]
+            if (to.sample.epochSec - from.epochSec > 7200) { open = null; continue }
+            val p = paths.getValue(to.kind)
+            if (open != to.kind) p.moveTo(x(from.epochSec), y(from.kn))
+            p.lineTo(x(to.sample.epochSec), y(to.sample.kn))
+            open = to.kind
+        }
+        drawPath(paths.getValue(ForecastKind.MODEL_NOW), FORECAST_BLUE.copy(alpha = 0.45f), style = Stroke(1.6.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(paths.getValue(ForecastKind.EARLIER), FORECAST_BLUE,
+            style = Stroke(2.4.dp.toPx(), cap = StrokeCap.Butt, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 4.dp.toPx()))))
+        drawPath(paths.getValue(ForecastKind.LATEST), FORECAST_BLUE, style = Stroke(2.8.dp.toPx(), cap = StrokeCap.Round))
+
+        // Where the wind comes from: grey as measured, blue as forecast.
+        marks.forEach { m ->
+            drawWindArrow(m.dirDeg.toFloat(), Offset(x(m.timeSec), bottom + arrowsH / 2 + 1.dp.toPx()), 12.dp.toPx(), if (m.measured) MEASURED_GREY else FORECAST_BLUE)
+        }
+
+        // The reading: a line through the time read, and a dot on each value there.
+        if (readout != null && readout.timeSec in startSec..endSec) {
+            val cx = x(readout.timeSec)
+            drawLine(cursor.copy(alpha = 0.7f), Offset(cx, padTop), Offset(cx, bottom), strokeWidth = 1.dp.toPx())
+            fun dot(kn: Double, color: Color) {
+                drawCircle(surface, 5.dp.toPx(), Offset(cx, y(kn)))
+                drawCircle(color, 3.5.dp.toPx(), Offset(cx, y(kn)))
+            }
+            readout.actual?.let { dot(it.kn, MEASURED_GREY) }
+            readout.forecast?.let { dot(it.sample.kn, FORECAST_BLUE) }
+        }
     }
 }

@@ -4,6 +4,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import com.darcooper.kite.domain.keepForecasts
+import com.darcooper.kite.domain.keepOutlook
+import com.darcooper.kite.domain.snapshotOf
 import java.io.File
 
 /** Everything the app remembers, kept as small JSON files in the app's private folder. */
@@ -44,6 +47,35 @@ class Store(private val dir: File) {
     fun loadConditions(spotId: String): SpotConditions? = readOne(cacheFile(spotId), SpotConditions.serializer(), compact)
     fun saveConditions(spotId: String, v: SpotConditions) = writeOne(cacheFile(spotId), SpotConditions.serializer(), v, compact)
     fun dropConditions(spotId: String) { File(dir, cacheFile(spotId)).delete() }
+
+    // ---- Forecasts kept as they stood, to compare with what happened ---------------------------
+
+    private fun keptFile(spotId: String) = "kept_" + spotId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json"
+    fun loadKept(spotId: String): KeptForecasts? = readOne(keptFile(spotId), KeptForecasts.serializer(), compact)
+    fun dropKept(spotId: String) { File(dir, keptFile(spotId)).delete() }
+
+    /**
+     * Call after every forecast download: keeps the day's first one as it stood. [last] is the
+     * download that [fresh] replaces. Returns what is now kept for the spot.
+     */
+    fun keepDownload(spotId: String, last: SpotConditions?, fresh: SpotConditions): KeptForecasts? = synchronized(keptLock) {
+        val before = loadKept(spotId)
+        val snap = snapshotOf(fresh.forecast, fresh.fetchedAtMs / 1000) ?: return before
+        val after = keepForecasts(before, last?.let { snapshotOf(it.forecast, it.fetchedAtMs / 1000) }, snap, fresh.forecast.utcOffsetSec)
+        if (after !== before) writeOne(keptFile(spotId), KeptForecasts.serializer(), after, compact)
+        after
+    }
+
+    /** Call when a short outlook was loaded in the background: keeps the day's first one for the spot. */
+    fun keepBrief(spotId: String, brief: Brief): KeptForecasts? = synchronized(keptLock) {
+        val before = loadKept(spotId)
+        if (brief.fetchedAtMs <= 0) return before
+        val asForecast = Forecast(brief.times, brief.utcOffsetSec, emptyList(), listOf(ModelSeries(WindModel.BEST, brief.speedKn, brief.gustKn, brief.dirDeg)))
+        val snap = snapshotOf(asForecast, brief.fetchedAtMs / 1000) ?: return before
+        val after = keepOutlook(before, snap, brief.utcOffsetSec)
+        if (after !== before) writeOne(keptFile(spotId), KeptForecasts.serializer(), after, compact)
+        after
+    }
 
     fun loadNow(): Map<String, NowWind> =
         readOne("now.json", MapSerializer(String.serializer(), NowWind.serializer()), compact) ?: emptyMap()
@@ -89,6 +121,11 @@ class Store(private val dir: File) {
     }
 
     private val compact = Json { ignoreUnknownKeys = true }
+
+    private companion object {
+        /** The app and its background check both keep forecasts; one at a time, so neither undoes the other. */
+        val keptLock = Any()
+    }
 
     private fun <T> readOne(name: String, s: kotlinx.serialization.KSerializer<T>, j: Json = json): T? {
         val f = File(dir, name)

@@ -52,6 +52,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.Close
+import com.darcooper.kite.domain.ForecastKind
+import com.darcooper.kite.domain.directionMarks
+import com.darcooper.kite.domain.forecastLine
+import com.darcooper.kite.domain.hourEpochs
+import com.darcooper.kite.domain.lineSummary
+import com.darcooper.kite.domain.nightSpans
+import com.darcooper.kite.domain.readoutAt
+import com.darcooper.kite.domain.readoutWords
+import com.darcooper.kite.domain.summaryWords
 import com.darcooper.kite.domain.Agreement
 import com.darcooper.kite.domain.agreement
 import com.darcooper.kite.domain.compass
@@ -375,8 +387,10 @@ fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
 
 /**
  * The standard forecast view: the wind forecast for today and up to 4 days after as a line, with
- * the wind measured at the nearest station drawn over it as far as now.
+ * the wind measured at the nearest station drawn over it as far as now. Hours that have passed
+ * show the forecast as it stood before them wherever one was kept, so the two can be compared.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ActualVsForecastCard(vm: MainViewModel, spot: Spot, data: SpotConditions, nowMs: Long = System.currentTimeMillis()) {
     val obs = vm.observations[spot.id]
@@ -385,44 +399,93 @@ fun ActualVsForecastCard(vm: MainViewModel, spot: Spot, data: SpotConditions, no
     val f = data.forecast
     val model = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull() ?: return
     var days by remember { mutableStateOf(1) }
+    val unit = Units.speed
     val nowSec = nowMs / 1000
     val startSec = com.darcooper.kite.domain.localDayStart(nowSec, f.utcOffsetSec)
     val endSec = startSec + days * 86_400L
-    val forecast = com.darcooper.kite.domain.forecastSamples(f.times, f.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg)
+    val kept = vm.keptForecasts[spot.id]
+    val latest = remember(f, model.model) { com.darcooper.kite.domain.forecastSamples(f.times, f.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg) }
+    val line = remember(latest, kept, model.model, startSec, endSec, nowSec) { forecastLine(latest, kept, model.model, startSec, endSec, nowSec) }
+    val actual = hist?.samples ?: emptyList()
+    val night = remember(f, startSec, endSec) {
+        nightSpans(hourEpochs(f.times, f.utcOffsetSec).mapIndexedNotNull { i, t -> t?.let { it to f.isDay.getOrNull(i) } }, startSec, endSec)
+    }
+    val marks = remember(line, actual, startSec, endSec, nowSec) { directionMarks(line, actual, startSec, endSec, nowSec, f.utcOffsetSec) }
+    var selected by remember(spot.id, days, model.model) { mutableStateOf<Long?>(null) }
+    val readout = selected?.let { readoutAt(line, actual, it) }
+    val range = vm.rideRange
     SectionCard("Wind: forecast and actual", trailing = model.model.label) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(1 to "1-Day", 3 to "3-Day", 5 to "5-Day").forEach { (d, label) -> FilterChip(days == d, { days = d }, { Text(label) }) }
         }
-        WindCompareChart(forecast, hist?.samples ?: emptyList(), startSec, endSec, nowSec, f.utcOffsetSec)
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            LegendDot(Color(0xFF29B6F6), "Forecast at the spot")
-            LegendDot(Color(0xFFB0BEC5), "Measured (dots: gusts)")
+        // What the chart says at the time touched. The row keeps its height so the chart does not jump.
+        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (readout == null) {
+                Text("Tap or drag on the chart to read a time.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                val (time, words) = readoutWords(readout, unit, f.utcOffsetSec)
+                Column(Modifier.weight(1f)) {
+                    Text(time, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(words, style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(onClick = { selected = null }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Clear the reading", modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        WindCompareChart(
+            line, actual, startSec, endSec, nowSec, f.utcOffsetSec, unit,
+            night = night, marks = marks, bandKn = range.lowKn..range.highKn, readout = readout,
+            onSelect = { t -> selected = readoutAt(line, actual, t)?.timeSec },
+        )
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (line.any { it.kind == ForecastKind.LATEST }) {
+                LegendMark(LegendStyle.SOLID, if (line.any { it.kind == ForecastKind.LATEST && it.sample.gustKn != null }) "Forecast (dots: gusts)" else "Forecast")
+            }
+            if (line.any { it.kind == ForecastKind.EARLIER }) LegendMark(LegendStyle.DASHED, "Forecast as it stood")
+            if (line.any { it.kind == ForecastKind.MODEL_NOW }) LegendMark(LegendStyle.FAINT, "Model now, with hindsight")
+            if (actual.any { it.epochSec in startSec..endSec }) LegendMark(LegendStyle.MEASURED, "Measured (dots: gusts)")
+            LegendMark(LegendStyle.BAND, "Your range, ${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} $unit")
         }
         if (hist == null) {
             Text(if (obs == null) "Looking for a weather station nearby to draw the measured wind." else if (obs.isEmpty()) "No weather station is reporting near this spot, so only the forecast is drawn." else "Loading the station's readings…",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@SectionCard
         }
-        val sum = com.darcooper.kite.domain.compareSummary(forecast, hist.samples, startSec, nowSec)
+        val sum = lineSummary(line, hist.samples, startSec, nowSec)
         val last = hist.samples.lastOrNull()
         Text(
             "Measured at ${hist.station.stationName}, ${fmtKm(hist.station.distanceKm)} from the spot" +
                 (last?.let { ", last report ${fmtAge(nowMs - it.epochSec * 1000)}" } ?: "") + ". " +
-                (sum?.let {
-                    val d = kotlin.math.abs(it.diffKn)
-                    "So far today (${it.hours} h) the station averaged ${fmtOne(knTo(it.actualKn, Units.speed))} ${Units.speed} against a forecast of ${fmtOne(knTo(it.forecastKn, Units.speed))}" +
-                        (if (d < 1) ", about the same." else ", ${fmtOne(knTo(d, Units.speed))} ${if (it.diffKn > 0) "above" else "below"} it.")
-                } ?: "Not enough reports today to compare yet.") +
+                (sum?.let { summaryWords(it, unit, f.utcOffsetSec, startSec) } ?: "Not enough reports today to compare yet.") +
                 " The station is not on the beach, so part of any gap is the distance, not the forecast.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
+private enum class LegendStyle { SOLID, DASHED, FAINT, MEASURED, BAND }
+
+/** A legend entry drawn the way its line is drawn on the chart. */
 @Composable
-private fun LegendDot(color: Color, label: String) {
+private fun LegendMark(style: LegendStyle, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        androidx.compose.foundation.Canvas(Modifier.width(14.dp).height(4.dp)) { drawRect(color) }
+        androidx.compose.foundation.Canvas(Modifier.width(18.dp).height(8.dp)) {
+            val a = androidx.compose.ui.geometry.Offset(0f, size.height / 2)
+            val b = androidx.compose.ui.geometry.Offset(size.width, size.height / 2)
+            when (style) {
+                LegendStyle.SOLID -> drawLine(FORECAST_BLUE, a, b, strokeWidth = 2.8.dp.toPx())
+                LegendStyle.DASHED -> drawLine(FORECAST_BLUE, a, b, strokeWidth = 2.4.dp.toPx(),
+                    pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.dp.toPx())))
+                LegendStyle.FAINT -> drawLine(FORECAST_BLUE.copy(alpha = 0.45f), a, b, strokeWidth = 1.6.dp.toPx())
+                LegendStyle.MEASURED -> drawLine(MEASURED_GREY, a, b, strokeWidth = 2.dp.toPx())
+                LegendStyle.BAND -> {
+                    drawRect(RANGE_GREEN.copy(alpha = 0.25f))
+                    drawLine(RANGE_GREEN.copy(alpha = 0.6f), androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f))
+                    drawLine(RANGE_GREEN.copy(alpha = 0.6f), androidx.compose.ui.geometry.Offset(0f, size.height), androidx.compose.ui.geometry.Offset(size.width, size.height))
+                }
+            }
+        }
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

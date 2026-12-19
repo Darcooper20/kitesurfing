@@ -122,6 +122,23 @@ data class Forecast(
     val rainMm: List<Double?> = emptyList(),
 )
 
+/**
+ * A forecast kept as it stood when it was downloaded, so that later it can be set against what
+ * the wind really did. [startSec] is the first hour kept, the first that had not yet begun at
+ * [takenSec]; each list entry in [models] is one hour after the last.
+ */
+@Serializable
+data class ForecastSnapshot(val takenSec: Long, val startSec: Long, val models: List<ModelSeries>)
+
+/**
+ * The forecasts kept for one spot: [first] is the first download of the current day there, and
+ * [prev] the last download before that day began, which covers the hours before [first].
+ * [early] is the day's first background outlook (best-match model only), kept when it was taken
+ * before [first], so a starred spot has a forecast from early in the day even if it was not opened.
+ */
+@Serializable
+data class KeptForecasts(val first: ForecastSnapshot? = null, val prev: ForecastSnapshot? = null, val early: ForecastSnapshot? = null)
+
 @Serializable
 data class Marine(
     val times: List<String>,
