@@ -1,5 +1,9 @@
 # Kite
 
+**[Download the latest Android app (kite.apk)](https://raw.githubusercontent.com/darcooper20/kitesurfing/releases/kite.apk)** · [what version is that?](https://github.com/Darcooper20/kitesurfing/blob/releases/version.json)
+
+The app is published on the [`releases` branch](https://github.com/Darcooper20/kitesurfing/tree/releases), not under GitHub's Releases panel. Once installed, it updates itself from there.
+
 A personal Android app for kitesurfing: a map of spots with multi-model wind forecasts,
 tides and temperatures, plus a session log that learns the wind range of each of your kites.
 
