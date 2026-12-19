@@ -56,6 +56,7 @@ object Updater {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val out = File(dir, "kite-${info.versionCode}.apk")
+        Net.check(URL(BASE + info.apk).host)
         val c = URL(BASE + info.apk).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 20_000; c.readTimeout = 30_000

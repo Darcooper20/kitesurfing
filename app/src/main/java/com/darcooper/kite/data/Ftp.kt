@@ -24,6 +24,7 @@ object Ftp {
      * Throws [IOException] when the server cannot be reached or refuses the file.
      */
     fun <T> retrieve(host: String, path: String, port: Int = 21, timeoutMs: Int = 20_000, read: (InputStream) -> T): T {
+        Net.check(host)
         Socket().use { control ->
             control.connect(InetSocketAddress(host, port), timeoutMs)
             control.soTimeout = timeoutMs

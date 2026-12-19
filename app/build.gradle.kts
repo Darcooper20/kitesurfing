@@ -55,6 +55,8 @@ android {
             it.dependsOn(robolectricRuntimeDir)
             it.systemProperty("robolectric.offline", "true")
             it.systemProperty("robolectric.dependency.dir", robolectricRuntimeDir.get().destinationDir.absolutePath)
+            // Tests must not reach real services: screens under test build the real view model, which downloads.
+            it.systemProperty("kite.offline", "true")
             it.maxHeapSize = "2g"
         }
     }

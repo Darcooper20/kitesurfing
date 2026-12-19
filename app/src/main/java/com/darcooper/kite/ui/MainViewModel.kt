@@ -690,6 +690,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val url = com.darcooper.kite.data.SpotImport.firstUrl(text) ?: return null
         val full = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
+                com.darcooper.kite.data.Net.check(java.net.URL(url).host)
                 val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
                 try {
                     c.connectTimeout = 10_000; c.readTimeout = 10_000; c.instanceFollowRedirects = true

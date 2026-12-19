@@ -258,6 +258,7 @@ fun httpGet(url: String, timeoutMs: Int = 20_000): String = httpRequest(url, nul
 
 /** Raw bytes of a small file, such as a map tile. */
 fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray {
+    Net.check(URL(url).host)
     val c = URL(url).openConnection() as HttpURLConnection
     try {
         c.connectTimeout = timeoutMs
@@ -271,6 +272,7 @@ fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray {
 }
 
 fun httpRequest(url: String, postBody: String?, timeoutMs: Int = 20_000): String {
+    Net.check(URL(url).host)
     val c = URL(url).openConnection() as HttpURLConnection
     try {
         c.connectTimeout = timeoutMs
