@@ -266,6 +266,9 @@ fun WindTimeBar(
 ) {
     Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
+        Column {
+        // Loading or a fault. It can be long, so it has the full width.
+        if (status != null) Text(status, Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.padding(start = if (onPlay != null) 2.dp else 14.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onPlay != null) {
                 androidx.compose.material3.IconButton(onClick = onPlay) {
@@ -278,17 +281,18 @@ fun WindTimeBar(
             Column(Modifier.width(124.dp)) {
                 val t = Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
                 Text(if (hoursAhead == 0) "Now" else SLIDER_FMT.format(t), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(status ?: when {
-                    hoursAhead == 0 -> "Badges show the current wind"
-                    hoursAhead < 48 -> "+$hoursAhead h · badges show this hour"
-                    hoursAhead <= 120 -> "+${hoursAhead / 24} d ${hoursAhead % 24} h · badges show this hour"
-                    else -> "+${hoursAhead / 24} d · trend only"
+                Text(when {
+                    hoursAhead == 0 -> "Current wind"
+                    hoursAhead < 48 -> "+$hoursAhead h"
+                    hoursAhead <= 120 -> "+${hoursAhead / 24} d ${hoursAhead % 24} h"
+                    else -> "+${hoursAhead / 24} d, trend only"
                 }, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
             val pos = WIND_STEPS.indexOfLast { it <= hoursAhead }.coerceAtLeast(0)
             Slider(pos.toFloat(), { onChange(WIND_STEPS[it.roundToInt().coerceIn(0, WIND_STEPS.lastIndex)]) },
                 valueRange = 0f..WIND_STEPS.lastIndex.toFloat(), modifier = Modifier.weight(1f))
+        }
         }
     }
 }

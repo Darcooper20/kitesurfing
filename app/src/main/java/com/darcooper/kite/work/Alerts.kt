@@ -20,6 +20,7 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.darcooper.kite.data.Net
 import com.darcooper.kite.R
 import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Observation
@@ -201,7 +202,7 @@ object Alerts {
                         { onNowVerdict(spot, it, range, sessions, nowSec, brief, settings.speedUnit) },
                         { e ->
                             if (e is kotlinx.coroutines.CancellationException) throw e
-                            NowVerdict(spot, null, "not checked: the stations could not be read (${e.message ?: e.javaClass.simpleName})", NowKind.NO_READING)
+                            NowVerdict(spot, null, "not checked: the stations could not be read (${Net.words(e)})", NowKind.NO_READING)
                         },
                     )
                 }

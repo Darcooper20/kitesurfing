@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the user entered, and nothing else. Android backs up at most 25 MB per app and nothing at all beyond that; the saved map tiles alone can be more. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="file" path="spots_user.json" />
+        <include domain="file" path="spots_osm.json" />
+        <include domain="file" path="markers.json" />
+        <include domain="file" path="kites.json" />
+        <include domain="file" path="sessions.json" />
+        <include domain="file" path="favourites.json" />
+        <include domain="file" path="settings.json" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="spots_user.json" />
+        <include domain="file" path="spots_osm.json" />
+        <include domain="file" path="markers.json" />
+        <include domain="file" path="kites.json" />
+        <include domain="file" path="sessions.json" />
+        <include domain="file" path="favourites.json" />
+        <include domain="file" path="settings.json" />
+    </device-transfer>
+</data-extraction-rules>

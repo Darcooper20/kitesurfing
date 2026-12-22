@@ -112,10 +112,21 @@ class Store(private val dir: File) {
 
     // ---- Backup ---------------------------------------------------------------------------
 
-    fun exportBackup(nowMs: Long): String = json.encodeToString(
-        Backup.serializer(),
-        Backup(1, nowMs, loadUserSpots(), loadOsmSpots(), loadKites(), loadSessions(), loadFavourites().toList(), loadSettings(), loadMarkers()),
-    )
+    /** Everything the user entered. Where the map was left and what this phone was asked stay out: they are about the phone. */
+    fun backup(nowMs: Long) = Backup(1, nowMs, loadUserSpots(), loadOsmSpots(), loadKites(), loadSessions(), loadFavourites().toList(),
+        loadSettings().copy(mapAt = emptyList(), askedLocation = false), loadMarkers())
+
+    fun exportBackup(nowMs: Long): String = json.encodeToString(Backup.serializer(), backup(nowMs))
+
+    /** Whether [b] holds a session, kite, spot or marker that is not on this phone. */
+    fun lacks(b: Backup): Boolean {
+        fun ids(x: Backup) = x.sessions.map { it.id } + x.kites.map { it.id } + x.userSpots.map { it.id } + x.markers.map { it.id }
+        return !ids(backup(0)).toSet().containsAll(ids(b))
+    }
+
+    fun loadBackupPlace(): BackupPlace? = readOne("backup_place.json", BackupPlace.serializer())
+    fun saveBackupPlace(v: BackupPlace) = writeOne("backup_place.json", BackupPlace.serializer(), v)
+    fun dropBackupPlace() { File(dir, "backup_place.json").delete() }
 
     /** Parses a backup file, or throws with a message fit to show. */
     fun parseBackup(text: String): Backup =
@@ -137,25 +148,26 @@ class Store(private val dir: File) {
         saveKites(merge(loadKites(), b.kites) { it.id }.sortedByDescending { it.sizeM2 })
         saveSessions(merge(loadSessions(), b.sessions) { it.id }.sortedByDescending { it.epochMs })
         saveFavourites(loadFavourites() + b.favourites)
-        saveSettings(b.settings)
+        saveSettings(loadSettings().let { b.settings.copy(mapAt = it.mapAt, askedLocation = it.askedLocation) })
         saveMarkers(merge(loadMarkers(), b.markers) { it.id })
     }
 
     private val compact = Json { ignoreUnknownKeys = true }
 
-    private companion object {
+    companion object {
         /** The app and its background check both keep forecasts; one at a time, so neither undoes the other. */
-        val keptLock = Any()
+        private val keptLock = Any()
 
         /** One file operation at a time. The background checks run in the app's own process, so this covers them. */
-        val fileLock = Any()
+        private val fileLock = Any()
 
-        const val PROBLEMS = "problems.json"
+        private const val PROBLEMS = "problems.json"
 
-        /** Files that hold what the user entered. The rest are downloads and notes the app can make again. */
-        val PRECIOUS = setOf(
-            "spots_user.json", "spots_osm.json", "markers.json", "kites.json", "sessions.json", "favourites.json", "settings.json", "active.json",
-        )
+        /** Files that hold what the user entered. The rest are downloads and notes the app can make again. The same list is in res/xml for Android's own backup. */
+        val BACKED_UP = setOf("spots_user.json", "spots_osm.json", "markers.json", "kites.json", "sessions.json", "favourites.json", "settings.json")
+
+        /** The same and the running session, which belongs to this phone and this day. */
+        private val PRECIOUS = BACKED_UP + "active.json"
     }
 
     private fun <T> read(name: String, s: kotlinx.serialization.KSerializer<T>): List<T> = readOne(name, ListSerializer(s)) ?: emptyList()
@@ -204,11 +216,12 @@ fun mergeSpots(seed: List<Spot>, osm: List<Spot>, user: List<Spot>): List<Spot> 
 fun sessionsCsv(sessions: List<Session>, kites: List<Kite>): String {
     fun q(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
     val names = kites.associate { it.id to it.name }
-    val head = "time_utc,spot,kite,board,wind_kn,gust_kn,direction_deg,power,wind_source,notes"
+    val head = "time_utc,spot,kite,board,wind_kn,gust_kn,direction_deg,power,wind_source,notes,minutes,sea_level_m"
     return (listOf(head) + sessions.map { s ->
         listOf(
             java.time.Instant.ofEpochMilli(s.epochMs).toString(), q(s.spotName), q(names[s.kiteId] ?: "Deleted kite"), q(s.board),
             s.windKn.toString(), s.gustKn?.toString() ?: "", s.dirDeg?.toString() ?: "", s.power.toString(), s.windSource, q(s.notes),
+            s.endMs?.let { ((it - s.epochMs) / 60_000).toString() } ?: "", s.seaLevelM?.let { "%.2f".format(java.util.Locale.ROOT, it) } ?: "",
         ).joinToString(",")
     }).joinToString("\n")
 }

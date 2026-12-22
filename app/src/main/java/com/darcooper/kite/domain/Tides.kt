@@ -48,3 +48,39 @@ fun tideLevelAt(points: List<com.darcooper.kite.data.TidePoint>, epochMs: Long):
     val t = (epochMs - a.epochMs).toDouble() / (b.epochMs - a.epochMs)
     return a.heightM + (b.heightM - a.heightM) * (1 - kotlin.math.cos(Math.PI * t)) / 2
 }
+
+/**
+ * The lowest level between [startMs] and [endMs] from hourly [levels] (epoch seconds to metres, in order), read off the
+ * line between two hours at either end. Null when an hour in or around that time is missing.
+ */
+fun lowestLevel(levels: List<Pair<Long, Double>>, startMs: Long, endMs: Long): Double? {
+    val from = startMs / 1000.0
+    val to = endMs / 1000.0
+    val near = levels.filter { it.first > from - 3600 && it.first < to + 3600 }
+    if (near.isEmpty() || near.first().first > from || near.last().first < to || near.zipWithNext().any { (a, b) -> b.first - a.first > 3600 }) return null
+    fun at(sec: Double): Double {
+        val a = near.last { it.first <= sec }
+        val b = near.first { it.first >= sec }
+        return if (a.first == b.first) a.second else a.second + (b.second - a.second) * (sec - a.first) / (b.first - a.first)
+    }
+    return (listOf(at(from), at(to)) + near.filter { it.first > from && it.first < to }.map { it.second }).min()
+}
+
+/** The sea levels [sessions] sessions at a spot were ridden at, each at its lowest. */
+data class RiddenTide(val lowM: Double, val highM: Double, val sessions: Int) {
+    /** The lowest level as a tide limit: a whole tenth, rounded down so that the level that was ridden passes. */
+    val limitM: Double get() = kotlin.math.floor(lowM * 10 + 1e-6) / 10
+}
+
+fun riddenTide(sessions: List<com.darcooper.kite.data.Session>, spotId: String): RiddenTide? {
+    val at = sessions.filter { it.spotId == spotId }.mapNotNull { it.seaLevelM }
+    return if (at.isEmpty()) null else RiddenTide(at.min(), at.max(), at.size)
+}
+
+fun riddenTideText(r: RiddenTide): String =
+    if (r.sessions == 1) "Ridden here with the sea at %+.1f m (1 session).".format(r.lowM)
+    else "Ridden here with the sea at %+.1f to %+.1f m (%d sessions, the lowest level of each).".format(r.lowM, r.highM, r.sessions)
+
+/** How far either side of mean sea level a tide limit can be set, in metres: as far as the tide goes at the spot, and at least 1.5. */
+fun tideReachM(levels: List<Double?>, limit: Double?): Double =
+    kotlin.math.ceil(maxOf(1.5, (levels.filterNotNull() + listOfNotNull(limit)).maxOfOrNull { kotlin.math.abs(it) } ?: 0.0) * 2) / 2

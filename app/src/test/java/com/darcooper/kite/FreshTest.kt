@@ -77,7 +77,8 @@ class FreshTest {
     private fun vm(
         current: suspend (List<Pair<Double, Double>>) -> List<NowWind> = { throw IOException("offline") },
         waves: suspend (List<Pair<Double, Double>>) -> List<WaveSeries> = { throw IOException("offline") },
-    ) = MainViewModel(app, windFor = { asked++; forecast }, seaFor = { marine }, currentFor = current, wavesFor = waves, clock = { t })
+        grid: suspend (List<Pair<Double, Double>>) -> List<NodeSeries> = { throw IOException("offline") },
+    ) = MainViewModel(app, windFor = { asked++; forecast }, seaFor = { marine }, currentFor = current, wavesFor = waves, gridOf = grid, clock = { t })
 
     @Test fun `the page moves on with the clock`() {
         val vm = vm()
@@ -130,6 +131,32 @@ class FreshTest {
         assertEquals(10.0, vm.probe(-38.0, 145.0)!!.speedKn, 0.01)
         t += 5 * 3_600_000L; vm.tick()
         assertEquals(15.0, vm.probe(-38.0, 145.0)!!.speedKn, 0.01)
+    }
+
+    @Test fun `a wind layer that did not load says so in plain words and is tried again within a minute`() {
+        var down = true
+        var asks = 0
+        val vm = vm(grid = { pts -> asks++; if (down) throw java.net.SocketException("Connection reset"); pts.map { NodeSeries(hour, List(40) { 10.0 }, List(40) { 200.0 }, t) } })
+        vm.loadWindGrid(-38.05, 144.95, -37.95, 145.05); idle()
+        assertEquals("The wind layer did not load: the connection broke off. Kite tries again by itself.", vm.windLayerStatus)
+        val first = asks
+        down = false; t += 60_000; vm.tick(); idle()
+        assertTrue(asks > first)
+        assertEquals(null, vm.windLayerStatus)
+        assertEquals(10.0, vm.probe(-38.0, 145.0)!!.speedKn, 0.01)
+        val second = asks
+        t += 60_000; vm.tick(); idle()
+        assertEquals("once it is there it is not asked for each minute", second, asks)
+    }
+
+    @Test fun `a service that says no is not asked again each minute`() {
+        var asks = 0
+        val vm = vm(grid = { asks++; error("Open-Meteo: Hourly API request limit exceeded.") })
+        vm.loadWindGrid(-38.05, 144.95, -37.95, 145.05); idle()
+        assertEquals("The wind layer did not load: Open-Meteo: Hourly API request limit exceeded.", vm.windLayerStatus)
+        val first = asks
+        t += 60_000; vm.tick(); idle()
+        assertEquals(first, asks)
     }
 
     @Test fun `waves that failed to load are asked for again`() {

@@ -153,7 +153,16 @@ private fun hasLocationPermission(ctx: Context) =
     ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
-private const val BADGE_PX = 132
+/** Sizes on the screen in dp, the same on every phone. */
+private const val BADGE_DP = 40
+private const val STATION_DP = 36
+private const val MARK_DP = 30
+
+/** A map icon of [dp] on this phone's screen. It carries the screen's density, which is how the map knows its size. */
+fun mapIcon(ctx: Context, dp: Int, draw: (Int) -> android.graphics.Bitmap): android.graphics.Bitmap {
+    val m = ctx.resources.displayMetrics
+    return draw((dp * m.density).roundToInt()).apply { density = m.densityDpi }
+}
 
 /** Badge image id for a wind reading. Direction is bucketed to 10 degrees to limit images. */
 private fun badgeId(w: NowWind?, tint: Int?): String {
@@ -186,7 +195,7 @@ fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange
 
 /** Builds the marker features and makes sure every badge image they use exists in the style. */
 private fun toFeatures(
-    style: Style?, spots: List<Spot>, now: Map<String, NowWind>, tintFor: ((Spot, NowWind?) -> Int?)? = null,
+    ctx: Context, style: Style?, spots: List<Spot>, now: Map<String, NowWind>, tintFor: ((Spot, NowWind?) -> Int?)? = null,
 ): FeatureCollection =
     FeatureCollection.fromFeatures(spots.map { s ->
         val w = now[s.id]
@@ -194,7 +203,7 @@ private fun toFeatures(
         val id = badgeId(w, tint)
         if (style != null && style.getImage(id) == null) {
             val dir = w?.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
-            style.addImage(id, windBadgeBitmap(w?.speedKn?.roundToInt(), dir, BADGE_PX, tint))
+            style.addImage(id, mapIcon(ctx, BADGE_DP) { px -> windBadgeBitmap(w?.speedKn?.roundToInt(), dir, px, tint) })
         }
         Feature.fromGeometry(Point.fromLngLat(s.lon, s.lat)).apply {
             addStringProperty("id", s.id)
@@ -281,6 +290,9 @@ fun MapScreen(
             getMapAsync { m ->
                 val (lat, lon, zoom) = pick?.let { Triple(it.lat, it.lon, 14.0) } ?: vm.mapStart ?: DEFAULT_CENTRE
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
+                // Their place is under the time bar, where nobody can read them: MapCredit says it instead.
+                m.uiSettings.isLogoEnabled = false
+                m.uiSettings.isAttributionEnabled = false
                 if (pickBearing) {
                     // The arrow is turned by dragging, so the map itself must hold still, north up.
                     m.uiSettings.setAllGesturesEnabled(false)
@@ -295,17 +307,15 @@ fun MapScreen(
                     st.addLayer(
                         SymbolLayer(STATION_LAYER, STATION_SRC).withProperties(
                             PropertyFactory.iconImage(Expression.get("icon")),
-                            PropertyFactory.iconSize(0.3f),
                             PropertyFactory.iconAllowOverlap(true),
                             PropertyFactory.iconIgnorePlacement(true),
                         )
                     )
-                    MapMarker.TYPES.forEach { (type, _) -> st.addImage("mark-$type", markerBitmap(type, 96)) }
+                    MapMarker.TYPES.forEach { (type, _) -> st.addImage("mark-$type", mapIcon(ctx, MARK_DP) { px -> markerBitmap(type, px) }) }
                     st.addSource(GeoJsonSource(MARK_SRC, FeatureCollection.fromFeatures(emptyList())))
                     st.addLayer(
                         SymbolLayer(MARK_LAYER, MARK_SRC).withProperties(
                             PropertyFactory.iconImage(Expression.get("icon")),
-                            PropertyFactory.iconSize(0.3f),
                             PropertyFactory.iconAllowOverlap(true),
                             PropertyFactory.iconIgnorePlacement(true),
                         ).apply { minZoom = 9f }
@@ -323,7 +333,7 @@ fun MapScreen(
                     // Spots merge into count bubbles when the map is zoomed far out.
                     st.addSource(
                         GeoJsonSource(
-                            SRC, toFeatures(null, emptyList(), emptyMap()),
+                            SRC, FeatureCollection.fromFeatures(emptyList()),
                             GeoJsonOptions().withCluster(true).withClusterMaxZoom(CLUSTER_MAX_ZOOM).withClusterRadius(42),
                         )
                     )
@@ -349,7 +359,6 @@ fun MapScreen(
                     st.addLayer(
                         SymbolLayer(LAYER_CIRCLE, SRC).withProperties(
                             PropertyFactory.iconImage(Expression.get("icon")),
-                            PropertyFactory.iconSize(0.36f),
                             PropertyFactory.iconAllowOverlap(true),
                             PropertyFactory.iconIgnorePlacement(true),
                         ).apply { setFilter(Expression.not(Expression.has("point_count"))) }
@@ -360,7 +369,7 @@ fun MapScreen(
                             PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
                             PropertyFactory.textSize(12f),
                             PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
-                            PropertyFactory.textOffset(arrayOf(0f, 1.5f)),
+                            PropertyFactory.textOffset(arrayOf(0f, 1.7f)),
                             PropertyFactory.textHaloColor(Color.WHITE),
                             PropertyFactory.textHaloWidth(1.5f),
                             PropertyFactory.textOptional(true),
@@ -378,7 +387,8 @@ fun MapScreen(
                     if (picking) return@addOnMapClickListener false
                     val pt: PointF = m.projection.toScreenLocation(p)
                     // A finger is fatter than a marker, so search a box around the tap.
-                    val box = RectF(pt.x - 28, pt.y - 28, pt.x + 28, pt.y + 28)
+                    val near = 12 * ctx.resources.displayMetrics.density
+                    val box = RectF(pt.x - near, pt.y - near, pt.x + near, pt.y + near)
                     val hit = m.queryRenderedFeatures(box, LAYER_CIRCLE).firstOrNull()
                     peekId = hit?.getStringProperty("id")
                     stationPeek = null; markerPeek = null; probe = null; layersOpen = false
@@ -445,7 +455,7 @@ fun MapScreen(
     val shownSec = vm.windEpochHour * 3600 + if (hoursAhead == 0) vm.nowMs / 1000 % 3600 else 0
     LaunchedEffect(style, spots, nowSnapshot, byRideable, range, Units.speed, vm.refreshKey, hoursAhead) {
         val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, range, shownSec) } else null
-        style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(style, spots, nowSnapshot, tint))
+        style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(ctx, style, spots, nowSnapshot, tint))
     }
     val stations = if (vm.stationsOn && !picking) vm.stations else emptyList()
     LaunchedEffect(style, stations, Units.speed) {
@@ -454,7 +464,7 @@ fun MapScreen(
             val kn = o.windKn?.roundToInt()
             val dir = o.dirDeg?.let { (it / 10).roundToInt() * 10 % 360 }
             val id = "station-$kn-${dir ?: "x"}-${Units.speed}"
-            if (st.getImage(id) == null) st.addImage(id, stationBadgeBitmap(kn, dir, BADGE_PX))
+            if (st.getImage(id) == null) st.addImage(id, mapIcon(ctx, STATION_DP) { px -> stationBadgeBitmap(kn, dir, px) })
             Feature.fromGeometry(Point.fromLngLat(o.lon, o.lat)).apply { addStringProperty("id", o.stationId); addStringProperty("icon", id) }
         }))
     }
@@ -625,6 +635,7 @@ fun MapScreen(
         }
 
         Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (chooseFor != null) ChooseBanner(chooseFor, onChooseCancel)
             if (vm.windLayerOn) WindLegend(mode = vm.washMode)
             if (vm.radarOn) RadarNote(vm.radarFrame?.epochSec, vm.radarStatus, nowMs = vm.nowMs)
             if (vm.badgesByRideable) RideLegend()
@@ -634,11 +645,7 @@ fun MapScreen(
                     TextButton(onClick = retryStreets) { Text("Try again") }
                 }
             }
-            if (imagery) {
-                Text("Imagery: Powered by Esri. Sources: Esri, Maxar, Earthstar Geographics",
-                    Modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-                    style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White)
-            }
+            MapCredit(streets = !plain, imagery = imagery)
             vm.osmStatus?.let {
                 Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
@@ -647,9 +654,6 @@ fun MapScreen(
             }
         }
 
-        if (chooseFor != null && !picking) {
-            ChooseBanner(chooseFor, onChooseCancel, Modifier.align(Alignment.TopCenter).padding(top = 96.dp, start = 12.dp, end = 12.dp))
-        }
         val peek = peekId?.let { id -> spots.firstOrNull { it.id == id } }
         val bottom = Modifier.align(Alignment.BottomCenter).padding(12.dp)
         when {
@@ -916,7 +920,7 @@ fun SpotPeek(
                     Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (future) {
-                        Text(peekTimeLabel(hoursAhead), style = MaterialTheme.typography.labelMedium,
+                        Text(peekTimeLabel(hoursAhead, vm.nowMs), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     Text(
@@ -1141,6 +1145,17 @@ fun RadarNote(epochSec: Long?, status: String?, modifier: Modifier = Modifier, n
     Text(text, modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
         style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White)
 }
+
+/** Whose map this is. The free street map and the imagery both ask for it in plain sight. */
+@Composable
+fun MapCredit(streets: Boolean, imagery: Boolean) = Text(
+    listOfNotNull(
+        "© OpenStreetMap contributors · OpenFreeMap © OpenMapTiles".takeIf { streets },
+        "Imagery: Powered by Esri. Sources: Esri, Maxar, Earthstar Geographics".takeIf { imagery },
+    ).joinToString("\n"),
+    Modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+    style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White,
+)
 
 /** Shown across the map while it is being used to choose a spot. */
 @Composable

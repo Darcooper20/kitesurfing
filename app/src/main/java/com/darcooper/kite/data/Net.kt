@@ -1,6 +1,13 @@
 package com.darcooper.kite.data
 
+import java.io.EOFException
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 /**
  * The switch that keeps the unit tests off the network. When the JVM runs with
@@ -18,5 +25,27 @@ object Net {
         if (off && host != "127.0.0.1" && host != "localhost" && host != "::1") {
             throw IOException("Network is switched off for tests (kite.offline)")
         }
+    }
+
+    /** A connection that was there and broke off, as opposed to none at all or no answer. */
+    private fun brokeOff(e: Throwable) = e !is ConnectException && e !is NoRouteToHostException &&
+        (e is SocketException || e is SSLException || e is EOFException || (e is IOException && e.message.orEmpty().let { it.startsWith("unexpected end") || it.startsWith("Premature EOF") }))
+
+    /** Runs a request, and once more when the connection broke off: on a phone network that is common and the second try nearly always works. */
+    fun <T> request(send: () -> T): T = try { send() } catch (e: IOException) {
+        if (!brokeOff(e)) throw e
+        Thread.sleep(400)
+        send()
+    }
+
+    /**
+     * Why something failed, in words for the screen. What Android says about a broken connection, such as
+     * "ssl=0x704db789b188: I/O error during system call", tells the reader nothing. Everything else keeps its own message.
+     */
+    fun words(e: Throwable): String = when {
+        e is UnknownHostException || e is ConnectException || e is NoRouteToHostException -> "no connection"
+        e is SocketTimeoutException -> "no answer in time"
+        brokeOff(e) -> "the connection broke off"
+        else -> e.message ?: e.javaClass.simpleName
     }
 }

@@ -225,6 +225,23 @@ object OpenMeteo {
         }
     }
 
+    /** How far back sea levels are asked for. In December 2026 the service had them for December 2025 and none for January 2024. */
+    const val PAST_SEA_LIMIT_DAYS = 365
+
+    fun pastSeaUrl(lat: Double, lon: Double, startMs: Long, endMs: Long): String =
+        "https://marine-api.open-meteo.com/v1/marine?latitude=$lat&longitude=$lon&hourly=sea_level_height_msl&timezone=GMT" +
+            "&start_date=${utcDay(startMs - 3_600_000)}&end_date=${utcDay(endMs + 3_600_000)}"
+
+    /** Sea level for hours gone by, as epoch seconds to metres. Hours without a value are left out. */
+    suspend fun fetchPastSea(lat: Double, lon: Double, startMs: Long, endMs: Long): List<Pair<Long, Double>> =
+        withContext(Dispatchers.IO) { parsePastSea(httpGet(pastSeaUrl(lat, lon, startMs, endMs), 30_000)) }
+
+    fun parsePastSea(body: String): List<Pair<Long, Double>> {
+        val h = parseRoot(body)["hourly"]!!.jsonObject
+        val lv = doubles(h, "sea_level_height_msl")
+        return strings(h, "time").mapIndexedNotNull { i, t -> lv.getOrNull(i)?.let { utcSec(t) to it } }
+    }
+
     fun seaLevelUrl(points: List<Pair<Double, Double>>, days: Int): String =
         "https://marine-api.open-meteo.com/v1/marine?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
@@ -277,7 +294,7 @@ object OpenMeteo {
 fun httpGet(url: String, timeoutMs: Int = 20_000): String = httpRequest(url, null, timeoutMs)
 
 /** Raw bytes of a small file, such as a map tile. */
-fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray {
+fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray = Net.request {
     Net.check(URL(url).host)
     val c = URL(url).openConnection() as HttpURLConnection
     try {
@@ -285,13 +302,13 @@ fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray {
         c.readTimeout = timeoutMs
         c.setRequestProperty("User-Agent", "KiteApp/0.1 (Android)")
         if (c.responseCode !in 200..299) error("HTTP ${c.responseCode} from ${URL(url).host}")
-        return c.inputStream.use { it.readBytes() }
+        c.inputStream.use { it.readBytes() }
     } finally {
         c.disconnect()
     }
 }
 
-fun httpRequest(url: String, postBody: String?, timeoutMs: Int = 20_000): String {
+fun httpRequest(url: String, postBody: String?, timeoutMs: Int = 20_000): String = Net.request {
     Net.check(URL(url).host)
     val c = URL(url).openConnection() as HttpURLConnection
     try {
@@ -309,7 +326,7 @@ fun httpRequest(url: String, postBody: String?, timeoutMs: Int = 20_000): String
         val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
         // Open-Meteo reports errors as JSON with a "reason"; let the parser surface that.
         if (code !in 200..299 && !text.trimStart().startsWith("{")) error("HTTP $code from ${URL(url).host}")
-        return text
+        text
     } finally {
         c.disconnect()
     }

@@ -87,6 +87,9 @@ import com.darcooper.kite.domain.maskFromBeach
 import com.darcooper.kite.domain.maskText
 import com.darcooper.kite.domain.riddenSectors
 import com.darcooper.kite.domain.riddenText
+import com.darcooper.kite.domain.riddenTide
+import com.darcooper.kite.domain.riddenTideText
+import com.darcooper.kite.domain.tideReachM
 import com.darcooper.kite.domain.stationSource
 import com.darcooper.kite.domain.windColor
 import kotlin.math.roundToInt
@@ -742,20 +745,31 @@ private fun EditSpotDialog(
                 Text("Tide needed", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(minTide?.let { "Above %+.1f m".format(it) } ?: "Any tide", Modifier.width(108.dp))
-                    // Off at the far left, then -1.5 m to +1.5 m in steps of 0.1.
+                    // Off at the far left, then from the lowest tide to the highest in steps of 0.1 m.
+                    val reach = (tideReachM((vm.conditions[spot.id] as? LoadState.Ready)?.data?.marine?.seaLevelM.orEmpty(), spot.minTideM) * 10).roundToInt()
                     androidx.compose.material3.Slider(
-                        (minTide?.let { (it * 10).roundToInt() + 16 } ?: 0).toFloat(),
-                        { val q = it.roundToInt(); minTide = if (q == 0) null else (q - 16) / 10.0 },
-                        valueRange = 0f..31f, steps = 30, modifier = Modifier.weight(1f),
+                        (minTide?.let { (it * 10).roundToInt() + reach + 1 } ?: 0).toFloat(),
+                        { val q = it.roundToInt(); minTide = if (q == 0) null else (q - reach - 1) / 10.0 },
+                        valueRange = 0f..(2 * reach + 1f), steps = 2 * reach, modifier = Modifier.weight(1f),
                     )
                 }
-                Text("Hours with the forecast sea level below this are left out of ride windows. Levels are relative to mean sea level and come from a model, not a tide gauge: set it from the tide chart on a day you know worked.",
+                LaunchedEffect(spot.id) { vm.fillSeaLevels(spot.id) }
+                val tides = remember(vm.sessions, spot.id) { riddenTide(vm.sessions, spot.id) }
+                if (tides != null) {
+                    Text(riddenTideText(tides) + " Lower than that is untested, not necessarily too shallow.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedButton(onClick = { minTide = tides.limitM }) { Text("Use the lowest, %+.1f m".format(tides.limitM)) }
+                }
+                Text("Hours with the forecast sea level below this are left out of ride windows. Levels are relative to mean sea level and come from a model, not a tide gauge" + (if (tides == null) ". Kite notes the level of each session you log here, which shows what has worked." else "."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 OutlinedTextField(notes, { notes = it }, label = { Text("Notes (hazards, rules, tide)") }, modifier = Modifier.fillMaxWidth())
                 if (vm.isUserEdited(spot.id)) {
-                    TextButton(onClick = { vm.deleteSpot(spot.id); onDeleted() }) {
-                        Text(if (spot.id.startsWith("user-")) "Delete spot" else "Discard my edits", color = MaterialTheme.colorScheme.error)
+                    // There is no way back, so one tap is not enough.
+                    var sure by remember { mutableStateOf(false) }
+                    val own = spot.id.startsWith("user-")
+                    TextButton(onClick = { if (sure) { vm.deleteSpot(spot.id); onDeleted() } else sure = true }) {
+                        Text(if (own) (if (sure) "Tap again to delete this spot" else "Delete spot") else if (sure) "Tap again to discard them" else "Discard my edits",
+                            color = MaterialTheme.colorScheme.error)
                     }
                 }
             }

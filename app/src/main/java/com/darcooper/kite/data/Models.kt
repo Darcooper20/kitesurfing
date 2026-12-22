@@ -91,13 +91,20 @@ data class Session(
     val modelKn: Double? = null,
     /** Which station [stationKn] was read at. Null for sessions saved before stations were named. */
     val stationId: String? = null,
+    /** The lowest sea level during the session by the same model as the forecast, in metres from mean sea level. Filled in later by the app. */
+    val seaLevelM: Double? = null,
 ) {
+    val endOrGuessMs: Long get() = endMs ?: (epochMs + GUESS_MS)
+
     /** Gust factor above which a session counts as gusty and is trusted less. */
     val gusty: Boolean get() = gustKn != null && windKn > 0 && gustKn / windKn >= GUSTY_FACTOR
 
     companion object {
         const val GUSTY_FACTOR = 1.5
         val BOARDS = listOf("Twintip", "Surfboard", "Foil")
+
+        /** How long a session without an end is taken to have lasted when its wind and tide are looked up. */
+        const val GUESS_MS = 90 * 60_000L
     }
 }
 
@@ -228,6 +235,13 @@ data class Settings(
     val askedLocation: Boolean = false,
     /** Where the map was left: latitude, longitude, zoom. Empty until it has been moved. */
     val mapAt: List<Double> = emptyList(),
+)
+
+/** The file the backup is kept in, and how the last save went. [print] and [counts] are of what was last written. */
+@Serializable
+data class BackupPlace(
+    val uri: String, val name: String = "", val savedAtMs: Long = 0, val error: String? = null,
+    val print: Int = 0, val counts: List<Int> = emptyList(),
 )
 
 /** Everything the user has entered, as one file for backup and restore. */

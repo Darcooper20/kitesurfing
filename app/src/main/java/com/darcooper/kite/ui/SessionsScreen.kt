@@ -358,7 +358,7 @@ fun LogSessionScreen(
         lengthMin == null && edit != null -> null
         else -> start + (lengthMin ?: 90) * 60_000L
     }
-    val win = start to (end ?: (start + 90 * 60_000L))
+    val win = start to (end ?: (start + Session.GUESS_MS))
     val inFuture = win.second > now + 15 * 60_000
     fun timeMoved() { if (windSource != "manual") windFixed = false }
 

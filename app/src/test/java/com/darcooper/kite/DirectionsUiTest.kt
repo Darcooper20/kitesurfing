@@ -1,5 +1,8 @@
 package com.darcooper.kite
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
 import android.app.Application
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Offset
@@ -102,9 +105,11 @@ class DirectionsUiTest {
             val kite = vm.kites.first().id
             sessionDirs.forEachIndexed { i, d -> vm.putSession(Session("s$i", 1_000L * i, base.id, base.name, kite, 20.0, null, d, 0)) }
         }
-        rule.setContent { KiteTheme { Surface { SpotScreen(vm, vm.spots.first { it.id == base.id }, {}, {}) } } }
+        rule.setContent { KiteTheme { Surface { vm.spots.firstOrNull { it.id == page }?.let { SpotScreen(vm, it, {}, {}) } } } }
         return vm
     }
+    /** Which spot's page is open. */
+    private var page by mutableStateOf(SeedSpots.all.first().id)
 
     private fun openEditor() = rule.onNodeWithContentDescription("Edit spot").performClick()
 
@@ -311,5 +316,78 @@ class DirectionsUiTest {
         java.io.File("build/shots").mkdirs()
         rule.onNodeWithTag(DIR_ROSE_TAG).captureRoboImage("build/shots/directions_rose.png")
         rule.onNode(isDialog()).captureRoboImage("build/shots/directions_editor.png")
+    }
+
+    // ---- The tide a spot needs, from the sessions ridden there ----------------------------------
+
+    private val t0 = Instant.now().truncatedTo(ChronoUnit.HOURS).toEpochMilli() - 40 * 3_600_000L
+    private fun seaVm(asked: MutableList<Pair<Long, Long>>, sea: (Long, Long) -> List<Pair<Long, Double>>): MainViewModel {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.filesDir.listFiles()?.forEach { it.delete() }
+        val vm = MainViewModel(app, pastSeaFor = { _, from, to -> asked += from to to; sea(from, to) })
+        vm.saveSpot(base)
+        vm.conditions[base.id] = LoadState.Ready(conditions(225.0))
+        vm.setObservationsForTest(base.id, emptyList())
+        return vm
+    }
+    /** The sea falls by 0.1 m an hour from +1 m at [t0]. */
+    private fun falling(from: Long, to: Long) = (from / 3_600_000 - 1..to / 3_600_000 + 1).map { it * 3600 to 1.0 - 0.1 * (it - t0 / 3_600_000) }
+    private fun ride(id: String, atHour: Int, hours: Int = 2) = Session(id, t0 + atHour * 3_600_000L, base.id, base.name, "k", 20.0, null, 225, 0, endMs = t0 + (atHour + hours) * 3_600_000L)
+
+    @Test fun aLoggedSessionGetsItsSeaLevelByItself() {
+        val vm = seaVm(mutableListOf(), ::falling)
+        vm.putSession(ride("a", 4)); rule.waitForIdle()
+        assertEquals("the lowest during it", 0.4, vm.sessions.single().seaLevelM!!, 1e-6)
+        assertEquals("kept", 0.4, com.darcooper.kite.data.Store(ApplicationProvider.getApplicationContext<Application>().filesDir).loadSessions().single().seaLevelM!!, 1e-6)
+    }
+
+    @Config(sdk = [34], qualifiers = NARROW)
+    @Test fun olderSessionsAreFilledInOneGoAndSetTheTideLimit() {
+        val asked = mutableListOf<Pair<Long, Long>>()
+        var down = true
+        val vm = seaVm(asked) { a, b -> if (down) throw java.io.IOException("offline") else falling(a, b) }
+        vm.putSession(ride("a", 4)); vm.putSession(ride("b", 10)); rule.waitForIdle()
+        asked.clear(); down = false
+        rule.setContent { KiteTheme { Surface { SpotScreen(vm, vm.spots.first { it.id == base.id }, {}, {}) } } }
+        openEditor(); rule.waitForIdle()
+        assertEquals("one request for both", listOf(t0 + 4 * 3_600_000L to t0 + 12 * 3_600_000L), asked)
+        rule.onNodeWithText("Ridden here with the sea at -0.2 to +0.4 m (2 sessions, the lowest level of each).", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("untested, not necessarily too shallow", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Use the lowest, -0.2 m").performScrollTo().performClick()
+        rule.onNodeWithText("Above -0.2 m").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Save").performClick()
+        assertEquals(-0.2, vm.spots.first { it.id == base.id }.minTideM!!, 1e-9)
+    }
+
+    @Test fun aSessionMovedToAnotherTimeForgetsItsOldLevel() {
+        val asked = mutableListOf<Pair<Long, Long>>()
+        val vm = seaVm(asked, ::falling)
+        vm.putSession(ride("a", 4)); rule.waitForIdle()
+        vm.putSession(vm.sessions.single().copy(epochMs = t0 + 7 * 3_600_000L, endMs = t0 + 9 * 3_600_000L)); rule.waitForIdle()
+        assertEquals(0.1, vm.sessions.single().seaLevelM!!, 1e-6)
+    }
+
+    @Test fun aSpotWithoutSeaLevelsIsAskedForOnceAndNotAgainEachTime() {
+        val asked = mutableListOf<Pair<Long, Long>>()
+        val vm = seaVm(asked) { _, _ -> emptyList() }
+        vm.putSession(ride("a", 4)); rule.waitForIdle()
+        repeat(3) { vm.fillSeaLevels(base.id); rule.waitForIdle() }
+        assertEquals(1, asked.size)
+        assertNull(vm.sessions.single().seaLevelM)
+    }
+
+    // ---- Deleting ------------------------------------------------------------------------------
+
+    @Config(sdk = [34], qualifiers = NARROW)
+    @Test fun deletingASpotAsksFirst() {
+        val vm = show()
+        val own = vm.newSpot("Mine", -38.1, 145.1)
+        vm.conditions[own.id] = LoadState.Ready(conditions(225.0)); vm.setObservationsForTest(own.id, emptyList())
+        page = own.id; rule.waitForIdle()
+        openEditor()
+        rule.onNodeWithText("Delete spot").performScrollTo().performClick(); rule.waitForIdle()
+        assertTrue("one tap is not enough", vm.spots.any { it.id == own.id })
+        rule.onNodeWithText("Tap again to delete this spot").performScrollTo().performClick(); rule.waitForIdle()
+        assertTrue(vm.spots.none { it.id == own.id })
     }
 }

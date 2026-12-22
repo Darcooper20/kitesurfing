@@ -351,7 +351,7 @@ class BomFeed(
                 throw e
             } catch (e: Exception) {
                 store[state.letter] = Cached(now, null, e)
-                status = Status(now, false, e.message ?: e.javaClass.simpleName)
+                status = Status(now, false, Net.words(e))
                 throw e
             }
         }

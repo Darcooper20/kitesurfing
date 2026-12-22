@@ -43,6 +43,7 @@ import com.darcooper.kite.domain.WindField
 import com.darcooper.kite.domain.buildField
 import com.darcooper.kite.domain.distanceKm
 import com.darcooper.kite.domain.gridFor
+import com.darcooper.kite.data.Net
 import com.darcooper.kite.data.OpenMeteo
 import com.darcooper.kite.data.Overpass
 import com.darcooper.kite.data.SeedSpots
@@ -69,8 +70,10 @@ class MainViewModel @JvmOverloads constructor(
     private val seaFor: suspend (Spot) -> com.darcooper.kite.data.Marine = { OpenMeteo.fetchSea(it.lat, it.lon) },
     private val pastWindFor: suspend (Spot, Long, Long) -> List<com.darcooper.kite.domain.WindSample> =
         { s, from, to -> OpenMeteo.fetchPastWind(s.lat, s.lon, from, to) },
+    private val pastSeaFor: suspend (Spot, Long, Long) -> List<Pair<Long, Double>> = { s, from, to -> OpenMeteo.fetchPastSea(s.lat, s.lon, from, to) },
     private val currentFor: suspend (List<Pair<Double, Double>>) -> List<NowWind> = { OpenMeteo.fetchCurrent(it) },
     private val wavesFor: suspend (List<Pair<Double, Double>>) -> List<WaveSeries> = { OpenMeteo.fetchWaveGrid(it) },
+    private val gridOf: suspend (List<Pair<Double, Double>>) -> List<NodeSeries> = { OpenMeteo.fetchGrid(it) },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AndroidViewModel(app) {
     private val store = Store(app.filesDir)
@@ -84,6 +87,9 @@ class MainViewModel @JvmOverloads constructor(
     fun tick() {
         nowMs = clock()
         rebuildField()
+        failedBox?.let { b -> loadWindGrid(b[0], b[1], b[2], b[3]) }
+        // It is saved in the background.
+        readBackupPlace()
     }
 
     var userSpots by mutableStateOf(store.loadUserSpots()); private set
@@ -109,9 +115,11 @@ class MainViewModel @JvmOverloads constructor(
     init { Units.apply(settings) }
 
     fun updateSettings(v: Settings) {
+        // A slider reports every pixel; only a real change is worth a write.
+        if (v == settings) return
         val alertsChanged = v.alertsOn != settings.alertsOn || v.onNowOn != settings.onNowOn
         settings = v
-        store.saveSettings(v)
+        keep { store.saveSettings(v) }
         Units.apply(v)
         if (alertsChanged) runCatching { Alerts.schedule(getApplication(), v) }
     }
@@ -200,7 +208,7 @@ class MainViewModel @JvmOverloads constructor(
                 if (checks.isEmpty()) error("the station has too few readings to compare")
                 ModelCheckResult(station, checks, com.darcooper.kite.domain.hourlyObs(obs).size)
             }.onSuccess { modelChecks[spot.id] = it; modelCheckStatus.remove(spot.id) }
-                .onFailure { modelCheckStatus[spot.id] = "Could not check: ${it.message ?: it.javaClass.simpleName}" }
+                .onFailure { modelCheckStatus[spot.id] = "Could not check: ${Net.words(it)}" }
         }
     }
     fun setModelCheckForTest(spotId: String, r: ModelCheckResult) { modelChecks[spotId] = r }
@@ -220,7 +228,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             runCatching { OpenMeteo.fetchBriefWithTide(need) }
                 .onSuccess { r -> need.zip(r).forEach { (s, b) -> briefs[s.id] = b }; rankStatus = null }
-                .onFailure { rankStatus = "Could not load forecasts: ${it.message ?: it.javaClass.simpleName}" }
+                .onFailure { rankStatus = "Could not load forecasts: ${Net.words(it)}" }
             briefLoading = false
         }
     }
@@ -261,7 +269,7 @@ class MainViewModel @JvmOverloads constructor(
                 val g = held ?: Terrain.grid(south, west, north, east).also { shadowGrid = it }
                 Shadow(withContext(Dispatchers.Default) { windShadow(g, dir.toDouble()) }, g, dir)
             }.onSuccess { shadow = it; shadowStatus = null }
-                .onFailure { if (it !is kotlinx.coroutines.CancellationException) shadowStatus = "Wind shadow: ${it.message ?: it.javaClass.simpleName}" }
+                .onFailure { if (it !is kotlinx.coroutines.CancellationException) shadowStatus = "Wind shadow: ${Net.words(it)}" }
         }
     }
 
@@ -326,7 +334,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             runCatching { com.darcooper.kite.data.RainViewer.latest() }
                 .onSuccess { radarFrame = it; radarFetchedMs = clock(); radarStatus = null }
-                .onFailure { radarStatus = "Radar unavailable: ${it.message ?: it.javaClass.simpleName}" }
+                .onFailure { radarStatus = "Radar unavailable: ${Net.words(it)}" }
         }
     }
 
@@ -373,12 +381,12 @@ class MainViewModel @JvmOverloads constructor(
 
     fun addMarker(lat: Double, lon: Double, type: String, note: String) {
         markers = markers + MapMarker("m-${UUID.randomUUID()}", lat, lon, type, note.trim())
-        store.saveMarkers(markers)
+        keep { store.saveMarkers(markers) }
     }
 
     fun deleteMarker(id: String) {
         markers = markers.filter { it.id != id }
-        store.saveMarkers(markers)
+        keep { store.saveMarkers(markers) }
     }
 
     var satelliteOn: Boolean
@@ -398,6 +406,8 @@ class MainViewModel @JvmOverloads constructor(
 
     /** A box asked for while a load was running; loaded as soon as that one finishes. */
     private var pendingBox: DoubleArray? = null
+    /** The part of the map whose wind did not load for want of a connection. [tick] asks for it again. */
+    private var failedBox: DoubleArray? = null
 
     /**
      * The wind field at the chosen hour, or null until one has loaded. This is state that only
@@ -458,11 +468,12 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         gridLoading = true
+        failedBox = null
         if (absent > 0) windLayerStatus = "Loading wind…"
         viewModelScope.launch {
             // Several small requests at once come back sooner than one big one.
             val results = missing.chunked(GRID_CHUNK).map { chunk ->
-                async { chunk to runCatching { OpenMeteo.fetchGrid(chunk.map { it.second }) } }
+                async { chunk to runCatching { gridOf(chunk.map { it.second }) } }
             }.awaitAll()
             var failure: Throwable? = null
             results.forEach { (chunk, r) ->
@@ -470,7 +481,10 @@ class MainViewModel @JvmOverloads constructor(
                     .onFailure { failure = it }
             }
             if (failure == null) lastCompleteGrid = g
-            windLayerStatus = failure?.let { "Wind layer: ${it.message ?: it.javaClass.simpleName}" }
+            // A lost connection often comes back in a moment. A service that said no is left alone until the next refresh.
+            val again = failure is java.io.IOException
+            failedBox = if (again) doubleArrayOf(south, west, north, east) else null
+            windLayerStatus = failure?.let { "The wind layer did not load: ${Net.words(it).trimEnd('.')}." + if (again) " Kite tries again by itself." else "" }
             gridVersion++
             rebuildField()
             gridLoading = false
@@ -525,7 +539,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun toggleFavourite(id: String) {
         favourites = if (id in favourites) favourites - id else favourites + id
-        store.saveFavourites(favourites)
+        keep { store.saveFavourites(favourites) }
     }
 
     /** Fetches current wind for those of [wanted] that are missing or stale, in one request. */
@@ -539,7 +553,7 @@ class MainViewModel @JvmOverloads constructor(
         nowLoading = true
         viewModelScope.launch {
             runCatching { currentFor(need.map { it.lat to it.lon }) }
-                .onSuccess { r -> need.zip(r).forEach { (s, w) -> nowWind[s.id] = w }; store.saveNow(nowWind.toMap()) }
+                .onSuccess { r -> need.zip(r).forEach { (s, w) -> nowWind[s.id] = w }; runCatching { store.saveNow(nowWind.toMap()) } }
             nowLoading = false
             pendingNow?.let { pendingNow = null; refreshNow(it) }
         }
@@ -572,7 +586,7 @@ class MainViewModel @JvmOverloads constructor(
             val sea = async { runCatching { seaFor(spot) } }
             val forecast = runCatching { windFor(spot) }.getOrElse { e ->
                 sea.cancel()
-                val why = e.message ?: e.javaClass.simpleName
+                val why = Net.words(e)
                 conditions[spot.id] = if (kept != null) LoadState.Ready(kept, offline = why) else LoadState.Failed(why)
                 return@launch
             }
@@ -616,7 +630,7 @@ class MainViewModel @JvmOverloads constructor(
             observations.remove(spot.id); obsAt.remove(spot.id); tides.remove(spot.id); briefs.remove(spot.id)
         }
         userSpots = userSpots.filter { it.id != spot.id } + spot
-        store.saveUserSpots(userSpots)
+        keep { store.saveUserSpots(userSpots) }
     }
 
     fun newSpot(name: String, lat: Double, lon: Double): Spot =
@@ -625,7 +639,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Removes a user spot, or discards the user's edits to a seed or OSM spot. */
     fun deleteSpot(id: String) {
         userSpots = userSpots.filter { it.id != id }
-        store.saveUserSpots(userSpots)
+        keep { store.saveUserSpots(userSpots) }
         conditions.remove(id)
         // A seed or OSM spot may spring back to where it was: what was kept for the edited place no longer fits.
         store.dropConditions(id)
@@ -646,10 +660,10 @@ class MainViewModel @JvmOverloads constructor(
                     val known = osmSpots.map { it.id }.toSet()
                     val fresh = found.filter { it.id !in known }
                     osmSpots = osmSpots + fresh
-                    store.saveOsmSpots(osmSpots)
+                    keep { store.saveOsmSpots(osmSpots) }
                     osmStatus = "OpenStreetMap: ${found.size} spots here, ${fresh.size} new."
                 }
-                .onFailure { osmStatus = "OpenStreetMap load failed: ${it.message ?: it.javaClass.simpleName}" }
+                .onFailure { osmStatus = "OpenStreetMap load failed: ${Net.words(it)}" }
         }
     }
 
@@ -672,7 +686,7 @@ class MainViewModel @JvmOverloads constructor(
                     update = if (newer) info else null
                     if (manual || newer) updateStatus = if (newer) null else "You have the latest version."
                 }
-                .onFailure { if (manual) updateStatus = "Could not check for updates: ${it.message ?: it.javaClass.simpleName}" }
+                .onFailure { if (manual) updateStatus = "Could not check for updates: ${Net.words(it)}" }
         }
     }
 
@@ -686,7 +700,7 @@ class MainViewModel @JvmOverloads constructor(
                 val f = com.darcooper.kite.data.Updater.download(ctx, info) { updateStatus = "Downloading… $it%" }
                 updateStatus = "Downloaded. Confirm the update in the prompt Android shows."
                 com.darcooper.kite.data.Updater.install(ctx, f)
-            }.onFailure { updateStatus = "Update failed: ${it.message ?: it.javaClass.simpleName}" }
+            }.onFailure { updateStatus = "Update failed: ${Net.words(it)}" }
             updateBusy = false
         }
     }
@@ -710,7 +724,7 @@ class MainViewModel @JvmOverloads constructor(
                         val known = osmSpots.map { it.id }.toSet()
                         val fresh = found.filter { it.id !in known }
                         osmSpots = osmSpots + fresh
-                        store.saveOsmSpots(osmSpots)
+                        keep { store.saveOsmSpots(osmSpots) }
                         added += fresh.size
                     }
                     .onFailure { failed.add(r.name) }
@@ -735,7 +749,7 @@ class MainViewModel @JvmOverloads constructor(
                 source = Spot.SOURCE_USER, approx = true, notes = "Imported from $source")
         }
         userSpots = userSpots + made
-        store.saveUserSpots(userSpots)
+        keep { store.saveUserSpots(userSpots) }
         return made.size
     }
 
@@ -764,21 +778,21 @@ class MainViewModel @JvmOverloads constructor(
     fun addKite(name: String, sizeM2: Double): Kite {
         val k = Kite(UUID.randomUUID().toString(), name, sizeM2)
         kites = (kites + k).sortedByDescending { it.sizeM2 }
-        store.saveKites(kites)
+        keep { store.saveKites(kites) }
         return k
     }
 
     /** Deletes a kite. Its sessions are kept so the history is not lost. */
     fun deleteKite(id: String) {
         kites = kites.filter { it.id != id }
-        store.saveKites(kites)
+        keep { store.saveKites(kites) }
     }
 
     // ---- Timed sessions ---------------------------------------------------------------------
     /** The session in progress, or stopped and waiting to be logged. */
     var active by mutableStateOf(store.loadActive()); private set
 
-    private fun putActive(v: com.darcooper.kite.data.ActiveSession?) { active = v; store.saveActive(v) }
+    private fun putActive(v: com.darcooper.kite.data.ActiveSession?) { active = v; keep { store.saveActive(v) } }
 
     fun startSession(spot: Spot?, nowMs: Long = clock()) =
         putActive(com.darcooper.kite.data.ActiveSession(nowMs, spot?.id, spot?.name.orEmpty()))
@@ -816,14 +830,59 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Adds a session, or replaces the one with the same id. */
     fun putSession(s: Session) {
-        sessions = (sessions.filter { it.id != s.id } + s).sortedByDescending { it.epochMs }
-        store.saveSessions(sessions)
+        // The sea level belongs to the place and hours it was read for.
+        val was = sessions.firstOrNull { it.id == s.id }
+        val moved = was != null && (was.epochMs != s.epochMs || was.endMs != s.endMs || was.spotId != s.spotId)
+        sessions = (sessions.filter { it.id != s.id } + if (moved) s.copy(seaLevelM = null) else s).sortedByDescending { it.epochMs }
+        keep { store.saveSessions(sessions) }
+        seaAsked -= s.id
+        s.spotId?.let(::fillSeaLevels)
+    }
+
+    /** Sessions whose sea level has been asked for and is not to be had, until the app is started again. */
+    private val seaAsked = HashSet<String>()
+
+    /** Looks up the sea level for the sessions at a spot that have none yet, in one request. */
+    fun fillSeaLevels(spotId: String) {
+        val spot = spots.firstOrNull { it.id == spotId } ?: return
+        val from = clock() - OpenMeteo.PAST_SEA_LIMIT_DAYS * 86_400_000L
+        val open = sessions.filter { it.spotId == spotId && it.seaLevelM == null && it.epochMs > from && it.id !in seaAsked }
+        if (open.isEmpty()) return
+        seaAsked += open.map { it.id }
+        viewModelScope.launch {
+            val levels = runCatching { pastSeaFor(spot, open.minOf { it.epochMs }, open.maxOf { it.endOrGuessMs }) }
+                .getOrElse { seaAsked -= open.map { s -> s.id }.toSet(); return@launch }
+            val filled = sessions.map { s ->
+                if (s.spotId == spotId && s.seaLevelM == null) s.copy(seaLevelM = com.darcooper.kite.domain.lowestLevel(levels, s.epochMs, s.endOrGuessMs)) else s
+            }
+            if (filled != sessions) { sessions = filled; keep { store.saveSessions(filled) } }
+        }
     }
 
     fun deleteSession(id: String) {
         sessions = sessions.filter { it.id != id }
-        store.saveSessions(sessions)
+        keep { store.saveSessions(sessions) }
     }
+
+    // ---- What the user must be told about their own data ---------------------------------------
+
+    /** Shown over whatever is on the screen until it is closed. */
+    var notice by mutableStateOf<String?>(null); private set
+    fun closeNotice() { notice = null }
+
+    // After everything above has been loaded: loading is what finds a damaged file.
+    init { store.problems().takeIf { it.isNotEmpty() }?.let { notice = damagedWords(it) } }
+
+    /** Saves what the user entered. When the phone cannot, they are told at once: what the screen shows would be gone after a restart. */
+    private fun keep(save: () -> Unit) {
+        runCatching(save).onFailure {
+            notice = "Not saved: ${Net.words(it)}. The change is lost when Kite closes. Free some space on the phone, then make it again."
+        }
+    }
+
+    /** Where the backup is kept up to date and how it stands, or null when no place has been chosen. */
+    var backupPlace by mutableStateOf(store.loadBackupPlace()); private set
+    fun readBackupPlace() { backupPlace = store.loadBackupPlace() }
 
     private companion object {
         const val CACHE_MS = 30 * 60 * 1000L
@@ -836,4 +895,26 @@ class MainViewModel @JvmOverloads constructor(
         const val BRIEF_CACHE_MS = 60 * 60 * 1000L
         const val SHADOW_MIN_ZOOM = 10.5
     }
+}
+
+/** What to tell the user about files that could not be read. */
+fun damagedWords(problems: List<com.darcooper.kite.data.StoreProblem>): String {
+    fun name(file: String) = when (file) {
+        "sessions.json" -> "your sessions"
+        "kites.json" -> "your kites"
+        "spots_user.json" -> "your own spots"
+        "spots_osm.json" -> "the OpenStreetMap spots"
+        "markers.json" -> "your map markers"
+        "favourites.json" -> "your starred spots"
+        "settings.json" -> "your settings"
+        "active.json" -> "the running session"
+        else -> file
+    }
+    val (back, gone) = problems.partition { it.recovered }
+    return listOfNotNull(
+        back.takeIf { it.isNotEmpty() }?.let { "Kite could not read ${it.joinToString(" and ") { p -> name(p.file) }} and went back to the copy before the last change. Check that the latest change is still there." },
+        gone.takeIf { it.isNotEmpty() }?.let {
+            "Kite could not read ${it.joinToString(" and ") { p -> name(p.file) }}, and there was no earlier copy. The damaged file is kept on the phone. If you have a backup, bring it back with Restore, under More."
+        },
+    ).joinToString("\n\n")
 }

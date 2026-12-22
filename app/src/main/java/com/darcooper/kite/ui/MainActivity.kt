@@ -28,7 +28,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -68,6 +67,11 @@ class MainActivity : ComponentActivity() {
         else -> null
     }
 
+    override fun onStop() {
+        super.onStop()
+        runCatching { com.darcooper.kite.work.Backups.queue(this) }
+    }
+
     companion object {
         /** Spot id to open, set by a notification. */
         const val EXTRA_SPOT = "spot"
@@ -96,6 +100,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
     if (shared != null) SharedSpotDialog(vm, shared, onDone = { id -> onSharedDone(); if (id != null) openSpotId = id })
     val ctx = androidx.compose.ui.platform.LocalContext.current
     KeepTime(vm)
+    NoticeDialog(vm)
     // Keep the background check in step with the app each time it starts, and the widget while it is open.
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings) } }
     androidx.compose.runtime.LaunchedEffect(vm.refreshKey) { runCatching { com.darcooper.kite.work.Alerts.freshen(ctx) } }
@@ -207,7 +212,9 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
                         selected = tab == t,
                         onClick = { tab = t },
                         icon = {
-                            Icon(
+                            // A dot when something under More wants attention: an update, or a backup that did not save.
+                            val dot = t == Tab.SETTINGS && (vm.update != null || vm.backupPlace?.error != null)
+                            androidx.compose.material3.BadgedBox(badge = { if (dot) androidx.compose.material3.Badge() }) { Icon(
                                 when (t) {
                                     Tab.MAP -> Icons.Filled.Map
                                     Tab.SPOTS -> Icons.Filled.Place
@@ -216,7 +223,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
                                     Tab.SETTINGS -> Icons.Filled.Settings
                                 },
                                 contentDescription = null,
-                            )
+                            ) }
                         },
                         label = { Text(t.label) },
                     )
@@ -224,23 +231,20 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
             }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
-            vm.update?.let { u ->
-                if (tab != Tab.SETTINGS) UpdateBanner(u.versionName, onOpen = { tab = Tab.SETTINGS },
-                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = if (tab == Tab.MAP) 96.dp else 6.dp).zIndex(2f))
-            }
-            if (active != null && tab != Tab.SESSIONS && vm.update == null) {
-                UpdateBanner("", onOpen = { tab = Tab.SESSIONS },
-                    modifier = Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = if (tab == Tab.MAP) 96.dp else 6.dp).zIndex(2f),
-                    text = if (active.endMs == null) "Session running · tap to stop" else "Session stopped · tap to log it")
-            }
-            when (tab) {
+        androidx.compose.foundation.layout.Column(Modifier.padding(pad).fillMaxSize()) {
+            // Above the page, not over it. A running session comes first: the update can wait.
+            val bar = Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally).padding(vertical = 4.dp)
+            val u = vm.update
+            if (active != null && tab != Tab.SESSIONS) UpdateBanner("", onOpen = { tab = Tab.SESSIONS }, modifier = bar,
+                text = if (active.endMs == null) "Session running · tap to stop" else "Session stopped · tap to log it")
+            else if (u != null && tab != Tab.SETTINGS) UpdateBanner(u.versionName, onOpen = { tab = Tab.SETTINGS }, modifier = bar)
+            Box(Modifier.weight(1f)) { when (tab) {
                 Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it })
                 Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
                 Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" }, onFinish = { finishing = true }, onChooseOnMap = { mapChoice = "start" }, onEdit = { editingId = it })
                 Tab.KITES -> KitesScreen(vm)
                 Tab.SETTINGS -> SettingsScreen(vm)
-            }
+            } }
         }
     }
 }
