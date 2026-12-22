@@ -6,6 +6,9 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -185,6 +188,34 @@ class YourDataUiTest {
             rule.onNodeWithText(question).assertDoesNotExist()
         }
         assertNull(vm.importStatus)
+    }
+
+    @Test fun `what came of a job waits until it has been seen, and then goes`() {
+        val vm = MainViewModel(app, clock = { now })
+        var open by mutableStateOf(true)
+        rule.setContent { KiteTheme { Surface { if (open) SettingsScreen(vm, checkWindows = { emptyList() }, checkOnNow = { emptyList() }) } } }
+        val go = CountDownLatch(1)
+        shadowOf(app.contentResolver).registerOutputStreamSupplier(uri) { go.await(8, TimeUnit.SECONDS); ByteArrayOutputStream() }
+        rule.onNodeWithText("Export CSV").performScrollTo().performClick()
+        pick()
+        // Left while the file was still being written.
+        rule.runOnIdle { open = false }
+        rule.waitForIdle()
+        go.countDown()
+        rule.waitUntil(8_000) { rule.waitForIdle(); !vm.backupJob.busy }
+        rule.runOnIdle { open = true }
+        shows("Sessions exported.")
+        rule.runOnIdle { open = false }
+        rule.runOnIdle { open = true }
+        rule.onNodeWithText("Sessions exported.").assertDoesNotExist()
+    }
+
+    @Test fun `turning the phone is not leaving the page`() {
+        val vm = settings()
+        rule.onNodeWithText("Check now").performScrollTo().performClick()
+        shows("Star at least one spot first.")
+        rule.activityRule.scenario.recreate()
+        assertEquals("Star at least one spot first.", vm.alertsJob.message)
     }
 
     @Test fun `a file is not read on the screen's own thread`() {

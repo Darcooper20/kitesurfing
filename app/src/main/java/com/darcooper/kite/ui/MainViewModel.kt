@@ -773,7 +773,6 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** What a chosen file holds, before anything is saved. */
     /** Spots read from a file that wait for a yes: a line about the file, and those not on the map yet. */
     var foundSpots by mutableStateOf<Pair<String, List<com.darcooper.kite.data.ImportedPoint>>?>(null)
 
@@ -789,6 +788,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** What a chosen file holds, before anything is saved. */
     fun previewImport(text: String): Pair<com.darcooper.kite.data.SpotImport.Result, List<com.darcooper.kite.data.ImportedPoint>> {
         val r = com.darcooper.kite.data.SpotImport.parseFile(text)
         return r to com.darcooper.kite.data.SpotImport.fresh(r.points, spots)
@@ -933,12 +933,16 @@ class MainViewModel @JvmOverloads constructor(
         notice = "Not saved: ${Net.words(it)}. The change is lost when Kite closes. Free some space on the phone, then make it again."
     }.isSuccess
 
-    /** Where the backup is kept up to date and how it stands, or null when no place has been chosen. */
     /**
      * Work started on a page and what came of it. It lives here and not in the page, because
      * turning the phone ends whatever the page itself has running.
      */
-    class PageJob { var busy by mutableStateOf(false); var message by mutableStateOf<String?>(null) }
+    class PageJob {
+        var busy by mutableStateOf(false)
+        var message by mutableStateOf<String?>(null)
+        /** The page was left. What it said has been read; what is still to come has not. */
+        fun left() { if (!busy) message = null }
+    }
     val alertsJob = PageJob()
     val backupJob = PageJob()
 
@@ -954,6 +958,7 @@ class MainViewModel @JvmOverloads constructor(
     /** A backup that waits for a yes, and the place to go on keeping it in when it came from there. */
     var foundBackup by mutableStateOf<Pair<String, android.net.Uri?>?>(null)
 
+    /** Where the backup is kept up to date and how it stands, or null when no place has been chosen. */
     var backupPlace by mutableStateOf(store.loadBackupPlace()); private set
     fun readBackupPlace() { backupPlace = store.loadBackupPlace() }
 

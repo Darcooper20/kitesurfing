@@ -24,6 +24,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,10 @@ fun SettingsScreen(
     val ctx = LocalContext.current
     val s = vm.settings
     val alerts = vm.alertsJob
+    // Turning the phone also takes the page down, but that is not leaving it.
+    DisposableEffect(Unit) {
+        onDispose { if ((ctx as? android.app.Activity)?.isChangingConfigurations != true) { vm.alertsJob.left(); vm.backupJob.left() } }
+    }
 
     // Which of the two alert switches is waiting for Android's answer about notifications.
     var askedForNow by rememberSaveable { mutableStateOf(false) }
