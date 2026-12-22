@@ -56,7 +56,7 @@ class ForecastAlertTest {
     @Test fun `it speaks in the chosen unit`() {
         store.saveSettings(Settings(alertsOn = true, speedUnit = "km/h"))
         check()
-        assertTrue(shown().map { it.title() }.toString(), shown().any { it.title() == "North Beach: 33 km/h SW" })
+        assertTrue(shown().map { it.text() }.toString(), shown().first { it.title().startsWith("North") }.text().startsWith("33 km/h SW · forecast"))
         assertTrue("the widget too: " + store.loadWidget(), store.loadWidget()!!.next.contains("33 km/h SW"))
     }
 
@@ -72,16 +72,22 @@ class ForecastAlertTest {
         // It is 14:00 on 21 Dec. 48 h on would cut this one off at 14:00.
         checkWith(outlook(60 to 16.0, 61 to 17.0, 62 to 24.0, 63 to 27.0, 64 to 28.0))
         val n = shown().first { it.title().startsWith("North") }
-        assertEquals("North Beach: 22 kn SW, up to 28 kn", n.title())
-        assertTrue(n.text(), n.text().startsWith("Wed 23 Dec 12:00 to 17:00"))
+        assertEquals("where Android stacks alerts it shows little more than the title, so that says when", "North Beach: Wed 12:00 to 17:00", n.title())
+        assertTrue(n.text(), n.text().startsWith("22 kn SW, up to 28 kn · forecast"))
     }
 
     @Test fun `two windows on one day are both told`() {
         checkWith(outlook(33 to 18.0, 34 to 18.0, 35 to 18.0, 40 to 22.0, 41 to 22.0, 42 to 22.0))
         assertEquals("one alert for each spot", 2, shown().size)
         val n = shown().first { it.title().startsWith("North") }
-        assertEquals("the first one leads", "North Beach: 18 kn SW", n.title())
-        assertTrue(n.text(), n.text().startsWith("Tue 22 Dec 09:00 to 12:00, and 16:00 to 19:00"))
+        assertEquals("North Beach: Tue 09:00 to 12:00, 16:00 to 19:00", n.title())
+        assertTrue(n.text(), n.text().startsWith("18 kn SW, then 22 kn SW · forecast"))
+    }
+
+    @Test fun `an alert leaves by itself once its last window is over`() {
+        checkWith(outlook(33 to 18.0, 34 to 18.0, 35 to 18.0, 40 to 22.0, 41 to 22.0, 42 to 22.0))
+        // It is 14:00 on the 21st and the wind ends at 19:00 on the 22nd.
+        assertEquals(29 * 3_600_000L, shown().first { it.title().startsWith("North") }.timeoutAfter)
     }
 
     @Test fun `a direction that could not be checked is said`() {
@@ -89,6 +95,13 @@ class ForecastAlertTest {
         check()
         assertTrue(shown().first { it.title().startsWith("North") }.text().contains("beach direction not set"))
         assertTrue(shown().first { it.title().startsWith("South") }.text().let { "direction" !in it })
+    }
+
+    @Test fun `wind just off the land is said`() {
+        store.saveUserSpots(listOf(north.copy(seaBearing = 330), south))
+        check()
+        assertTrue(shown().first { it.title().startsWith("North") }.text().startsWith("18 kn SW, slightly offshore · forecast"))
+        assertTrue(shown().first { it.title().startsWith("South") }.text().let { "offshore" !in it })
     }
 
     @Test fun `an alert that Android blocks is kept for when it is allowed`() {
@@ -117,7 +130,7 @@ class ForecastAlertTest {
         // At North the kite is good from 14 to 22 kn, at South from 20 to 28 kn. The forecast is 18 kn at both.
         store.saveSessions(listOf(s("n", 14.0, -1), s("n", 18.0, 0), s("n", 22.0, 1), s("s", 20.0, -1), s("s", 24.0, 0), s("s", 28.0, 1)))
         check()
-        assertEquals(listOf("North Beach: 18 kn SW"), shown().map { it.title() })
+        assertEquals(listOf("North Beach"), shown().map { it.title().substringBefore(":") })
     }
 
     @Test fun `a tide limit that could not be checked is said, one that was is not`() {

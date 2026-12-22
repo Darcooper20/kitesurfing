@@ -71,6 +71,7 @@ import com.darcooper.kite.domain.tideEvents
 import com.darcooper.kite.domain.timeLabelAt
 import com.darcooper.kite.domain.windColor
 import android.graphics.Paint
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -138,6 +139,23 @@ fun forecastColumns(times: List<String>, now: Int): List<Int> =
 /** One day of the long-range outlook, from daylight hours of one model. */
 class DayOutlook(val label: String, val typicalKn: Double, val peakKn: Double, val dirDeg: Double?)
 
+/** A day of the table: its first and last column, and the date. A day with only a column or two has no room for all of it. */
+data class DayHead(val from: Int, val to: Int, val label: String)
+
+fun dayHeads(times: List<String>, cols: List<Int>): List<DayHead> =
+    cols.indices.groupBy { times[cols[it]].take(10) }.values.map { c ->
+        val day = dayLabel(times[cols[c.first()]])
+        DayHead(c.first(), c.last(), if (c.size >= 3) day else day.take(3))
+    }
+
+/** The columns, each [w] wide, that show in a window of [view] scrolled by [scroll]. All of them while the size of the window is not known. */
+fun columnsInView(scroll: Float, view: Float, w: Float, count: Int): IntRange =
+    if (view <= 0) 0 until count
+    else (scroll / w).toInt().coerceAtLeast(0)..(ceil((scroll + view) / w).toInt() - 1).coerceAtMost(count - 1)
+
+/** Where the name of a day that runs from [left] to [right] goes, so that it stays in view while any of its day does. */
+fun labelX(left: Float, right: Float, width: Float, scroll: Float): Float = scroll.coerceAtMost(right - width).coerceAtLeast(left)
+
 /**
  * Summarises each day's daylight (08:00 to 19:00) wind: the median speed, the strongest hour and
  * the direction at that hour. Days with no data for the model are left out.
@@ -174,7 +192,7 @@ fun OutlookStrip(days: List<DayOutlook>) {
 /**
  * Hour-by-hour forecast table. Columns are daylight hours from now on; rows are the chosen
  * model's wind, gust and direction, then every other model for comparison, then air, waves and tide.
- * Drawn on one canvas so five days of cells scroll smoothly.
+ * Drawn on one canvas, and only what is in view, so that two weeks of cells scroll smoothly.
  */
 @Composable
 fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Long = System.currentTimeMillis()) {
@@ -182,6 +200,11 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
     val now = indexForEpoch(f.times, f.utcOffsetSec, nowMs).coerceAtLeast(0)
     val cols = remember(f, now) { forecastColumns(f.times, now) }
     if (cols.isEmpty() || f.models.isEmpty()) return
+    // Worked out once: reading dates while drawing took longer than all the rest of the page.
+    val days = remember(f, cols) { dayHeads(f.times, cols) }
+    val hours = remember(f, cols) { cols.map { "%02d".format(hourOf(f.times[it])) } }
+    val hasRainPct = remember(f) { f.rainPct.any { it != null } }
+    val hasRainMm = remember(f) { f.rainMm.any { it != null } }
     val main = f.models.firstOrNull { it.model == primary } ?: f.models.first()
     val others = f.models.filter { it !== main }
     val marine: Marine? = data.marine
@@ -199,8 +222,8 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
         add(GridRow("Dir", 28.dp))
         others.forEach { add(GridRow(it.model.label, 22.dp)) }
         add(GridRow("Air °${Units.temp}", 24.dp))
-        if (f.rainPct.any { it != null }) add(GridRow("Rain %", 22.dp))
-        if (f.rainMm.any { it != null }) add(GridRow("Rain mm", 22.dp))
+        if (hasRainPct) add(GridRow("Rain %", 22.dp))
+        if (hasRainMm) add(GridRow("Rain mm", 22.dp))
         if (marine != null) {
             add(GridRow("Wave m", 22.dp))
             add(GridRow("Tide m", 22.dp))
@@ -224,7 +247,8 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
                 }
             }
         }
-        Box(Modifier.horizontalScroll(rememberScrollState())) {
+        val scroll = rememberScrollState()
+        Box(Modifier.horizontalScroll(scroll)) {
             Canvas(Modifier.size(cellW * cols.size, total)) {
                 val w = cellW.toPx()
                 val gap = 1.dp.toPx()
@@ -240,8 +264,16 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
                 fun cell(x: Float, y: Float, h: Float, c: Color) =
                     drawRoundRect(c, Offset(x + gap, y + gap), Size(w - 2 * gap, h - 2 * gap), radius)
 
-                var lastDay = ""
-                cols.forEachIndexed { ci, i ->
+                val at = scroll.value.toFloat()
+                val inView = columnsInView(at, scroll.viewportSize.toFloat(), w, cols.size)
+                val pad = 4.dp.toPx()
+                days.filter { it.from <= inView.last && it.to >= inView.first }.forEach { d ->
+                    val left = d.from * w
+                    if (d.from > 0) drawLine(line, Offset(left, 0f), Offset(left, size.height), 1.dp.toPx())
+                    drawLabel(d.label, labelX(left, (d.to + 1) * w, dayPaint.measureText(d.label) + 2 * pad, at) + pad, rows[0].height.toPx() / 2, dayPaint)
+                }
+                for (ci in inView) {
+                    val i = cols[ci]
                     val x = ci * w
                     val cx = x + w / 2
                     var y = 0f
@@ -253,18 +285,9 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
                         return top to h
                     }
 
-                    // Day header and divider.
-                    val (dTop, dH) = next()
-                    val day = dayLabel(f.times[i])
-                    if (day != lastDay) {
-                        lastDay = day
-                        if (ci > 0) drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
-                        // A day with only a column or two left has no room for the date.
-                        val span = cols.count { dayLabel(f.times[it]) == day }
-                        drawLabel(if (span >= 3) day else day.take(3), x + 4.dp.toPx(), dTop + dH / 2, dayPaint)
-                    }
+                    next() // the date
                     val (hTop, hH) = next()
-                    drawLabel("%02d".format(hourOf(f.times[i])), cx, hTop + hH / 2, faint)
+                    drawLabel(hours[ci], cx, hTop + hH / 2, faint)
 
                     val s = main.speedKn.getOrNull(i)
                     val (wTop, wH) = next()
@@ -296,7 +319,7 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
                     val (tTop, tH) = next()
                     drawLabel(f.airTempC.getOrNull(i)?.let { celsiusTo(it, Units.temp).roundToInt().toString() } ?: "", cx, tTop + tH / 2, plain)
 
-                    if (f.rainPct.any { it != null }) {
+                    if (hasRainPct) {
                         val (rTop, rH) = next()
                         val storm = isThunder(f.weatherCode.getOrNull(i))
                         val pct = f.rainPct.getOrNull(i)
@@ -309,7 +332,7 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
                         }
                     }
 
-                    if (f.rainMm.any { it != null }) {
+                    if (hasRainMm) {
                         val (mTop, mH) = next()
                         val mm = f.rainMm.getOrNull(i)
                         if (mm != null && mm >= 0.1) {

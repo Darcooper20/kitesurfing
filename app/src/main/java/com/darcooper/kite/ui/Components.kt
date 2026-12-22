@@ -219,6 +219,9 @@ fun fmtKn(v: Double?) = v?.let { com.darcooper.kite.domain.knTo(it, Units.speed)
 fun fmtOne(v: Double?) = v?.let { "%.1f".format(it) } ?: "–"
 /** A temperature held in Celsius, shown in the chosen unit. */
 fun fmtTemp(c: Double?) = c?.let { "%.1f".format(com.darcooper.kite.domain.celsiusTo(it, Units.temp)) } ?: "–"
+/** "1 session", "2 sessions". */
+fun counted(n: Int, word: String): String = "$n $word" + if (n == 1) "" else "s"
+
 fun fmtAge(ms: Long): String = (ms / 60_000).let { m -> if (m < 1) "just now" else if (m < 90) "$m min ago" else if (m < 48 * 60) "${m / 60} h ago" else "${m / 1440} days ago" }
 fun fmtKm(v: Double) = if (v < 10) "%.1f km".format(v) else "${v.roundToInt()} km"
 

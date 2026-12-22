@@ -7,8 +7,9 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
-private val HOUR_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:00")
+private val MINUTE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
 private val DAY_FMT = DateTimeFormatter.ofPattern("EEE d MMM")
+val CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 /**
  * The clock to tell a time at a spot on, given how far the spot is from Greenwich. The phone's own
@@ -29,15 +30,20 @@ fun clockChange(zone: String, fromMs: Long, toMs: Long): String? {
         "From then on, ${if (min > 0) "add $by to" else "take $by off"} the times shown here."
 }
 
-/** Index of the hourly slot containing [epochMs] in a series of ISO local [times], or -1. */
+/** Index of the hourly slot containing [epochMs] in a series of ISO local [times], or -1. Where the clocks stand half an hour off, the slots may start on the half hour. */
 fun indexForEpoch(times: List<String>, utcOffsetSec: Int, epochMs: Long): Int {
     val local = LocalDateTime.ofEpochSecond(Math.floorDiv(epochMs, 1000L), 0, ZoneOffset.ofTotalSeconds(utcOffsetSec))
-    return times.indexOf(local.format(HOUR_FMT))
+    val now = local.format(MINUTE_FMT)
+    val hourAgo = local.minusHours(1).format(MINUTE_FMT)
+    return times.indexOfLast { it <= now && it > hourAgo }
 }
 
 /** "Sat 5 Dec" from an ISO local time such as 2026-12-05T14:00. */
 fun dayLabel(isoLocal: String): String =
     LocalDateTime.parse(isoLocal).format(DAY_FMT)
+
+/** "14:00" from an ISO local time, or the clock [plusMin] minutes later. Forecast hours may start on the half hour. */
+fun clockOf(isoLocal: String, plusMin: Int = 0): String = LocalDateTime.parse(isoLocal).plusMinutes(plusMin.toLong()).format(CLOCK_FMT)
 
 fun hourOf(isoLocal: String): Int = LocalDateTime.parse(isoLocal).hour
 

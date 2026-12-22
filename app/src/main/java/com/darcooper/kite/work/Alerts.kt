@@ -59,10 +59,15 @@ fun speedText(kn: Double, unit: String): String = "${knTo(kn, unit).roundToInt()
 data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) {
     /** "Sat 6 Dec 13:00 to 17:00". */
     val whenText: String get() = "${dayLabel(brief.times[window.start])} ${window.clock(brief.times)}"
+    /** "Sat 13:00 to 17:00", for the widget. A window starts at most two days ahead, so the weekday alone says which day. */
+    val weekdayText: String get() = whenText.substringBefore(' ') + " " + window.clock(brief.times)
     /** When hour [i] of the outlook begins. Spots in different time zones can only be put in order by this. */
     fun hourMs(i: Int): Long = hourEpochs(brief.times.subList(i, i + 1), brief.utcOffsetSec)[0]!! * 1000
 
-    fun windText(unit: String): String = listOfNotNull(window.windText(unit), window.rainNote, window.stormNote).joinToString(", ")
+    /** When the last hour of the window is over. */
+    val endMs: Long get() = hourMs(window.end) + 3_600_000L
+
+    fun windText(unit: String): String = (listOf(window.windText(unit)) + window.notes).joinToString(", ")
 
     /** The spot has a tide limit and the sea level for the window is not known. */
     val tideUnchecked: Boolean get() = spot.minTideM != null && brief.seaLevelM.getOrNull(window.start) == null
@@ -137,8 +142,8 @@ object Alerts {
         val next = found.firstOrNull()
         val unit = settings.speedUnit
         store.saveWidget(WidgetData(
-            spots.first().name, outlooks.first(), next?.let { "Next: ${it.spot.name}, ${it.whenText}, ${it.windText(unit)}" } ?: "No rideable window in 48 h",
-            next?.let { it.hourMs(it.window.end) + 3_600_000L } ?: (nowMs + 24 * 3_600_000L), unit,
+            spots.first().name, outlooks.first(), next?.let { "Next: ${if (it.spot.id == spots.first().id) "" else it.spot.name + ", "}${it.weekdayText}, ${it.windText(unit)}" } ?: "No rideable window in 48 h",
+            next?.endMs ?: (nowMs + 24 * 3_600_000L), unit,
         ))
         refreshWidget(ctx)
 
@@ -146,7 +151,7 @@ object Alerts {
         if (notify && settings.alertsOn && canNotify(ctx)) {
             val sent = store.loadAlerted()
             val fresh = found.groupBy { it.key }.filterKeys { it !in sent }
-            fresh.values.forEach { post(ctx, it, settings.speedUnit) }
+            fresh.values.forEach { post(ctx, it, settings.speedUnit, nowMs) }
             if (fresh.isNotEmpty()) store.addAlerted(fresh.keys)
         }
         return found
@@ -219,8 +224,8 @@ object Alerts {
         (Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
-    /** One alert for a spot and a day. The first of [windows] leads, any later ones are named after it. */
-    private fun post(ctx: Context, windows: List<SpotWindow>, unit: String) {
+    /** One alert for a spot and a day, with that day's [windows] in order. */
+    private fun post(ctx: Context, windows: List<SpotWindow>, unit: String, nowMs: Long) {
         val w = windows.first()
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Rideable wind", NotificationManager.IMPORTANCE_DEFAULT))
@@ -229,11 +234,14 @@ object Alerts {
             ctx, w.key.hashCode(), Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_SPOT, w.spot.id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val text = w.whenText + windows.drop(1).joinToString("") { ", and ${it.window.clock(it.brief.times)} with ${it.windText(unit)}" } + " · forecast" +
+        // Where Android stacks alerts it shows little more than their titles, so the time stands there.
+        val title = "${w.spot.name}: ${w.weekdayText}" + windows.drop(1).joinToString("") { ", " + it.window.clock(it.brief.times) }
+        val text = windows.joinToString(", then ") { it.windText(unit) } + " · forecast" +
             (if (windows.any { it.tideUnchecked }) ", tide not checked" else "") + (if (w.spot.directionKnown) "" else ", beach direction not set") + ", check before you go"
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_wind)
-            .setContentTitle("${w.spot.name}: ${w.windText(unit)}")
+            .setContentTitle(title)
+            .setTimeoutAfter(windows.last().endMs - nowMs)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
@@ -254,6 +262,7 @@ object Alerts {
         val n = NotificationCompat.Builder(ctx, CHANNEL_NOW)
             .setSmallIcon(R.drawable.ic_stat_wind)
             .setContentTitle(title)
+            .setTimeoutAfter(on.lightLeftSec * 1000)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)

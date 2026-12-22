@@ -3,9 +3,14 @@ package com.darcooper.kite
 import com.darcooper.kite.data.OpenMeteo
 import com.darcooper.kite.domain.ForecastKind
 import com.darcooper.kite.domain.ForecastPoint
+import com.darcooper.kite.domain.RideWindow
 import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.domain.clockChange
+import com.darcooper.kite.domain.indexForEpoch
 import com.darcooper.kite.domain.lineSummary
+import com.darcooper.kite.domain.stormAhead
+import com.darcooper.kite.ui.hourLabel
+import com.darcooper.kite.ui.peekTimeLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -31,6 +36,40 @@ class ClockTest {
         assertNull("Queensland has none", clockChange("Australia/Brisbane", ms("2027-03-30T00:00:00Z"), ms("2027-04-13T00:00:00Z")))
         assertNull(clockChange("America/Fortaleza", ms("2027-03-30T00:00:00Z"), ms("2027-04-13T00:00:00Z")))
         assertNull("saved by an older version", clockChange("", 0, Long.MAX_VALUE / 4)); assertNull(clockChange("Nowhere/Land", 0, Long.MAX_VALUE / 4))
+    }
+
+    @Test fun `an hour that starts on the half has a now too`() {
+        val half = listOf("2026-12-22T13:30", "2026-12-22T14:30", "2026-12-22T15:30")
+        fun at(utc: String) = indexForEpoch(half, 37_800, ms(utc))
+        assertEquals("14:30 in Adelaide", 1, at("2026-12-22T04:00:00Z"))
+        assertEquals("15:29", 1, at("2026-12-22T04:59:59Z")); assertEquals("14:29", 0, at("2026-12-22T03:59:59Z"))
+        assertEquals("before it starts", -1, at("2026-12-22T02:59:59Z")); assertEquals("after its last hour", -1, at("2026-12-22T06:00:00Z"))
+    }
+
+    @Test fun `times told from hours that start on the half say so`() {
+        val half = (12..23).map { "2026-12-22T%02d:30".format(it) }
+        assertEquals("13:30 to 16:30", RideWindow(1, 3, 18.0, 225.0, 50).clock(half))
+        assertEquals("43 min of the last hour are light", "13:30 to 16:13", RideWindow(1, 3, 18.0, 225.0, 50, endMin = 43).clock(half))
+        assertEquals("Thunderstorm forecast around 13:30. Stay off the water.", stormAhead(half, listOf(1, 95, 1), 0)?.first)
+        val full = half.map { it.replace(":30", ":00") }
+        assertEquals("13:00 to 16:00", RideWindow(1, 3, 18.0, 225.0, 50).clock(full))
+        assertEquals("up to midnight", "22:00 to 00:00", RideWindow(10, 11, 18.0, 225.0, 50).clock(full))
+    }
+
+    @Test fun `an hour that is missing is not taken for the one before it`() {
+        val gap = listOf("2026-12-22T13:00", "2026-12-22T15:00")
+        assertEquals(-1, indexForEpoch(gap, 37_800, ms("2026-12-22T03:30:00Z")))
+        assertEquals("14:59 is not 15:00 yet", -1, indexForEpoch(gap, 37_800, ms("2026-12-22T04:29:00Z")))
+        assertEquals(1, indexForEpoch(gap, 37_800, ms("2026-12-22T04:30:00Z")))
+        assertEquals(-1, indexForEpoch(emptyList(), 0, 0))
+    }
+
+    @Test fun `the hour chosen on the map is told as it starts on the clock there`() {
+        val adelaide = java.time.ZoneId.of("Australia/Adelaide")
+        // 14:37 in Adelaide. The wind drawn is of the hour from 16:30, a whole hour in Greenwich.
+        assertEquals("Forecast · Tue 16:30 (+2 h)", peekTimeLabel(2, ms("2026-12-22T04:07:00Z"), adelaide, adelaide))
+        assertEquals("Tue 22 Dec 16:30", hourLabel(2, ms("2026-12-22T04:07:00Z"), adelaide))
+        assertEquals("Tue 22 Dec 17:00", hourLabel(2, ms("2026-12-22T04:07:00Z"), java.time.ZoneId.of("Australia/Melbourne")))
     }
 
     @Test fun `the zone comes with the forecast`() {

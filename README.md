@@ -2,7 +2,7 @@
 
 **[Download the latest Android app (kite.apk)](https://raw.githubusercontent.com/darcooper20/kitesurfing/releases/kite.apk)** · [what version is that?](https://github.com/Darcooper20/kitesurfing/blob/releases/version.json)
 
-The app is published on the [`releases` branch](https://github.com/Darcooper20/kitesurfing/tree/releases), not under GitHub's Releases panel. Once installed, it updates itself from there.
+The app is published on the [`releases` branch](https://github.com/Darcooper20/kitesurfing/tree/releases), and once installed it updates itself from there. The same version can be put on the [Releases page](https://github.com/Darcooper20/kitesurfing/releases) by hand: Actions > Publish release > Run workflow.
 
 A personal Android app for kitesurfing: a map of spots with multi-model wind forecasts,
 tides and temperatures, plus a session log that learns the wind range of each of your kites.
@@ -20,22 +20,25 @@ tides and temperatures, plus a session log that learns the wind range of each of
   (Open-Meteo best match, ECMWF, GFS, ICON, GEM, UKMO, plus HRRR and NBM inside the contiguous USA),
   air temperature, water temperature, wave height and modelled tide highs and lows.
 - **Onshore/offshore rating** once you set which way the beach faces.
-- **Measured wind** from the nearest airport stations (METAR), set against the forecast.
-- **When to ride**: runs of rideable hours per spot (wind in your range, daylight, no thunderstorm,
-  not blowing out to sea), and a **Best today / Best tomorrow** ranking on the Spots tab.
+- **Measured wind** from the nearest weather stations, set against the forecast: airports everywhere,
+  Bureau of Meteorology stations in Australia, NOAA buoy stations in the Americas.
+- **Can I ride?** answered at the top of each spot page, with the reason or the next time you can and
+  the kite to take, then every rideable window of the next 5 days, and a **Best today / Best tomorrow**
+  ranking on the Spots tab. The rules are under 0.14.0 below.
 - **Official tides for USA spots** from the nearest NOAA station. Elsewhere, the ocean model.
 - **Wind shadow** (experimental): water sheltered by high ground upwind, shaded on the map, for the
   wind layer's direction or one set by hand. Full shelter within 8 obstacle heights, none past 25,
   following the 10H to 30H windbreak rule of thumb. Ground height only.
 - **Beach direction suggested from terrain data** when you set it on the map.
 - **Offline**: the last forecast for each spot is kept on the phone and shown with its age.
-- **Alerts and widget**: optional notification when a starred spot has a rideable window, and a
-  home screen widget. Both rely on Android background work and have not been run on a device.
+- **Alerts and widget**: optional notifications for starred spots, one when the forecast has a rideable
+  window in the next 48 hours and one when a weather station nearby reads rideable wind right now.
+  And a home screen widget.
 - **Rain and thunderstorm** warnings, and a rough wetsuit guide from water temperature.
 - **Session log**: record the kite, board, the wind and how it felt (far too small to overpowered).
 - **Kite ranges**: learned from your sessions, per board if you like, with an error figure. Gusty
   sessions and wind copied from the forecast count for less.
-- **Units, backup and restore, CSV export** under More.
+- **Units, an automatic backup, restore and CSV export** under More.
 
 ### Map layers (0.6.0)
 
@@ -72,7 +75,13 @@ Imported spots are marked approximate. The app does not fetch spot lists from WO
 
 Kite checks the `releases` branch of this repo, which must stay public for that to work, when it opens. If a newer build is there, a pill appears and More > App update offers "Update now", which downloads the build, checks its SHA-256 and opens Android's install prompt. Android always asks for confirmation; a sideloaded app cannot update silently.
 
-Publishing a build: copy the APK to that repo as `kite.apk` and update `version.json` (`versionCode`, `versionName`, `sha256`, `sizeBytes`, `notes`).
+Publishing a build:
+
+1. On the `releases` branch, replace `kite.apk` and update `version.json` (`versionCode`, `versionName`, `sha256`, `sizeBytes`, `notes`). The app's build number must go up. Give the commit a line `Source: <full id of the commit it was built from>`.
+2. GitHub hands out the old files for up to 5 minutes after a push. An app that updates in that time says the checksum does not match and to try again.
+3. To put the same version on the Releases page: Actions > Publish release > Run workflow. It checks the APK against `version.json` and tags the commit named in step 1. It is started by hand on purpose.
+
+Every push is tested and built by the "Build and test" workflow; its APK can be downloaded from the run's page for two weeks.
 
 Every build is signed with `app/kite.keystore` so it installs over the previous one. Do not replace that file: a build signed with another key will not install without uninstalling first.
 
@@ -89,7 +98,7 @@ Both are offered and either can be overridden with your own reading. Neither is 
 
 ### Kite ranges per spot (0.9.0)
 
-A kite's range is learned from its sessions at one spot once there are 3 there; until then it uses sessions from every spot. The Kites tab has a spot filter, and spot pages, ride windows, the ranked list and the map card use the spot's own range automatically (marked with a dot on the spot page). Three sessions is the minimum for a fit, not enough for a trustworthy one: the confidence label still applies.
+A kite's range is learned from its sessions at one spot once there are 3 there; until then it uses sessions from every spot. The Kites tab has a spot filter, and spot pages, ride windows, the ranked list, alerts and the map use the spot's own range automatically (marked with a dot on the spot page). Three sessions is the minimum for a fit, not enough for a trustworthy one: the confidence label still applies.
 
 ### Spot card follows the slider (0.9.1)
 
@@ -118,33 +127,55 @@ The spot page now leads with a line chart of the wind forecast for 1, 3 or 5 day
 - **The forecast line shows what was forecast.** Until now the past part of the forecast line used the model's current values, which are revised after the fact, so the line flattered the forecast. The app now keeps the first forecast it downloads for a spot each day, the last one from the day before, and for starred spots an early outlook from the background check. Passed hours are drawn dashed from the forecast as it stood before them, and the sentence under the chart compares the station only with those and says when they were made. Where nothing was kept, the line is thin and faint, the legend calls it "Model now, with hindsight", and the sentence says the comparison is not a test of the forecast. Nothing is kept for a spot until it has been opened or starred.
 - **Reading the chart.** Tap or drag on the chart to read the measured and the forecast wind at that time, and when that forecast was made. Arrows under the chart give the direction: grey as measured, blue as forecast. Night is shaded. Forecast gusts are blue dots for the hours to come. A green band marks the wind you can ride, from your kites' learned ranges or the range in settings. The axis follows your speed unit.
 
-### Working wind directions per spot (0.14.0)
+### Go or no-go, alerts for wind that is on, safer data (0.14.0)
 
+- **Can I ride?** The spot page opens with the answer. An hour counts when the wind is in your range, at least half of it is light, no thunderstorm is forecast for it or the 2 hours after it, the direction works at the spot, and the sea is above the spot's tide limit. Windows end at sunset, to the minute, and name a kite that also stands the strongest hour. The page, the list of windows, the ranking, alerts and the widget all use these rules. The map badges and the card on the map know only the wind, its direction and the daylight, so the card says which kite the wind "suits", not to take it. The 2 hours and the half hour are judgement calls.
+- **Slightly offshore.** A beach direction and a forecast are each good to about 10 degrees, so the line between a go and a no is no longer one degree wide. Wind up to 10 degrees off the land counts as cross-shore. From there to 25 degrees off it is "slightly offshore": it counts, but scores too low for a green badge, and the answer, the windows and the alerts say so. Beyond that it is a no. These limits are a judgement call: guides agree that wind off the land is the dangerous kind but give no figures. A spot's own list has the last word.
+- **"It's on now" alerts** (More > Alerts). In daylight, about every 30 minutes, the app checks whether a weather station within 40 km of a starred spot reads wind in your range from a direction that works there, with at least 90 minutes of light left, no thunderstorm forecast within 2 hours and the sea above the spot's tide limit. One alert per spot per day. "Check now" lists what was found for every starred spot, and why it is not on. Android decides when background checks really run: on a phone that is saving battery that can be much later.
+- **Alerts say when, and leave when it is over.** The title gives the day and the hours, because a phone that stacks alerts shows little else. The text gives times by the clock ("read 19 kn SW at 13:50. The sun sets at 20:41.") and not "12 min ago", because it may be read hours later. A forecast alert goes once its last window is over, an "on now" alert at sunset.
+- **Limits only as far as you have ridden.** A kite's range is no longer stretched to wind that no session has tested. A limit no session has felt yet is drawn at most 2 kn past the wind ridden, and until a session has felt it the slider in Settings decides. Before, a few easy sessions could make a gale look rideable.
 - **A spot's own list of wind directions.** Until now one rule covered every beach: wind that blows out to sea is ruled out, everything else counts. A spot can now carry its own list of the directions that work there. In "Edit spot", tap them on the compass rose. "From beach" fills in every direction that does not blow out to sea as a start, and "Use ridden" takes the directions of your logged sessions there (the dots on the rose). With a list, only those directions count for ride windows, the ranking, alerts and the map badges, including one that blows out to sea if you ticked it: the app takes your word for the spot. Wind from a direction off the list is marked red on the spot page, in the hourly table and in the spots list, and the compass on the spot page shows the list as a green band. Without a list the old rule applies.
-- **Two faults found on the way and fixed.** The rideable range no longer shrinks to one wind speed after the first logged session. Before, a single session at 18 kn made the range "18 to 18 kn", which emptied ride windows, map badges and alerts until more sessions were logged. Now the range from Settings stays until a kite has a fitted range (3 sessions across 3 kn or more of wind), widened to any wind a session has shown to work. Warning labels now wrap instead of being cut off: on a phone-width screen the thunderstorm warning was losing its last words, "Stay off the water."
+- **Tide limit from your sessions.** The app notes the modelled sea level during each session you log at a spot. "Edit spot" then shows the lowest level you have ridden there and can use it as the limit.
+- **Change what you logged.** Sessions and kites can be edited, and everything that cannot be undone asks first.
+- **Backup.** Choose a file once, on the phone or in Google Drive, and Kite saves to it after every change when you leave the app, then reads it back to check it. It does not overwrite a fuller backup with an emptier phone. Android's own backup, if it is on, takes the same data along to a new phone.
+- **Starter spots faced the wrong way.** The beach directions were measured again from two sets of shoreline data (all but South Padre Island's: they leave its lagoon out). Five were 10 to 23 degrees off (Hampton, Cumbuco, Taiba, Paracuru, Jericoacoara), which was enough to call the usual ESE trade wind at Cumbuco offshore. Four more now have one (Altona, Inverloch and the two beaches at Cabarete). Three pins that stood inland moved to the shore. Spots you have edited keep your own values.
+- **Smaller and faster.** Until now the published app was a debug build. It is now an optimised one: on the emulated phone it opened in 10 to 14 seconds instead of 39 to 45. A real phone is much faster at both; how much it gains has not been measured.
+- **Times on the clock of the place.** Sessions and forecasts abroad are told in local time, and a change of the clocks within the forecast is said.
+- **Old data says so.** The current wind is shown for an hour at most. An old forecast on show while a new one loads says its age.
+- **Faults fixed**, most of them found by running the app on emulated phones and by two independent reviews of the code:
+  - Reopening the app after hours showed the old hour as "Now" until something was tapped.
+  - Two copies of the app open at once (after sharing a place to it) could overwrite each other's sessions.
+  - After a few sessions at one wind speed the range shrank to that speed and emptied windows, badges and alerts.
+  - The map's wind colours were drawn at about half the brightness of the legend, and badges were tiny and lay under them.
+  - The last words of the thunderstorm warning, "Stay off the water", were cut off.
+  - The app looked for updates once per start. Android can keep an app going for days, so it now looks every 6 hours. The offer on the map led to the top of a long page with the update far below; it now stands first.
+  - The widget cut off the hour, the gusts and the next window at its usual size.
+  - The hourly table was slow to draw, and in the middle of a day it did not say which day that was.
+  - Places half an hour off, such as Adelaide, could have no "now" in the forecast.
+  - Turning the phone during "Check now", or while a file was read, ended the work with a made-up error.
+  - A double tap could add a thing twice, and one on a marker's Delete closed the app.
 
 ## Build
 
 Needs JDK 17+ and the Android SDK (platform 35).
 
     ./gradlew :app:testDebugUnitTest    # unit tests
-    ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
+    ./gradlew :app:assembleRelease      # app/build/outputs/apk/release/app-release.apk, the one to publish
 
 ## Known limits
 
-- Starter spots were checked against public pins and terrain data in December 2026 (see
+- Starter spots were checked against public pins, terrain and shoreline data in December 2026 (see
   `SeedSpots.kt`), but none is surveyed. All stay flagged approximate. Correct them on the map.
 - Airport stations are often inland; their wind is a cross-check, not the wind at the beach.
 - No official tide source is wired in outside the USA.
 - Tides come from an 8 km ocean model relative to mean sea level. They are not tide-table
   quality, especially inside bays. Not for navigation.
 - Wind shadow is a geometric estimate, not a flow model. Buildings and trees are not in the data.
-- Alerts, the widget, file backup and the live map layers are untested on a real device.
+- **Tried on emulated phones, not on a real one.** In December 2026 the app was run on emulated Android 9 and 14 phones with live forecasts. Seen working there: the wind layer and the badges, spot pages, sharing a place to the app, forecast alerts and what opens when one is tapped, the widget, both background checks, the backup to a file and back, Android's own backup, and the in-app update up to Android's last step.
+  Not seen there: the street map and satellite pictures (their servers could not be reached), the rain radar, offline saving, GPS on the move, an "it's on now" alert in earnest, a backup to Google Drive, and how late a real phone runs the background checks.
 - The map screen itself cannot be rendered off-device; the other screens are checked by screenshot tests
   (`./gradlew :app:testDebugUnitTest` writes PNGs with synthetic data to `app/build/shots`).
-- Free Open-Meteo access is for non-commercial use only.
-
-- None of the 0.6.0 map layers has been run on a phone. Satellite, clustering, markers, station badges and offline saving are checked by compiling and by unit tests only.
+- Free Open-Meteo access is for non-commercial use only, and it has a daily limit. When that is reached the app says so and shows what it kept.
 - Offline saving depends on the tile host allowing bulk download and on the map library's tile cap (6,000 tiles by default). Satellite imagery is never saved offline.
 - Markers are your own notes. They are not official zones.
 - Station badges are airports, NOAA buoy stations in the Americas and Bureau of Meteorology stations in Australia. Many beaches still have none nearby.

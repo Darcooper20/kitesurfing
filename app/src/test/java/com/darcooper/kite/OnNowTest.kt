@@ -13,6 +13,7 @@ import com.darcooper.kite.domain.maskOf
 import com.darcooper.kite.domain.onNow
 import com.darcooper.kite.domain.onNowKey
 import com.darcooper.kite.domain.onNowVerdict
+import com.darcooper.kite.domain.OnNow
 import com.darcooper.kite.domain.onNowWords
 import com.darcooper.kite.domain.sunAltitudeDeg
 import com.darcooper.kite.domain.worthChecking
@@ -24,6 +25,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
+import java.time.ZoneId
 
 /** "It's on now" alerts: a station near a starred spot reads wind you can ride. Numbers are made up unless a source is given. */
 class OnNowTest {
@@ -313,12 +315,13 @@ class OnNowTest {
 
     // ---- The words of the alert --------------------------------------------------------------------
 
-    @Test fun theAlertSaysWhatWasReadWhereAndHowLongAgo() {
+    private fun words(o: OnNow, unit: String = "kn", phone: ZoneId = ZoneId.of("Australia/Melbourne")) = onNowWords(o, unit, afternoon, phone)
+
+    @Test fun theAlertSaysWhatWasReadWhereAndWhen() {
         val on = onNow(beach, listOf(station(kn = 19.4, km = 34.9, ageSec = 12 * 60, gust = 26.2)), range, emptyList(), afternoon)!!
-        val (title, text) = onNowWords(on, "kn", afternoon)
+        val (title, text) = words(on)
         assertEquals("Sandy Point: on now, about 19 kn SW", title)
-        assertTrue(text, text.startsWith("Pound Creek (Bureau of Meteorology station, 35 km away) read 19 kn SW, gusts 26, 12 min ago."))
-        assertTrue(text, text.contains("of daylight left."))
+        assertTrue(text, text.startsWith("Pound Creek (Bureau of Meteorology station, 35 km away) read 19 kn SW, gusts 26 at 13:48."))
         assertTrue(text, text.endsWith("A station reading, not the beach: check before you go."))
         assertFalse(text, text.contains("sessions"))
     }
@@ -326,46 +329,57 @@ class OnNowTest {
     @Test fun theAlertExplainsADifferenceLearnedFromSessions() {
         val learned = (1..5).map { session(it, mine = 18.0 + it, station = 14.0 + it) }
         val on = onNow(beach, listOf(station(kn = 14.0)), range, learned, afternoon)!!
-        val (title, text) = onNowWords(on, "kn", afternoon)
+        val (title, text) = words(on)
         assertEquals("Sandy Point: on now, about 18 kn SW", title)
         assertTrue(text, text.contains("read 14 kn SW"))
         assertTrue(text, text.contains("Your sessions here ran 4 kn above this station."))
         val below = (1..5).map { session(it, mine = 18.0 + it, station = 21.0 + it) }
         val lower = onNow(beach, listOf(station(kn = 24.0)), range, below, afternoon)!!
-        assertTrue(onNowWords(lower, "kn", afternoon).second.contains("Your sessions here ran 3 kn below this station."))
+        assertTrue(words(lower).second.contains("Your sessions here ran 3 kn below this station."))
     }
 
     @Test fun theAlertUsesTheChosenUnit() {
         val on = onNow(beach, listOf(station(kn = 20.0, gust = 26.0)), range, emptyList(), afternoon)!!
-        val (title, text) = onNowWords(on, "km/h", afternoon)
+        val (title, text) = words(on, "km/h")
         assertEquals("Sandy Point: on now, about 37 km/h SW", title)
-        assertTrue(text, text.contains("read 37 km/h SW, gusts 48,"))
+        assertTrue(text, text.contains("read 37 km/h SW, gusts 48 at 13:50."))
     }
 
     @Test fun theAlertCopesWithoutGustsOrDirection() {
         val bare = beach.copy(seaBearing = null)
         val on = onNow(bare, listOf(station(dir = null, gust = null, ageSec = 20, id = "YWSL", name = "West Sale")), range, emptyList(), afternoon)!!
-        val (title, text) = onNowWords(on, "kn", afternoon)
+        val (title, text) = words(on)
         assertEquals("Sandy Point: on now, about 20 kn", title)
-        assertTrue(text, text.startsWith("West Sale (airport station, 12 km away) read 20 kn, just now."))
+        assertTrue(text, text.startsWith("West Sale (airport station, 12 km away) read 20 kn at 13:59."))
     }
 
     @Test fun theAlertSaysWhenTheDirectionCouldNotBeJudged() {
         val warning = "Beach direction not set: check it does not blow out to sea."
         val bare = beach.copy(seaBearing = null)
-        assertTrue(onNowWords(onNow(bare, listOf(station(dir = 0.0)), range, emptyList(), afternoon)!!, "kn", afternoon).second.contains(warning))
-        assertFalse(onNowWords(onNow(beach, listOf(station()), range, emptyList(), afternoon)!!, "kn", afternoon).second.contains(warning))
+        assertTrue(words(onNow(bare, listOf(station(dir = 0.0)), range, emptyList(), afternoon)!!).second.contains(warning))
+        assertFalse(words(onNow(beach, listOf(station()), range, emptyList(), afternoon)!!).second.contains(warning))
         assertTrue(onNowVerdict(bare, listOf(station(dir = 0.0)), range, emptyList(), afternoon).line.endsWith(", beach direction not set"))
     }
 
-    @Test fun theAlertSaysHowMuchDaylightIsLeft() {
-        val on = onNow(beach, listOf(station()), range, emptyList(), afternoon)!!
-        // Sunset is about 6 h 40 min after 14:00: whole hours, rounded down.
-        assertTrue(onNowWords(on, "kn", afternoon).second.contains("About 6 h of daylight left."))
-        val late = utc("2026-12-21T07:50:00Z")
-        val soon = onNow(beach, listOf(station(now = late)), range, emptyList(), late)!!
-        // About 1 h 50 min before sunset: to the ten minutes, rounded down.
-        val words = onNowWords(soon, "kn", late).second
-        assertTrue(words, Regex("1 h [0-5]0 min of daylight left\\.").containsMatchIn(words))
+    @Test fun theAlertSaysWhenTheWindIsJustOffTheLand() {
+        // The beach faces south: 290 degrees is 110 from the sea, 300 is 120.
+        val on = onNow(beach, listOf(station(dir = 290.0)), range, emptyList(), afternoon)!!
+        assertTrue(words(on).second, words(on).second.contains(" The wind blows slightly off the land. "))
+        assertTrue(onNowVerdict(beach, listOf(station(dir = 290.0)), range, emptyList(), afternoon).line.endsWith(", slightly offshore"))
+        val listed = beach.copy(dirMask = maskOf("WNW"))
+        assertFalse(words(onNow(listed, listOf(station(dir = 290.0)), range, emptyList(), afternoon)!!).second.contains("off the land"))
+        assertNull(onNow(beach, listOf(station(dir = 300.0)), range, emptyList(), afternoon))
+    }
+
+    /** It can be read hours after it came, so it may not say "12 min ago" or "6 h left". */
+    @Test fun theAlertTellsTimesByTheClock() {
+        val on = onNow(beach, listOf(station()), range, emptyList(), afternoon, brief())!!
+        fun has(text: String, what: String) = assertTrue(text, Regex(what).containsMatchIn(text))
+        has(words(on).second, "gusts 26 at 13:50\\. The sun sets at 20:4\\d\\. ")
+        // Seen from a place with another time, the spot's own clock counts, and that is said.
+        has(words(on, phone = ZoneId.of("America/Fortaleza")).second, "gusts 26 at 13:50 there\\. The sun sets at 20:4\\d there\\. ")
+        // Without a forecast the spot's clock is not known: the phone's own then.
+        has(words(onNow(beach, listOf(station()), range, emptyList(), afternoon)!!).second, "gusts 26 at 13:50\\. ")
+        has(words(on.copy(lightLeftSec = 86_400)).second, "The sun does not set today\\.")
     }
 }

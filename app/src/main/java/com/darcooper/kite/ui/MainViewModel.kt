@@ -326,7 +326,7 @@ class MainViewModel @JvmOverloads constructor(
         before.filter(::moved).forEach { forget(it.id) }
         sessions = store.loadSessions(); favourites = store.loadFavourites(); markers = store.loadMarkers()
         updateSettings(store.loadSettings())
-        "Imported ${b.sessions.size} sessions, ${b.kites.size} kites and ${b.userSpots.size} spots."
+        "Imported ${counted(b.sessions.size, "session")}, ${counted(b.kites.size, "kite")} and ${counted(b.userSpots.size, "spot")}."
     }.getOrElse { it.message ?: "Import failed." }
     private var nowLoading = false
     private var pendingNow: List<Spot>? = null
@@ -696,7 +696,7 @@ class MainViewModel @JvmOverloads constructor(
                     val fresh = found.filter { it.id !in known }
                     osmSpots = osmSpots + fresh
                     keep { store.saveOsmSpots(osmSpots) }
-                    osmStatus = "OpenStreetMap: ${found.size} spots here, ${fresh.size} new."
+                    osmStatus = "OpenStreetMap: ${counted(found.size, "spot")} here, ${fresh.size} new."
                 }
                 .onFailure { osmStatus = "OpenStreetMap load failed: ${Net.words(it)}" }
         }
@@ -766,7 +766,7 @@ class MainViewModel @JvmOverloads constructor(
                     }
                     .onFailure { failed.add(r.name) }
             }
-            importStatus = "OpenStreetMap: $added new spots." +
+            importStatus = "OpenStreetMap: ${counted(added, "new spot")}." +
                 (if (failed.isEmpty()) "" else " Could not load: ${failed.joinToString()}. Try again later.") +
                 " Positions and names are as mapped by volunteers; check each before you trust it."
             regionsLoading = false
@@ -774,6 +774,21 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** What a chosen file holds, before anything is saved. */
+    /** Spots read from a file that wait for a yes: a line about the file, and those not on the map yet. */
+    var foundSpots by mutableStateOf<Pair<String, List<com.darcooper.kite.data.ImportedPoint>>?>(null)
+
+    /** Reads spots from a file, which can sit in a cloud drive and be slow to answer. */
+    fun readSpots(read: () -> String) {
+        viewModelScope.launch {
+            runCatching { previewImport(withContext(Dispatchers.IO) { read() }) }.onSuccess { (r, fresh) ->
+                importStatus = null
+                foundSpots = "${r.format}: ${counted(r.points.size, "kite place")}" +
+                    (if (r.skippedOtherSports > 0) " (${r.skippedOtherSports} for other sports left out)" else "") +
+                    ", ${r.points.size - fresh.size} already on your map." to fresh
+            }.onFailure { importStatus = it.message ?: "Could not read that file." }
+        }
+    }
+
     fun previewImport(text: String): Pair<com.darcooper.kite.data.SpotImport.Result, List<com.darcooper.kite.data.ImportedPoint>> {
         val r = com.darcooper.kite.data.SpotImport.parseFile(text)
         return r to com.darcooper.kite.data.SpotImport.fresh(r.points, spots)
@@ -919,6 +934,26 @@ class MainViewModel @JvmOverloads constructor(
     }.isSuccess
 
     /** Where the backup is kept up to date and how it stands, or null when no place has been chosen. */
+    /**
+     * Work started on a page and what came of it. It lives here and not in the page, because
+     * turning the phone ends whatever the page itself has running.
+     */
+    class PageJob { var busy by mutableStateOf(false); var message by mutableStateOf<String?>(null) }
+    val alertsJob = PageJob()
+    val backupJob = PageJob()
+
+    fun work(on: PageJob, job: suspend () -> Unit) {
+        if (on.busy) return
+        on.busy = true; on.message = null
+        viewModelScope.launch {
+            runCatching { job() }.onFailure { on.message = Net.words(it) }
+            on.busy = false
+        }
+    }
+
+    /** A backup that waits for a yes, and the place to go on keeping it in when it came from there. */
+    var foundBackup by mutableStateOf<Pair<String, android.net.Uri?>?>(null)
+
     var backupPlace by mutableStateOf(store.loadBackupPlace()); private set
     fun readBackupPlace() { backupPlace = store.loadBackupPlace() }
 

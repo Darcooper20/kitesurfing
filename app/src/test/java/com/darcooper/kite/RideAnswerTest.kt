@@ -47,6 +47,13 @@ class RideAnswerTest {
         assertEquals("About 19 kn S. Take the 12 m.", a.detail)
     }
 
+    @Test fun `wind just off the land is a go that says so`() {
+        val a = answer(14, wind(13..18 to 19.0), dir = 290.0)
+        assertEquals("Rideable now, until 19:00", a.headline)
+        assertEquals("About 19 kn WNW, slightly offshore. Take the 12 m.", a.detail)
+        assertEquals("Now 19 kn NW, but it blows out to sea.", answer(14, wind(13..18 to 19.0), dir = 310.0).detail)
+    }
+
     @Test fun `a tide limit without a sea level is said, not passed over`() {
         val note = " Tide not checked: no sea level for that time."
         assertEquals("About 19 kn S. Take the 12 m.$note", answer(14, wind(13..18 to 19.0), minLevel = 0.4).detail)

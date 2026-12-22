@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.testTag
 import com.darcooper.kite.data.Net
+import com.darcooper.kite.domain.CLOCK_FMT
 import com.darcooper.kite.domain.ON_NOW_MAX_KM
 import com.darcooper.kite.domain.ON_NOW_MIN_LIGHT_SEC
 import com.darcooper.kite.domain.SPEED_UNITS
@@ -65,17 +65,15 @@ fun SettingsScreen(
     checkOnNow: suspend (android.content.Context) -> List<com.darcooper.kite.domain.NowVerdict> = { Alerts.checkNow(it, notify = false) },
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val s = vm.settings
-    // What came of the last tap in the alerts card.
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
+    val alerts = vm.alertsJob
 
     // Which of the two alert switches is waiting for Android's answer about notifications.
     var askedForNow by rememberSaveable { mutableStateOf(false) }
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) vm.updateSettings(if (askedForNow) vm.settings.copy(onNowOn = true) else vm.settings.copy(alertsOn = true))
         else {
-            message = "Notifications are blocked for this app. Allow them in Android's settings."
+            alerts.message = "Notifications are blocked for this app. Allow them in Android's settings."
             // Refused for good: Android no longer asks, so its settings page is the only way left.
             if (Build.VERSION.SDK_INT >= 33 && (ctx as? android.app.Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == false) openNotificationSettings(ctx)
         }
@@ -87,16 +85,9 @@ fun SettingsScreen(
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else vm.updateSettings(if (forNow) vm.settings.copy(onNowOn = on) else vm.settings.copy(alertsOn = on))
     }
-    var pendingSpots by remember { mutableStateOf<Triple<String, Int, List<com.darcooper.kite.data.ImportedPoint>>?>(null) }
     val openSpots = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch { runCatching {
-            val text = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
-            val (r, fresh) = vm.previewImport(text)
-            vm.importStatus = null
-            pendingSpots = Triple("${r.format}: ${r.points.size} kite places" +
-                (if (r.skippedOtherSports > 0) " (${r.skippedOtherSports} for other sports left out)" else "") +
-                ", ${r.points.size - fresh.size} already on your map.", fresh.size, fresh)
-        }.onFailure { vm.importStatus = it.message ?: "Could not read that file." } }
+        val files = ctx.applicationContext.contentResolver
+        if (uri != null) vm.readSpots { files.openInputStream(uri)!!.use { it.readBytes().decodeToString() } }
     }
 
     Column(
@@ -104,6 +95,9 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(4.dp))
+        // The offer at the top of every tab leads here. Settled once per visit, so that an update found by hand does not make the card jump away.
+        val updateFirst = rememberSaveable { vm.update != null }
+        if (updateFirst) UpdateCard(vm)
         SectionCard("Units") {
             Text("Wind", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -144,27 +138,27 @@ fun SettingsScreen(
             SwitchRow("Tell me when it is on now", "Every ${Alerts.NOW_EVERY_MIN} minutes in daylight, reads the weather stations within ${ON_NOW_MAX_KM.roundToInt()} km of your starred spots.",
                 s.onNowOn, Modifier.testTag(ON_NOW_SWITCH_TAG)) { setAlert(forNow = true, on = it) }
             // Looked at again each minute and on every return: it can be changed in Android's settings, and a restored backup brings the switches but not the permission.
-            val blocked = remember(vm.nowMs, s.alertsOn, s.onNowOn, message) { (s.alertsOn || s.onNowOn) && !Alerts.canNotify(ctx) }
+            val blocked = remember(vm.nowMs, s.alertsOn, s.onNowOn, alerts.message) { (s.alertsOn || s.onNowOn) && !Alerts.canNotify(ctx) }
             if (blocked) Banner("Android blocks notifications from Kite, so no alert can appear.", action = "Allow", onAction = {
                 if (Build.VERSION.SDK_INT >= 33) { askedForNow = s.onNowOn; askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) } else openNotificationSettings(ctx)
             })
-            OutlinedButton(onClick = {
-                if (vm.favourites.isEmpty()) { message = "Star at least one spot first."; return@OutlinedButton }
-                message = "Checking…"
-                scope.launch {
-                    val windows = runCatching { checkWindows(ctx) }
-                    val now = runCatching { checkOnNow(ctx) }
-                    message = checkWords(windows, now)
+            OutlinedButton(enabled = !alerts.busy, onClick = {
+                val app = ctx.applicationContext
+                if (vm.favourites.isEmpty()) alerts.message = "Star at least one spot first."
+                else vm.work(alerts) {
+                    val words = checkWords(runCatching { checkWindows(app) }, runCatching { checkOnNow(app) })
+                    // The answer stays on the page, so it says when it was.
+                    alerts.message = "Checked at ${java.time.Instant.ofEpochMilli(vm.nowMs).atZone(java.time.ZoneId.systemDefault()).format(CLOCK_FMT)}.\n$words"
                 }
             }) { Text("Check now") }
-            message?.let { Banner(it) }
+            if (alerts.busy) Banner("Checking…") else alerts.message?.let { Banner(it) }
             Text("Both want wind in your range from a direction that works, daylight, no thunderstorm forecast and the tide above the spot's limit. One alert per spot per day.", style = small, color = dim)
             Text("Android may delay background checks to save battery, so an alert can come late or not at all. A station is not the beach: the wind there can differ, " +
                 "and less so once five of your sessions at the spot have been set against the same station. " +
                 "Reading stations uses mobile data all day: in Australia every check downloads the Bureau's latest readings for the whole state.", style = small, color = dim)
         }
 
-        UpdateCard(vm)
+        if (!updateFirst) UpdateCard(vm)
 
         SectionCard("More spots") {
             Text("Three ways to add spots beyond the built-in list. Imported spots are marked approximate until you check them.",
@@ -182,18 +176,18 @@ fun SettingsScreen(
         Spacer(Modifier.height(16.dp))
     }
 
-    pendingSpots?.let { (summary, n, fresh) ->
+    vm.foundSpots?.let { (summary, fresh) ->
         AlertDialog(
-            onDismissRequest = { pendingSpots = null },
-            title = { Text(if (n > 0) "Add $n spots?" else "Nothing new") },
-            text = { Text(summary + (if (n > 0) "\n\nOnly import data you are allowed to use. Each spot is marked approximate: check the pin and set the beach direction before relying on it." else "")) },
+            onDismissRequest = { vm.foundSpots = null },
+            title = { Text(if (fresh.isNotEmpty()) "Add ${counted(fresh.size, "spot")}?" else "Nothing new") },
+            text = { Text(summary + (if (fresh.isNotEmpty()) "\n\nOnly import data you are allowed to use. Each spot is marked approximate: check the pin and set the beach direction before relying on it." else "")) },
             confirmButton = {
-                TextButton(enabled = n > 0, onClick = {
+                TextButton(enabled = fresh.isNotEmpty(), onClick = {
                     // Taken before it is used: a second tap can come before the screen has drawn itself again.
-                    if (pendingSpots != null) { pendingSpots = null; vm.importStatus = "Imported ${vm.importPoints(fresh, "a file")} spots." }
+                    if (vm.foundSpots != null) { vm.foundSpots = null; vm.importStatus = "Imported ${counted(vm.importPoints(fresh, "a file"), "spot")}." }
                 }) { Text("Add") }
             },
-            dismissButton = { TextButton(onClick = { pendingSpots = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { vm.foundSpots = null }) { Text("Cancel") } },
         )
     }
 }
@@ -202,71 +196,69 @@ fun SettingsScreen(
 @Composable
 fun BackupCard(vm: MainViewModel) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var message by rememberSaveable { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    // A backup waiting for a yes, and the place to go on keeping it in when it came from there.
-    var found by remember { mutableStateOf<Pair<String, android.net.Uri?>?>(null) }
+    val job = vm.backupJob
+    val app = ctx.applicationContext
 
     // The file can be in a cloud drive and slow to answer, so nothing here runs on the screen's own thread.
-    fun work(job: suspend () -> Unit) {
-        busy = true; message = null
-        scope.launch {
-            runCatching { job() }.onFailure { message = Net.words(it) }
-            vm.readBackupPlace(); busy = false
-        }
-    }
-    fun keepIn(uri: android.net.Uri) = work { Backups.choose(ctx, uri)?.let { found = it to uri } }
+    fun work(what: suspend () -> Unit) = vm.work(job) { try { what() } finally { vm.readBackupPlace() } }
+    fun keepIn(uri: android.net.Uri) = work { Backups.choose(app, uri)?.let { vm.foundBackup = it to uri } }
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri -> if (uri != null) keepIn(uri) }
     val saveCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) work {
             val csv = vm.sessionsCsvText()
-            withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(csv.toByteArray()) } }
-            message = "Sessions exported."
+            withContext(Dispatchers.IO) { app.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(csv.toByteArray()) } }
+            job.message = "Sessions exported."
         }
     }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) work { found = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } } to null }
+        if (uri != null) work { vm.foundBackup = withContext(Dispatchers.IO) { app.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } } to null }
     }
 
     SectionCard("Backup") {
         val small = MaterialTheme.typography.bodySmall
         val dim = MaterialTheme.colorScheme.onSurfaceVariant
-        Text("${vm.sessions.size} sessions, ${vm.kites.size} kites, ${vm.userSpots.size} of your own or edited spots.", style = small, color = dim)
+        Text("${counted(vm.sessions.size, "session")}, ${counted(vm.kites.size, "kite")}, ${vm.userSpots.size} of your own or edited spots.", style = small, color = dim)
         val at = vm.backupPlace
         if (at == null) {
             Text("They live only on this phone. Choose a place once, for example Google Drive, and Kite keeps a backup there up to date by itself.", style = small, color = dim)
-            Button(onClick = { choose.launch("kite-backup.json") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Choose where to keep a backup") }
+            Button(onClick = { choose.launch("kite-backup.json") }, enabled = !job.busy, modifier = Modifier.fillMaxWidth()) { Text("Choose where to keep a backup") }
         } else {
             Text("Kept up to date in ${at.name}.", fontWeight = FontWeight.SemiBold)
             at.error?.let { Text(it, style = small, color = MaterialTheme.colorScheme.error) }
             if (at.savedAtMs > 0) Text("Last saved ${fmtAge(vm.nowMs - at.savedAtMs)}. Kite saves after a change, when you leave the app.", style = small, color = dim)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { work { Backups.save(ctx, force = true) } }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Save now") }
-                OutlinedButton(onClick = { Backups.stop(ctx); vm.readBackupPlace(); message = "Stopped. The file stays where it is." }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Stop") }
+                Button(onClick = { work { Backups.save(app, force = true) } }, enabled = !job.busy, modifier = Modifier.weight(1f)) { Text("Save now") }
+                OutlinedButton(onClick = { Backups.stop(ctx); vm.readBackupPlace(); job.message = "Stopped. The file stays where it is." }, enabled = !job.busy, modifier = Modifier.weight(1f)) { Text("Stop") }
             }
         }
-        if (busy) Text("One moment…", style = small, color = dim)
-        message?.let { Text(it, style = small, color = MaterialTheme.colorScheme.tertiary) }
+        if (job.busy) Text("One moment…", style = small, color = dim)
+        job.message?.let { Text(it, style = small, color = MaterialTheme.colorScheme.tertiary) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }, modifier = Modifier.weight(1f)) { Text("Restore") }
-            OutlinedButton(onClick = { saveCsv.launch("kite-sessions-${LocalDate.now()}.csv") }, modifier = Modifier.weight(1f)) { Text("Export CSV") }
+            OutlinedButton(onClick = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }, enabled = !job.busy, modifier = Modifier.weight(1f)) { Text("Restore") }
+            OutlinedButton(onClick = { saveCsv.launch("kite-sessions-${LocalDate.now()}.csv") }, enabled = !job.busy, modifier = Modifier.weight(1f)) { Text("Export CSV") }
         }
         Text("Android's own backup, if it is switched on in the phone's settings, includes them too.", style = small, color = dim)
     }
 
-    found?.let { (text, place) ->
+    vm.foundBackup?.let { (text, place) ->
         AlertDialog(
-            onDismissRequest = { found = null },
+            onDismissRequest = { vm.foundBackup = null },
             title = { Text("Restore this backup?") },
             text = {
                 Text((if (place != null) "The file you chose already holds a backup with things that are not on this phone. Kite does not write over it until they are restored.\n\n" else "") +
                     "Its sessions, kites and spots are merged into what is here. Items that exist in both are replaced by the backup's copy. Nothing else is deleted.")
             },
             confirmButton = {
-                TextButton(onClick = { found = null; message = vm.importBackup(text); if (place != null) keepIn(place) }) { Text(if (place != null) "Restore and keep" else "Restore") }
+                TextButton(onClick = {
+                    if (vm.foundBackup != null) {
+                        vm.foundBackup = null
+                        val came = vm.importBackup(text)
+                        if (place != null) keepIn(place)
+                        job.message = came
+                    }
+                }) { Text(if (place != null) "Restore and keep" else "Restore") }
             },
-            dismissButton = { TextButton(onClick = { found = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { vm.foundBackup = null }) { Text("Cancel") } },
         )
     }
 }

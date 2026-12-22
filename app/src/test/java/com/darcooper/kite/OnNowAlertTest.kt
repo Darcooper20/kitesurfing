@@ -105,8 +105,13 @@ class OnNowAlertTest {
         val n = shown().single()
         assertEquals("Sandy Point: on now, about 20 kn SW", n.extras.getString(Notification.EXTRA_TITLE))
         val text = n.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
-        assertTrue(text, text.startsWith("Pound Creek (Bureau of Meteorology station, 12 km away) read 20 kn SW, gusts 26, 10 min ago."))
+        assertTrue(text, text.startsWith("Pound Creek (Bureau of Meteorology station, 12 km away) read 20 kn SW, gusts 26 at 13:50"))
         assertTrue(text, text.endsWith("A station reading, not the beach: check before you go."))
+    }
+
+    @Test fun theAlertLeavesAtSunset() {
+        val on = check().single().on!!
+        assertEquals(on.lightLeftSec * 1000, shown().single().timeoutAfter)
     }
 
     @Test fun theAlertOpensTheSpotAndIsAllowedToInterrupt() {

@@ -1178,7 +1178,7 @@ fun peekTimeLabel(
 ): String {
     val at = java.time.Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L)
     val there = if (zone.rules.getOffset(at) != phone.rules.getOffset(at)) " there" else ""
-    return "Forecast · ${java.time.format.DateTimeFormatter.ofPattern("EEE HH:00", java.util.Locale.ENGLISH).format(at.atZone(zone))}$there (+$hoursAhead h)"
+    return "Forecast · ${hourLabel(hoursAhead, nowMs, zone, "EEE HH:mm")}$there (+$hoursAhead h)"
 }
 
 /**

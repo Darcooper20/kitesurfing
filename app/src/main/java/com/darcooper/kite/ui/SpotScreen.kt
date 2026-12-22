@@ -640,7 +640,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
                 Column(Modifier.weight(1f)) {
                     Text("${dayLabel(f.times[w.start])}, ${w.clock(f.times)}", fontWeight = FontWeight.SemiBold)
                     val kite = kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)
-                    Text(listOfNotNull(w.windText(Units.speed), w.rainNote, w.stormNote, kite?.let { "take the ${it.name}" }).joinToString(" · "),
+                    Text((listOf(w.windText(Units.speed)) + w.notes + listOfNotNull(kite?.let { "take the ${it.name}" })).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 ScoreBar(w.score, Modifier.width(56.dp))
@@ -651,7 +651,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
                 "Daylight only, none within $STORM_CLEAR_H h before a thunderstorm, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) 
                 else if (spot.minTideM != null) (if (data.seaFailed) ", tide not checked (the sea data did not load)" else ", tide not checked (no sea level forecast here)") else "") + when {
                     list != null -> ", wind from ${maskText(list)} only."
-                    spot.seaBearing != null -> ", no wind blowing out to sea."
+                    spot.seaBearing != null -> ", no wind blowing out to sea, and a low score for wind just off the land."
                     else -> ". Beach direction not set, so offshore wind is not ruled out."
                 },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

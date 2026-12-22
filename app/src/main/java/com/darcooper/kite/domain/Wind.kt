@@ -24,6 +24,8 @@ enum class ShoreRating(val label: String, val caution: Boolean) {
     ONSHORE("Onshore", false),
     CROSS_ONSHORE("Cross-onshore", false),
     CROSS_SHORE("Cross-shore", false),
+    /** Just off the land. Beach directions and forecasts are each good to about 10 degrees, so this is no plain no. It scores low and is said. */
+    SLIGHTLY_OFFSHORE("Slightly offshore", false),
     CROSS_OFFSHORE("Cross-offshore", true),
     OFFSHORE("Offshore", true),
 }
@@ -39,6 +41,7 @@ fun shoreRating(windFromDeg: Double, seaBearing: Int): ShoreRating {
         a <= 30 -> ShoreRating.ONSHORE
         a <= 65 -> ShoreRating.CROSS_ONSHORE
         a <= 100 -> ShoreRating.CROSS_SHORE
+        a <= 115 -> ShoreRating.SLIGHTLY_OFFSHORE
         a <= 130 -> ShoreRating.CROSS_OFFSHORE
         else -> ShoreRating.OFFSHORE
     }
@@ -130,9 +133,13 @@ fun maskText(mask: Int): String {
     }
 }
 
-/** The directions that do not blow out to sea from a beach facing [seaBearing]: a starting point for a spot's list. */
+/** Whether wind from [dirDeg] comes just off the land at a spot whose own list does not settle it. */
+fun slightlyOffshore(dirDeg: Double?, seaBearing: Int?, dirMask: Int?): Boolean =
+    dirDeg != null && seaBearing != null && (dirMask ?: 0) and ALL_SECTORS == 0 && shoreRating(dirDeg, seaBearing) == ShoreRating.SLIGHTLY_OFFSHORE
+
+/** The directions that do not blow out to sea from a beach facing [seaBearing], not even slightly: a starting point for a spot's list. */
 fun maskFromBeach(seaBearing: Int): Int =
-    (0..15).fold(0) { m, i -> if (shoreRating(i * 22.5, seaBearing).caution) m else m or (1 shl i) }
+    (0..15).fold(0) { m, i -> if (shoreRating(i * 22.5, seaBearing) > ShoreRating.CROSS_SHORE) m else m or (1 shl i) }
 
 /** How many sessions were logged at the spot in each sector, for sessions that recorded a direction. */
 fun riddenSectors(sessions: List<com.darcooper.kite.data.Session>, spotId: String): Map<Int, Int> =

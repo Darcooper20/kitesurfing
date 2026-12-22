@@ -199,11 +199,10 @@ private fun RankedRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, r
                     when {
                         vm.briefs[spot.id] == null -> "Loading…"
                         w == null -> "No rideable window"
-                        else -> listOfNotNull(
-                            w.clock(rank.brief.times), w.windText(Units.speed), w.rainNote, w.stormNote,
+                        else -> (listOf(w.clock(rank.brief.times), w.windText(Units.speed)) + w.notes + listOfNotNull(
                             kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)?.name,
                             vm.distanceTo(spot)?.let(::fmtKm),
-                        ).joinToString(" · ")
+                        )).joinToString(" · ")
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     // Room for all of it: a thunderstorm near the window must not be cut off.

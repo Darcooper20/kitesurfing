@@ -1,6 +1,7 @@
 package com.darcooper.kite
 
 import com.darcooper.kite.data.Session
+import com.darcooper.kite.data.Spot
 import com.darcooper.kite.domain.ALL_SECTORS
 import com.darcooper.kite.domain.DirNote
 import com.darcooper.kite.domain.RideRange
@@ -54,6 +55,33 @@ class DirectionsTest {
         assertEquals(true, directionWorks(225.0, 45, southWesterlies))
         // Dead onshore for that beach, but not on the list.
         assertEquals(false, directionWorks(45.0, 45, southWesterlies))
+    }
+
+    /** Beach directions and forecasts are each good to about 10 degrees, so there is a step between a go and a no. */
+    @Test fun windJustOffTheLandCountsButScoresLow() {
+        val sea = 125
+        assertEquals(DirNote("Cross-shore", false), dirNote(225.0, sea, null))
+        assertEquals(DirNote("Slightly offshore", false), dirNote(226.0, sea, null))
+        assertEquals(DirNote("Slightly offshore", false), dirNote(240.0, sea, null))
+        assertEquals(DirNote("Cross-offshore", true), dirNote(241.0, sea, null))
+        assertEquals(true, directionWorks(240.0, sea, null)); assertEquals(false, directionWorks(241.0, sea, null))
+        fun score(dir: Double, list: Int? = null) = hourScore(22.5, null, dir, sea, 1, 0, range, list)
+        assertEquals(100, score(225.0))
+        assertEquals("too low for a green light, which starts at 70", 65, score(232.0))
+        assertEquals("the spot's own list has the last word", 100, score(232.0, maskOf("SW")))
+        assertEquals("NNE is 102.5 degrees from the sea", DirNote("Slightly offshore", false), dirNote(22.5, sea, null))
+        assertEquals("a list starts without it", false, maskHas(maskFromBeach(sea), 22.5))
+    }
+
+    @Test fun aWindowSaysHowMuchOfItIsJustOffTheLand() {
+        val spot = Spot("s", "Beach", -37.9, 144.8, seaBearing = 125)
+        fun window(vararg dirs: Double, list: Int? = null) = rideWindows(spot.copy(dirMask = list), com.darcooper.kite.data.Brief(
+            dirs.indices.map { "2026-12-22T%02d:00".format(10 + it) }, 11 * 3600, List(dirs.size) { 20.0 }, emptyList(), dirs.toList(), List(dirs.size) { 1 }, List(dirs.size) { 0 }), range, 0).single()
+        assertNull(window(200.0, 210.0).offNote)
+        assertEquals("slightly offshore", window(230.0, 235.0).offNote)
+        assertEquals("slightly offshore 1 of 3 h", window(200.0, 215.0, 230.0).offNote)
+        assertNull("not a word when the spot's own list has it", window(230.0, 230.0, list = maskOf("SW")).offNote)
+        assertEquals(listOf("slightly offshore"), window(230.0, 235.0).notes)
     }
 
     @Test fun withoutAListTheBeachDirectionDecides() {

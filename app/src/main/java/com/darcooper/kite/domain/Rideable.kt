@@ -54,7 +54,7 @@ fun rainPenalty(code: Int?): Int = when {
  * How good one hour is, 0 to 100. Zero means do not go: wind outside the range, from a direction
  * that does not work at the spot (off its own list, [dirMask], or with no list blowing out to
  * sea), dark, or a thunderstorm. Inside the range the score peaks in the middle and loses
- * points for gusty wind and for rain (most for showers). With neither a list nor a beach
+ * points for gusty wind, for rain (most for showers) and for wind just off the land. With neither a list nor a beach
  * direction the wind direction cannot be judged and is not penalised.
  */
 fun hourScore(
@@ -75,6 +75,8 @@ fun hourScore(
     if (dirDeg != null && seaBearing != null) {
         // Cross-shore and cross-onshore are the easy directions; dead onshore is workable.
         if (shoreRating(dirDeg, seaBearing) == ShoreRating.ONSHORE) score -= 10
+        // Enough to keep the best hour below a green light.
+        if (slightlyOffshore(dirDeg, seaBearing, dirMask)) score -= 35
     }
     score -= rainPenalty(weatherCode)
     return score.roundToInt().coerceIn(1, 100)
@@ -91,9 +93,11 @@ data class RideWindow(
     val peakKn: Double = avgKn,
     /** Minutes of the last hour that are light: 60 unless the sun sets in it. */
     val endMin: Int = 60,
+    /** Hours of the window with wind just off the land. */
+    val offHours: Int = 0,
 ) {
     /** "13:00 to 17:00" on the spot's own clock. */
-    fun clock(times: List<String>): String = "%02d:00 to %s".format(hourOf(times[start]), endClock(times))
+    fun clock(times: List<String>): String = "${clockOf(times[start])} to ${endClock(times)}"
     fun endClock(times: List<String>): String = endOf(times[end], endMin)
 
     /** "19 kn SW", or "19 kn SW, up to 26 kn" when the strongest hour is well above the average. */
@@ -102,6 +106,12 @@ data class RideWindow(
 
     /** "thunderstorm 1 h after" or "thunderstorm 2 h before". A storm forecast an hour or two out can easily arrive early. */
     val stormNote: String? get() = stormOffsetH?.let { "thunderstorm ${kotlin.math.abs(it)} h ${if (it < 0) "before" else "after"}" }
+
+    /** "slightly offshore", or "slightly offshore 2 of 4 h", when wind just off the land is part of the window. */
+    val offNote: String? get() = if (offHours == 0) null else "slightly offshore" + if (offHours == hours) "" else " $offHours of $hours h"
+
+    /** What to know about the window besides the wind. */
+    val notes: List<String> get() = listOfNotNull(offNote, rainNote, stormNote)
 
     val hours: Int get() = end - start + 1
 
@@ -123,8 +133,7 @@ const val STORM_CLEAR_H = 2
 const val MIN_LIGHT_MIN = 30
 
 /** The end of the hour that starts at [isoLocal], or the minute the sun sets in it: "17:00", "20:42". */
-private fun endOf(isoLocal: String, lightMin: Int): String =
-    if (lightMin >= 60) "%02d:00".format((hourOf(isoLocal) + 1) % 24) else "%02d:%02d".format(hourOf(isoLocal), lightMin)
+private fun endOf(isoLocal: String, lightMin: Int): String = clockOf(isoLocal, lightMin)
 
 /** Minutes of hour [i] that are light. The forecast only says whether it is light as an hour starts, so for the one the sun sets in they are worked out. */
 private fun lightMin(spot: Spot, b: Brief, i: Int): Int = when {
@@ -177,7 +186,8 @@ fun rideWindows(spot: Spot, b: Brief, range: RideRange, from: Int, until: Int = 
             val winds = (i until j).mapNotNull { b.speedKn[it] }
             out += RideWindow(i, j - 1, winds.average(), meanDirection(dirs), scores.average().roundToInt(),
                 wetHours = (i until j).count { isWet(b.weatherCode.getOrNull(it)) }, showerHours = (i until j).count { isShowers(b.weatherCode.getOrNull(it)) },
-                stormOffsetH = stormNear(b.weatherCode, i, j - 1), peakKn = winds.max(), endMin = lightMin(spot, b, j - 1))
+                stormOffsetH = stormNear(b.weatherCode, i, j - 1), peakKn = winds.max(), endMin = lightMin(spot, b, j - 1),
+                offHours = (i until j).count { slightlyOffshore(b.dirDeg.getOrNull(it), spot.seaBearing, spot.dirMask) })
         }
         i = if (j == i) i + 1 else j
     }
@@ -279,7 +289,7 @@ fun whyNotNow(spot: Spot, b: Brief, nowMs: Long, range: RideRange, unit: String)
     val i = indexForEpoch(b.times, b.utcOffsetSec, nowMs)
     val light = if (i < 0) 60 else lightLeftMin(spot, b, i, nowMs)
     if (light == 0) return "It is dark."
-    stormSoon(b, i)?.let { return if (it == i) "Thunderstorm forecast now." else "Thunderstorm forecast around %02d:00.".format(hourOf(b.times[it])) }
+    stormSoon(b, i)?.let { return if (it == i) "Thunderstorm forecast now." else "Thunderstorm forecast around ${clockOf(b.times[it])}." }
     if (light < MIN_LIGHT_MIN) return "The sun sets at ${endOf(b.times[i], lightMin(spot, b, i))}."
     val speedKn = b.speedKn.getOrNull(i)
     val dirDeg = b.dirDeg.getOrNull(i)
@@ -321,14 +331,14 @@ fun rideAnswer(
         val best = (now until last).filter { b.isDay.getOrNull(it) != 0 && speedKn[it] != null }.maxByOrNull { speedKn[it]!! }
         val detail = when {
             best != null && speedKn[best]!! < range.lowKn ->
-                "The strongest daylight hour is ${kn(speedKn[best]!!, unit)} $unit, ${dayLabel(times[best])} at %02d:00, ".format(hourOf(times[best])) +
+                "The strongest daylight hour is ${kn(speedKn[best]!!, unit)} $unit, ${dayLabel(times[best])} at ${clockOf(times[best])}, " +
                     "under your ${kn(range.lowKn, unit)} to ${kn(range.highKn, unit)} $unit."
             why == null || lightLeftMin(spot, b, now, nowMs) < MIN_LIGHT_MIN -> "There is enough wind at times, but never $minHours good hours in a row."
             else -> why
         }
         return RideAnswer(RideState.NONE, "Nothing rideable in ${aheadWords(last - now)}", detail)
     }
-    val notes = listOfNotNull(w.rainNote, w.stormNote).joinToString("") { ", $it" } + "."
+    val notes = w.notes.joinToString("") { ", $it" } + "."
     // A green light on a beach whose direction is unknown could be an offshore wind.
     val unknown = if (spot.directionKnown) "" else " Beach direction not set: check it does not blow out to sea."
     val tide = if (spot.minTideM != null && b.seaLevelM.getOrNull(w.start) == null) " Tide not checked: no sea level for that time." else ""
@@ -356,7 +366,7 @@ fun rideAnswer(
 /** Looks 12 hours ahead for a thunderstorm. The line to show, and whether it is for today. */
 fun stormAhead(times: List<String>, weatherCode: List<Int?>, now: Int): Pair<String, Boolean>? {
     val at = (now..now + 12).firstOrNull { isThunder(weatherCode.getOrNull(it)) && it in times.indices } ?: return null
-    val clock = "%02d:00".format(hourOf(times[at]))
+    val clock = clockOf(times[at])
     return when {
         at == now -> "Thunderstorm forecast now. Stay off the water." to true
         at - now <= STORM_CLEAR_H -> "Thunderstorm forecast around $clock. Stay off the water." to true

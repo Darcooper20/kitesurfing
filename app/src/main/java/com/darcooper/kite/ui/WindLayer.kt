@@ -234,7 +234,9 @@ fun WindLegend(modifier: Modifier = Modifier, mode: com.darcooper.kite.domain.Wa
     }
 }
 
-private val SLIDER_FMT = DateTimeFormatter.ofPattern("EEE d MMM HH:00")
+/** When the hour that is [hoursAhead] of now starts, on the clock in [zone]. Hours are whole in Greenwich, as they are for the wind that is drawn. */
+internal fun hourLabel(hoursAhead: Int, nowMs: Long, zone: ZoneId = ZoneId.systemDefault(), pattern: String = "EEE d MMM HH:mm"): String =
+    DateTimeFormatter.ofPattern(pattern, java.util.Locale.ENGLISH).format(Instant.ofEpochMilli((nowMs / 3_600_000 + hoursAhead) * 3_600_000).atZone(zone))
 
 /**
  * True when the map at [lon] is so far east or west of the phone's zone that its clocks must read
@@ -269,8 +271,7 @@ fun WindTimeBar(
                 }
             }
             Column(Modifier.width(124.dp)) {
-                val t = Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
-                Text(if (hoursAhead == 0) "Now" else SLIDER_FMT.format(t), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(if (hoursAhead == 0) "Now" else hourLabel(hoursAhead, nowMs), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(when {
                     hoursAhead == 0 -> "Current wind"
                     hoursAhead < 48 -> "+$hoursAhead h"

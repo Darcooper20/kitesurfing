@@ -19,8 +19,8 @@ android {
         applicationId = "com.darcooper.kite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "0.13.0"
+        versionCode = 29
+        versionName = "0.14.0"
         // Phones only: leaving out emulator (x86) libraries roughly halves the download.
         // To try the app on an emulator, build with -Pkite.abi=x86_64. Never publish that build.
         ndk { abiFilters += (findProperty("kite.abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }
@@ -38,7 +38,13 @@ android {
         }
     }
     buildTypes {
-        release { isMinifyEnabled = false }
+        // The build to publish. Android runs a debug build without optimising it, and what no code uses is left out of this one.
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

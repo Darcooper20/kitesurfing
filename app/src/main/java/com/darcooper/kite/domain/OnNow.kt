@@ -4,6 +4,8 @@ import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Observation
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -32,6 +34,8 @@ data class OnNow(
     val spot: Spot, val station: Observation, val estKn: Double, val offsetKn: Double?, val lightLeftSec: Long,
     /** The spot has a tide limit and the sea level for now is not known. */
     val tideUnchecked: Boolean = false,
+    /** How far the spot's clock is from Greenwich, when a forecast said so. */
+    val utcOffsetSec: Int? = null,
 )
 
 /** How a check for one spot ended: [OFF] means a station was read and its wind does not suit. */
@@ -45,13 +49,11 @@ data class NowVerdict(val spot: Spot, val on: OnNow?, val line: String, val kind
 
 private fun speedWords(kn: Double, unit: String) = knTo(kn, unit).roundToInt().toString()
 
-/** "Pound Creek (Bureau of Meteorology station, 35 km away) read 19 kn SW, gusts 26, 12 min ago". */
-private fun readingWords(o: Observation, readKn: Double, unit: String, nowSec: Long): String {
+/** "Pound Creek (Bureau of Meteorology station, 35 km away) read 19 kn SW, gusts 26" and then [whenRead], such as ", 12 min ago". */
+private fun readingWords(o: Observation, readKn: Double, unit: String, whenRead: String): String {
     val km = if (o.distanceKm < 10) String.format(Locale.ENGLISH, "%.1f", o.distanceKm) else o.distanceKm.roundToInt().toString()
-    val ageMin = (nowSec - o.epochSec).coerceAtLeast(0) / 60
     return "${o.stationName} (${stationKind(o.stationId)}, $km km away) read ${speedWords(readKn, unit)} $unit" +
-        (o.dirDeg?.let { " " + compass(it) } ?: "") + (o.gustKn?.let { ", gusts ${speedWords(it, unit)}" } ?: "") +
-        ", " + (if (ageMin < 1) "just now" else "$ageMin min ago")
+        (o.dirDeg?.let { " " + compass(it) } ?: "") + (o.gustKn?.let { ", gusts ${speedWords(it, unit)}" } ?: "") + whenRead
 }
 
 /**
@@ -82,7 +84,8 @@ fun onNowVerdict(
         ?: return no("not on: no station within ${ON_NOW_MAX_KM.roundToInt()} km has a reading from the last ${ON_NOW_MAX_AGE_SEC / 60} min", NowKind.NO_READING)
     val offset = learned(station)
     val est = read + (offset ?: 0.0)
-    val reading = readingWords(station, read, unit, nowSec) +
+    val ageMin = (nowSec - station.epochSec).coerceAtLeast(0) / 60
+    val reading = readingWords(station, read, unit, if (ageMin < 1) ", just now" else ", $ageMin min ago") +
         (if (offset != null) ", about ${speedWords(est, unit)} $unit at the beach going by your sessions" else "")
     if (est < range.lowKn || est > range.highKn) {
         return no("not on: $reading, outside your ${speedWords(range.lowKn, unit)} to ${speedWords(range.highKn, unit)} $unit")
@@ -103,8 +106,8 @@ fun onNowVerdict(
         }
     }
     val tide = if (spot.minTideM != null && brief?.seaLevelM?.getOrNull(indexForEpoch(brief.times, brief.utcOffsetSec, nowSec * 1000)) == null) ", tide not checked" else ""
-    val direction = if (spot.directionKnown) "" else ", beach direction not set"
-    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != ""), "on now: $reading$tide$direction", NowKind.ON)
+    val direction = if (!spot.directionKnown) ", beach direction not set" else if (slightlyOffshore(station.dirDeg, spot.seaBearing, spot.dirMask)) ", slightly offshore" else ""
+    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != "", utcOffsetSec = brief?.utcOffsetSec), "on now: $reading$tide$direction", NowKind.ON)
 }
 
 /** The alert for [spot], or null when it is not on now. See [onNowVerdict] for the rules. */
@@ -132,20 +135,22 @@ fun worthChecking(brief: Brief?, range: RideRange, nowSec: Long): Boolean {
     return ahead.isEmpty() || ahead.max() >= range.lowKn * ON_NOW_FORECAST_SHARE
 }
 
-/** The title and the text of the alert, with speeds in the display [unit]. */
-fun onNowWords(o: OnNow, unit: String, nowSec: Long): Pair<String, String> {
-    val parts = ArrayList<String>()
-    parts += readingWords(o.station, o.estKn - (o.offsetKn ?: 0.0), unit, nowSec) + "."
-    o.offsetKn?.let { parts += "Your sessions here ran ${speedWords(abs(it), unit)} $unit ${if (it > 0) "above" else "below"} this station." }
-    val hours = o.lightLeftSec / 3600
-    val tens = o.lightLeftSec % 3600 / 600 * 10
-    parts += when {
-        o.lightLeftSec >= 86_400L -> "The sun does not set today."
-        hours >= 3 -> "About $hours h of daylight left."
-        tens == 0L -> "$hours h of daylight left."
-        else -> "$hours h $tens min of daylight left."
+/**
+ * The title and the text of the alert, with speeds in the display [unit]. It can be read hours
+ * after it came, so it tells times by the clock: the spot's own, marked "there" when the
+ * [phone]'s is another.
+ */
+fun onNowWords(o: OnNow, unit: String, nowSec: Long, phone: ZoneId = ZoneId.systemDefault()): Pair<String, String> {
+    fun clock(sec: Long): String {
+        val zone = spotZone(o.utcOffsetSec, sec * 1000, phone)
+        return Instant.ofEpochSecond(sec).atZone(zone).format(CLOCK_FMT) + (if (zone == phone) "" else " there")
     }
+    val parts = ArrayList<String>()
+    parts += readingWords(o.station, o.estKn - (o.offsetKn ?: 0.0), unit, " at " + clock(o.station.epochSec)) + "."
+    o.offsetKn?.let { parts += "Your sessions here ran ${speedWords(abs(it), unit)} $unit ${if (it > 0) "above" else "below"} this station." }
+    parts += if (o.lightLeftSec >= 86_400L) "The sun does not set today." else "The sun sets at ${clock(nowSec + o.lightLeftSec)}."
     if (o.tideUnchecked) parts += "The tide was not checked."
+    if (slightlyOffshore(o.station.dirDeg, o.spot.seaBearing, o.spot.dirMask)) parts += "The wind blows slightly off the land."
     if (!o.spot.directionKnown) parts += "Beach direction not set: check it does not blow out to sea."
     parts += "A station reading, not the beach: check before you go."
     val dir = o.station.dirDeg?.let { " " + compass(it) } ?: ""

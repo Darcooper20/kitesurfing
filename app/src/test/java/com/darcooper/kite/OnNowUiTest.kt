@@ -9,8 +9,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -70,11 +73,12 @@ class OnNowUiTest {
 
     private fun allowNotifications() = shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
+    private val noon = java.time.Instant.parse("2026-12-22T01:05:00Z").toEpochMilli()
     private fun show(
         windows: suspend () -> List<SpotWindow> = { emptyList() },
         onNow: suspend () -> List<NowVerdict> = { emptyList() },
     ): MainViewModel {
-        val vm = MainViewModel(app)
+        val vm = MainViewModel(app, clock = { noon })
         rule.setContent { KiteTheme { Surface { SettingsScreen(vm, checkWindows = { windows() }, checkOnNow = { onNow() }) } } }
         return vm
     }
@@ -164,6 +168,9 @@ class OnNowUiTest {
         rule.runOnIdle { vm.saveSpot(beach); vm.toggleFavourite(beach.id) }
         rule.onNodeWithText("Check now").performScrollTo().performClick()
         rule.onNodeWithText("Sandy Point: $line", substring = true).performScrollTo().assertIsDisplayed()
+        // It stays on the page, so it says when it was.
+        val at = java.time.Instant.ofEpochMilli(noon).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+        rule.onNodeWithText("Checked at $at.", substring = true).assertIsDisplayed()
         rule.onNodeWithText("No rideable window at your starred spots in the next 48 hours.", substring = true).assertIsDisplayed()
     }
 
@@ -174,6 +181,23 @@ class OnNowUiTest {
         rule.onNodeWithText("Right now: check failed: no connection", substring = true).performScrollTo().assertIsDisplayed()
         // The forecast half of the check still reports.
         rule.onNodeWithText("No rideable window at your starred spots in the next 48 hours.", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun aCheckGoesOnWhenThePhoneIsTurned() {
+        val stations = kotlinx.coroutines.CompletableDeferred<List<NowVerdict>>()
+        val turn = StateRestorationTester(rule)
+        val vm = MainViewModel(app, clock = { noon })
+        turn.setContent { KiteTheme { Surface { SettingsScreen(vm, checkWindows = { emptyList() }, checkOnNow = { stations.await() }) } } }
+        rule.runOnIdle { vm.saveSpot(beach); vm.toggleFavourite(beach.id) }
+        rule.onNodeWithText("Check now").performScrollTo().performClick()
+        rule.onNodeWithText("Checking…").performScrollTo().assertIsDisplayed()
+        // While it runs, a second tap would only start it again.
+        rule.onNodeWithText("Check now").assertIsNotEnabled()
+        turn.emulateSavedInstanceStateRestore()
+        rule.onNodeWithText("Checking…").performScrollTo().assertIsDisplayed()
+        stations.complete(emptyList())
+        rule.onNodeWithText("No rideable window at your starred spots in the next 48 hours.", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Check now").assertIsEnabled()
     }
 
     @Test fun checkNowAsksForAStarredSpotFirst() {

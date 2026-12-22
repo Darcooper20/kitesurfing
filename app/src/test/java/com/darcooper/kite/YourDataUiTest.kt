@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -38,6 +39,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 
 /** What the app tells the user about their own data: the backup card, files that could not be read, and saves that failed. */
 @RunWith(RobolectricTestRunner::class)
@@ -77,11 +80,41 @@ class YourDataUiTest {
     }
     private fun shows(text: String) = rule.onNodeWithText(text, substring = true).performScrollTo().assertIsDisplayed()
 
+    private fun withUpdate() = MainViewModel(app, newestFor = { com.darcooper.kite.data.UpdateInfo(9_999, "9.9.9", sizeBytes = 1_000_000, notes = "New things.") }, clock = { now })
+    private fun top(text: String) = rule.onNodeWithText(text).getUnclippedBoundsInRoot().top
+
+    @Test fun `an update that is waiting stands first, where a tap on the offer leads`() {
+        val vm = withUpdate()
+        rule.runOnUiThread { vm.checkForUpdate(app) }
+        rule.waitUntil(8_000) { vm.update != null }
+        rule.setContent { KiteTheme { Surface { SettingsScreen(vm) } } }
+        rule.onNodeWithText("Update now (1 MB)").assertIsDisplayed()
+        assertTrue(top("App update") < top("Units"))
+    }
+
+    @Test fun `an update found by hand stays under the finger`() {
+        val vm = withUpdate()
+        rule.setContent { KiteTheme { Surface { SettingsScreen(vm) } } }
+        rule.onNodeWithText("Check for updates").performScrollTo()
+        val before = top("App update")
+        rule.onNodeWithText("Check for updates").performClick()
+        rule.waitUntil(8_000) { rule.onAllNodesWithTextCount("Update now") > 0 }
+        assertEquals(before.value, top("App update").value, 1f)
+        rule.onNodeWithText("Update now (1 MB)").assertIsDisplayed()
+    }
+
     @Test fun `with no backup the card says so and offers to keep one`() {
         settings()
         shows("They live only on this phone.")
         shows("Choose where to keep a backup")
         rule.onNodeWithText("Save now").assertDoesNotExist()
+    }
+
+    @Test fun `one is not called many`() {
+        store.saveSessions(listOf(session("a"))); store.saveKites(listOf(com.darcooper.kite.data.Kite("k", "9 m", 9.0)))
+        val vm = settings()
+        shows("1 session, 1 kite, 0 of your own or edited spots.")
+        assertEquals("Imported 1 session, 1 kite and 0 spots.", vm.importBackup(store.exportBackup(1)))
     }
 
     @Test fun `choosing a place saves there and the card says when`() {
@@ -105,7 +138,7 @@ class YourDataUiTest {
         rule.waitUntil(8_000) { rule.onAllNodesWithTextCount("Restore this backup?") > 0 }
         rule.onNodeWithText("things that are not on this phone", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Restore and keep").performClick()
-        rule.waitUntil(8_000) { vm.backupPlace != null }
+        rule.waitUntil(8_000) { rule.waitForIdle(); vm.backupPlace != null }
         assertEquals(setOf("a", "x"), vm.sessions.map { it.id }.toSet())
         assertEquals(2, store.parseBackup(held.decodeToString()).sessions.size)
     }
@@ -124,6 +157,34 @@ class YourDataUiTest {
         rule.waitForIdle()
         assertEquals(before + 2, vm.userSpots.size)
         assertEquals("Imported 2 spots.", vm.importStatus)
+    }
+
+    /** A file in a cloud drive can take seconds to answer, and nobody holds the phone still for that. */
+    @Test fun `turning the phone while a file is read loses nothing`() {
+        val vm = MainViewModel(app, clock = { now })
+        val turn = StateRestorationTester(rule)
+        turn.setContent { KiteTheme { Surface { SettingsScreen(vm, checkWindows = { emptyList() }, checkOnNow = { emptyList() }) } } }
+        val files = listOf(
+            Triple("Import spots from a file", "name,lat,lon\nMade-up bay,-38.5,145.5", "Add 1 spot?"),
+            Triple("Restore", store.exportBackup(1), "Restore this backup?"),
+        )
+        for ((button, content, question) in files) {
+            val reading = CountDownLatch(1); val go = CountDownLatch(1)
+            shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { reading.countDown(); go.await(8, TimeUnit.SECONDS); ByteArrayInputStream(content.toByteArray()) }
+            rule.onNodeWithText(button).performScrollTo().performClick()
+            val asked = shadowOf(rule.activity).nextStartedActivityForResult
+            rule.runOnUiThread { shadowOf(rule.activity).receiveResult(asked.intent, android.app.Activity.RESULT_OK, Intent().setData(uri)) }
+            assertTrue(reading.await(8, TimeUnit.SECONDS))
+            turn.emulateSavedInstanceStateRestore()
+            go.countDown()
+            rule.waitUntil(8_000) { rule.onAllNodesWithTextCount(question) > 0 }
+            // The question waits through a turn as well.
+            turn.emulateSavedInstanceStateRestore()
+            rule.onNodeWithText(question).assertIsDisplayed()
+            rule.onNodeWithText("Cancel").performClick()
+            rule.onNodeWithText(question).assertDoesNotExist()
+        }
+        assertNull(vm.importStatus)
     }
 
     @Test fun `a file is not read on the screen's own thread`() {
@@ -145,7 +206,7 @@ class YourDataUiTest {
         shows("Not saved: no connection.")
         shows("Last saved 3 days ago")
         rule.onNodeWithText("Save now").performScrollTo().performClick()
-        rule.waitUntil(8_000) { vm.backupPlace?.error == null }
+        rule.waitUntil(8_000) { rule.waitForIdle(); vm.backupPlace?.error == null }
         assertEquals(1, store.parseBackup(held.decodeToString()).sessions.size)
     }
 

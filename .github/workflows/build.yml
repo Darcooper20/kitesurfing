@@ -29,12 +29,12 @@ jobs:
       - name: Test
         run: ./gradlew :app:testDebugUnitTest
       - name: Build
-        run: ./gradlew :app:assembleDebug
+        run: ./gradlew :app:assembleRelease
       - name: Keep the APK
         uses: actions/upload-artifact@v7
         with:
           name: kite-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
       - name: Keep the test report
