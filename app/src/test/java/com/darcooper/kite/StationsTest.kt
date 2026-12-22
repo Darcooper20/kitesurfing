@@ -31,6 +31,13 @@ class StationsTest {
         assertTrue(Stations.gather(listOf({ emptyList() }), slow = { emptyList() }).isEmpty())
     }
 
+    @Test fun thatThereIsNoStationIsOnlyKnownOnceEveryServiceHasAnswered() {
+        fun why(quick: List<suspend () -> List<Observation>>, slow: (suspend () -> List<Observation>)?) =
+            runCatching { runBlocking { Stations.gather(quick, slow) } }.exceptionOrNull()?.message
+        assertEquals("airports down", why(listOf({ throw IOException("airports down") }, { emptyList() }), null))
+        assertEquals("bureau down", why(listOf({ emptyList() })) { throw IOException("bureau down") })
+    }
+
     @Test fun quickServicesAreShownWhileTheSlowOneIsStillLoading() = runBlocking {
         val gate = CompletableDeferred<Unit>()
         val shown = ArrayList<List<String>>()

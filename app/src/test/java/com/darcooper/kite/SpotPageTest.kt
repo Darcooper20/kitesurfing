@@ -19,6 +19,7 @@ import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.Store
 import com.darcooper.kite.data.WindModel
+import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.ui.LoadState
 import com.darcooper.kite.ui.MainViewModel
 import com.darcooper.kite.ui.SpotScreen
@@ -32,6 +33,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.time.LocalDate
 import java.time.ZoneOffset
 
@@ -55,15 +58,17 @@ class SpotPageTest {
         hour: Int = 14, kn: Double = 20.0, dir: Double = 225.0, stormAt: Int? = null, spot: Spot = beach, sea: Marine? = marine,
         seaFailed: Boolean = false, seaFor: suspend (Spot) -> Marine = { throw IOException("timeout") }, station: Observation? = null,
         sessions: List<Session> = emptyList(), winds: List<Double?> = List(240) { kn }, loadedHoursAgo: Int = 0, refreshing: Boolean = false, zoneName: String = "",
+        stationsFor: (suspend (Spot, (List<Observation>) -> Unit) -> List<Observation>)? = null, historyFor: suspend (String, Int) -> List<WindSample> = { _, _ -> throw IOException("offline") },
     ): MainViewModel {
         now = day.atTime(hour, 10).toInstant(zone).toEpochMilli()
         Store(app.filesDir).run { saveKites(listOf(Kite("k9", "9 m", 9.0))); saveSessions(sessions) }
-        val vm = MainViewModel(app, windFor = { throw IOException("offline") }, seaFor = seaFor, clock = { now })
+        val vm = MainViewModel(app, windFor = { throw IOException("offline") }, seaFor = seaFor, historyFor = historyFor,
+            stationsFor = stationsFor ?: { _, _ -> throw IOException("offline") }, clock = { now })
         vm.conditions[spot.id] = LoadState.Ready(SpotConditions(
             Forecast(times, zone.totalSeconds, List(240) { 20.0 }, listOf(ModelSeries(WindModel.BEST, winds, winds.map { it?.times(1.2) }, List(240) { dir })),
                 isDay = List(240) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(240) { if (it == stormAt) 95 else 0 }, zone = zoneName),
             sea, now - loadedHoursAgo * 3_600_000L, seaFailed), offline = if (refreshing) "Refreshing…" else null)
-        vm.setObservationsForTest(spot.id, listOfNotNull(station))
+        if (stationsFor == null) vm.setObservationsForTest(spot.id, listOfNotNull(station))
         rule.setContent { SpotScreen(vm, spot, {}, {}) }
         rule.waitForIdle()
         return vm
@@ -126,6 +131,36 @@ class SpotPageTest {
     @Test fun `a station that reads rideable wind is put beside a no`() {
         show(kn = 8.0, station = station(20.0))
         rule.onNodeWithText("But measured: Frankston (airport station, 14 km away) read 20 kn SW, 10 min ago. That is in your range.").assertIsDisplayed()
+    }
+
+    @Test fun `stations that could not be read are not passed off as none`() {
+        show(stationsFor = { _, _ -> throw UnknownHostException("made-up.invalid") })
+        assertEquals(1, count("The weather stations did not load: no connection. Refresh to try again."))
+        assertEquals(1, count("The weather stations did not load, so only the forecast is drawn."))
+        assertEquals(0, count("No station has reported") + count("Looking for a weather station") + count("No weather station is reporting"))
+    }
+
+    @Test fun `where there are none that is what it says`() {
+        show(stationsFor = { _, _ -> emptyList() })
+        assertEquals(1, count("No station has reported within about 150 km"))
+        assertEquals(0, count("The weather stations did not load"))
+    }
+
+    @Test fun `when the stations do not load again the last readings stay, with their age`() {
+        var down = false
+        val vm = show(stationsFor = { _, _ -> if (down) throw UnknownHostException("made-up.invalid") else listOf(station(20.0)) })
+        down = true
+        vm.loadObservations(beach, force = true)
+        rule.waitUntil(8_000) { rule.waitForIdle(); vm.stationsFailed[beach.id] != null }
+        rule.waitForIdle()
+        assertEquals(1, count("The weather stations did not load: no connection. Refresh to try again."))
+        assertEquals(1, count("14 km away · 10 min ago"))
+    }
+
+    @Test fun `a station's earlier readings that did not load are not still loading`() {
+        show(station = station(20.0), historyFor = { _, _ -> throw SocketTimeoutException() })
+        assertEquals(1, count("The station's earlier readings did not load: no answer in time. Refresh to try again."))
+        assertEquals(0, count("Loading the station's readings"))
     }
 
     @Test fun `a station that agrees is not mentioned up there`() {

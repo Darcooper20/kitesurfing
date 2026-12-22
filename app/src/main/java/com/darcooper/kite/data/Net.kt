@@ -1,11 +1,15 @@
 package com.darcooper.kite.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
+import java.net.HttpURLConnection
 import java.net.NoRouteToHostException
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.URL
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
@@ -30,6 +34,19 @@ object Net {
     /** A connection that was there and broke off, as opposed to none at all or no answer. */
     private fun brokeOff(e: Throwable) = e !is ConnectException && e !is NoRouteToHostException &&
         (e is SocketException || e is SSLException || e is EOFException || (e is IOException && e.message.orEmpty().let { it.startsWith("unexpected end") || it.startsWith("Premature EOF") }))
+
+    /** The address a short link leads to. */
+    suspend fun follow(link: String): String = withContext(Dispatchers.IO) {
+        val url = URL(link)
+        check(url.host)
+        val c = url.openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 10_000; c.readTimeout = 10_000; c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", "KiteApp/0.1 (Android)")
+            c.responseCode
+            c.url.toString()
+        } finally { c.disconnect() }
+    }
 
     /** Runs a request, and once more when the connection broke off: on a phone network that is common and the second try nearly always works. */
     fun <T> request(send: () -> T): T = try { send() } catch (e: IOException) {

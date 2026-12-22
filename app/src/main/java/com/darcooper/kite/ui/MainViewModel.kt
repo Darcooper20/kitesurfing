@@ -75,6 +75,11 @@ class MainViewModel @JvmOverloads constructor(
     private val wavesFor: suspend (List<Pair<Double, Double>>) -> List<WaveSeries> = { OpenMeteo.fetchWaveGrid(it) },
     private val gridOf: suspend (List<Pair<Double, Double>>) -> List<NodeSeries> = { OpenMeteo.fetchGrid(it) },
     private val historyFor: suspend (String, Int) -> List<com.darcooper.kite.domain.WindSample> = { id, hours -> Stations.historyOf(id, hours) },
+    private val stationsFor: suspend (Spot, (List<Observation>) -> Unit) -> List<Observation> = { s, early -> Stations.near(s.lat, s.lon, early) },
+    /** Where a short link leads. */
+    private val followLink: suspend (String) -> String = { Net.follow(it) },
+    /** Stations between the south, west, north and east edges given. */
+    private val stationsIn: suspend (Double, Double, Double, Double) -> List<Observation> = { s, w, n, e -> Stations.inBox(s, w, n, e) },
     private val newestFor: suspend () -> com.darcooper.kite.data.UpdateInfo = { com.darcooper.kite.data.Updater.check() },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AndroidViewModel(app) {
@@ -151,7 +156,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Drops everything kept about a spot, because all of it belongs to the place it was at. */
     private fun forget(id: String) {
-        listOf(conditions, keptForecasts, nowWind, observations, tides, stationHistory, modelChecks, modelCheckStatus, briefs).forEach { it.remove(id) }
+        listOf(conditions, keptForecasts, nowWind, observations, stationsFailed, tides, stationHistory, historyFailed, modelChecks, modelCheckStatus, briefs).forEach { it.remove(id) }
         listOf(obsAt, tidesAt, historyAt).forEach { it.remove(id) }
         store.dropConditions(id); store.dropKept(id)
         runCatching { store.saveNow(nowWind.toMap()) }
@@ -159,8 +164,10 @@ class MainViewModel @JvmOverloads constructor(
 
     // ---- Measured wind, official tides, ranking -------------------------------------------
 
-    /** Nearby station readings per spot id. An empty list means none were found. */
+    /** Nearby station readings per spot id. An empty list means there are none, as far as every service that covers the place knows. */
     val observations = mutableStateMapOf<String, List<Observation>>()
+    /** Why the stations near a spot could not be read, per spot id. Gone once they could. */
+    val stationsFailed = mutableStateMapOf<String, String>()
     private val obsAt = HashMap<String, Long>()
 
     fun loadObservations(spot: Spot, force: Boolean = false) {
@@ -168,9 +175,11 @@ class MainViewModel @JvmOverloads constructor(
         if (!force && fresh(obsAt[spot.id], OBS_CACHE_MS)) return
         obsAt[spot.id] = t
         viewModelScope.launch {
-            runCatching { Stations.near(spot.lat, spot.lon) { early -> if (!moved(spot)) observations[spot.id] = early } }
-                .onSuccess { if (!moved(spot)) observations[spot.id] = it }
-                .onFailure { if (!moved(spot)) obsAt.remove(spot.id) }
+            runCatching { stationsFor(spot) { early -> if (!moved(spot)) observations[spot.id] = early } }.also { r ->
+                if (moved(spot)) return@also
+                r.onSuccess { observations[spot.id] = it; stationsFailed.remove(spot.id) }
+                    .onFailure { obsAt.remove(spot.id); stationsFailed[spot.id] = Net.words(it) }
+            }
             if (Bom.covers(spot.lat, spot.lon)) bureauNote = Bom.feed.status?.takeIf { !it.ok }?.text
         }
     }
@@ -201,6 +210,8 @@ class MainViewModel @JvmOverloads constructor(
     /** The nearest station and its reports over the last 3 days, per spot id, for the actual vs forecast chart. */
     class StationHistory(val station: Observation, val samples: List<com.darcooper.kite.domain.WindSample>)
     val stationHistory = mutableStateMapOf<String, StationHistory>()
+    /** Why that station's reports could not be read, per spot id. Gone once they could. */
+    val historyFailed = mutableStateMapOf<String, String>()
     /** The station last asked for its readings, per spot id, and when. */
     private class Asked(val stationId: String?, val atMs: Long)
     private val historyAt = HashMap<String, Asked>()
@@ -214,12 +225,13 @@ class MainViewModel @JvmOverloads constructor(
         historyAt[spot.id] = asked
         viewModelScope.launch {
             runCatching {
-                val station = (observations[spot.id]?.firstOrNull() ?: Stations.near(spot.lat, spot.lon).firstOrNull()) ?: return@runCatching null
+                val station = (observations[spot.id]?.firstOrNull() ?: stationsFor(spot) {}.firstOrNull()) ?: return@runCatching null
                 StationHistory(station, historyFor(station.stationId, 74))
             }.also { r ->
                 // Another station has been asked since, or the spot has moved.
                 if (historyAt[spot.id] !== asked) return@launch
-                r.onSuccess { if (it != null) stationHistory[spot.id] = it }.onFailure { historyAt.remove(spot.id) }
+                r.onSuccess { if (it != null) stationHistory[spot.id] = it; historyFailed.remove(spot.id) }
+                    .onFailure { historyAt.remove(spot.id); historyFailed[spot.id] = Net.words(it) }
             }
         }
     }
@@ -239,7 +251,7 @@ class MainViewModel @JvmOverloads constructor(
         modelCheckStatus[spot.id] = "Checking…"
         viewModelScope.launch {
             runCatching {
-                val station = (observations[spot.id]?.firstOrNull() ?: Stations.near(spot.lat, spot.lon).firstOrNull())
+                val station = (observations[spot.id]?.firstOrNull() ?: stationsFor(spot) {}.firstOrNull())
                     ?: error("no station is reporting near this spot")
                 val obs = historyFor(station.stationId, minOf(OpenMeteo.CHECK_DAYS * 24, Stations.historyHours(station.stationId)))
                 val models = OpenMeteo.fetchCheck(station.lat, station.lon)
@@ -402,17 +414,22 @@ class MainViewModel @JvmOverloads constructor(
         get() = settings.stations
         set(v) = updateSettings(settings.copy(stations = v))
     var stations by mutableStateOf<List<Observation>>(emptyList()); private set
+    /** Why the stations for the part of the map in view did not load, or null. */
+    var mapStationsFailed by mutableStateOf<String?>(null); private set
     private var stationsKey = ""
 
     fun loadStations(south: Double, west: Double, north: Double, east: Double, zoom: Double) {
-        if (!stationsOn || zoom < 7.0) { stations = emptyList(); stationsKey = ""; return }
+        if (!stationsOn || zoom < 7.0) { stations = emptyList(); stationsKey = ""; mapStationsFailed = null; return }
         // Snap the box outwards to whole degrees so small pans do not refetch.
         val s = kotlin.math.floor(south); val w = kotlin.math.floor(west); val n = kotlin.math.ceil(north); val e = kotlin.math.ceil(east)
         val key = "$s,$w,$n,$e," + clock() / OBS_CACHE_MS
         if (key == stationsKey) return
         stationsKey = key
         viewModelScope.launch {
-            runCatching { Stations.inBox(s, w, n, e) }.onSuccess { stations = it }.onFailure { stationsKey = "" }
+            val r = runCatching { stationsIn(s, w, n, e) }
+            // The map has moved on since.
+            if (key != stationsKey) return@launch
+            r.onSuccess { stations = it; mapStationsFailed = null }.onFailure { stationsKey = ""; mapStationsFailed = Net.words(it) }
         }
     }
 
@@ -807,24 +824,13 @@ class MainViewModel @JvmOverloads constructor(
 
     /**
      * Finds coordinates in text shared from another app. A short link holds none, so it is
-     * followed once to its full address. Returns null when no position can be found.
+     * followed once to its full address. Returns null when there is no position in it, and
+     * throws when the link could not be opened.
      */
     suspend fun resolveShared(text: String): com.darcooper.kite.data.ImportedPoint? {
         com.darcooper.kite.data.SpotImport.parseShared(text)?.let { return it }
         val url = com.darcooper.kite.data.SpotImport.firstUrl(text) ?: return null
-        val full = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                com.darcooper.kite.data.Net.check(java.net.URL(url).host)
-                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                try {
-                    c.connectTimeout = 10_000; c.readTimeout = 10_000; c.instanceFollowRedirects = true
-                    c.setRequestProperty("User-Agent", "KiteApp/0.1 (Android)")
-                    c.responseCode
-                    c.url.toString()
-                } finally { c.disconnect() }
-            }.getOrNull()
-        } ?: return null
-        return com.darcooper.kite.data.SpotImport.parseShared(full)?.copy(name = com.darcooper.kite.data.SpotImport.sharedName(text))
+        return com.darcooper.kite.data.SpotImport.parseShared(followLink(url))?.copy(name = com.darcooper.kite.data.SpotImport.sharedName(text))
     }
 
     fun addKite(name: String, sizeM2: Double): Kite =
@@ -868,13 +874,13 @@ class MainViewModel @JvmOverloads constructor(
 
     class StationWindow(val station: com.darcooper.kite.data.Observation, val wind: com.darcooper.kite.domain.WindowWind)
 
-    /** Measured wind across a session from the nearest reporting station, or null when there is none. */
-    suspend fun stationWindow(spot: Spot, startMs: Long, endMs: Long): StationWindow? = runCatching {
-        val station = Stations.near(spot.lat, spot.lon).firstOrNull() ?: return null
+    /** Measured wind across a session from the nearest reporting station, or null when there is none. Throws when the stations could not be read. */
+    suspend fun stationWindow(spot: Spot, startMs: Long, endMs: Long): StationWindow? {
+        val station = stationsFor(spot) {}.firstOrNull() ?: return null
         val hours = ((clock() - startMs) / 3_600_000 + 2).toInt()
-        val wind = com.darcooper.kite.domain.windowWind(Stations.historyOf(station.stationId, hours), startMs, endMs) ?: return null
-        StationWindow(station, wind)
-    }.getOrNull()
+        val wind = com.darcooper.kite.domain.windowWind(historyFor(station.stationId, hours), startMs, endMs) ?: return null
+        return StationWindow(station, wind)
+    }
 
     /** The model's wind across hours the loaded forecast does not reach back to, or null when it cannot be had. */
     suspend fun pastWind(spot: Spot, startMs: Long, endMs: Long): com.darcooper.kite.domain.WindowWind? {

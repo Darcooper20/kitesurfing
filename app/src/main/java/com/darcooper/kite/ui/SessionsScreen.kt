@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.darcooper.kite.data.Net
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.domain.compass
@@ -386,9 +387,11 @@ fun LogSessionScreen(
         if (spot == null || inFuture) return@LaunchedEffect
         // Wait for the sliders to settle before asking.
         kotlinx.coroutines.delay(if (window == null) 700 else 0)
-        val station = vm.stationWindow(spot, win.first, win.second)
-        found = FoundWind(spot.id, win, station, null, done = loadedWin != null)
-        if (loadedWin == null) found = FoundWind(spot.id, win, station, vm.pastWind(spot, win.first, win.second), done = true)
+        val answer = runCatching { vm.stationWindow(spot, win.first, win.second) }
+        val failed = answer.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it else Net.words(it).trimEnd('.') }
+        val station = answer.getOrNull()
+        found = FoundWind(spot.id, win, station, null, done = loadedWin != null, failed)
+        if (loadedWin == null) found = FoundWind(spot.id, win, station, vm.pastWind(spot, win.first, win.second), done = true, failed)
     }
     val modelWin = loadedWin ?: here?.past
 
@@ -546,9 +549,12 @@ fun LogSessionScreen(
                 Text(
                     when {
                         windSource == "station" -> "Averaged from the nearest weather station over your session. It is not on the beach, so adjust it if the wind felt different."
+                        windSource == "model" && here?.failed != null -> "The weather stations could not be read (${here.failed}), so this is the forecast averaged over your session. " +
+                            "Stations keep their readings for at least 3 days: open the session again before then to use the measured wind."
                         windSource == "model" -> "No station reading close enough for that time, so this is the forecast averaged over your session. A handheld meter or a beach station is better if you have one."
                         wind == null && spot == null -> "Enter the wind you measured or saw on a local station."
                         wind == null && !looked && !inFuture -> "Looking up the wind for that period. You can also enter your own."
+                        wind == null && here?.failed != null -> "The weather stations could not be read (${here.failed}). Enter what you measured or remember."
                         wind == null -> "No wind found for that time. Enter what you measured or remember."
                         stationWin != null || modelWin != null ->
                             "Your own reading. Good. It is saved beside the station and forecast figures, and after ${com.darcooper.kite.domain.MIN_OFFSET_SESSIONS} such sessions here the app corrects those for this spot."
@@ -581,9 +587,9 @@ fun LogSessionScreen(
     }
 }
 
-/** Wind found for one spot and one stretch of time. [done]: there is nothing more to wait for. */
+/** Wind found for one spot and one stretch of time. [done]: there is nothing more to wait for. [failed]: why the stations could not be read. */
 private class FoundWind(
-    val spotId: String, val win: Pair<Long, Long>, val station: MainViewModel.StationWindow?, val past: com.darcooper.kite.domain.WindowWind?, val done: Boolean,
+    val spotId: String, val win: Pair<Long, Long>, val station: MainViewModel.StationWindow?, val past: com.darcooper.kite.domain.WindowWind?, val done: Boolean, val failed: String?,
 )
 
 private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")

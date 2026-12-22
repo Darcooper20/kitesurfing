@@ -1115,7 +1115,8 @@ fun LayersPanel(
             row("Rain radar", "Measured rain from the last few minutes, where radar exists. Not a forecast. Needs signal.", vm.radarOn) { vm.radarOn = it }
             row("Satellite", "Aerial imagery instead of the street map. Needs signal.", vm.satelliteOn) { vm.satelliteOn = it }
             row("Rideable badges", "Green, amber or grey for your wind range, grey in the dark, red when it blows out to sea. Storms are not checked here.", vm.badgesByRideable) { vm.badgesByRideable = it }
-            row("Weather stations", "Measured wind at airports and coastal stations, as square badges.", vm.stationsOn) { vm.stationsOn = it; onRedraw() }
+            row("Weather stations", "Measured wind at airports and coastal stations, as square badges." +
+                (vm.mapStationsFailed?.let { " They did not load here: ${it.trimEnd('.')}." } ?: ""), vm.stationsOn) { vm.stationsOn = it; onRedraw() }
             row("Wind shadow", "Water sheltered by high ground upwind. Experimental.", vm.shadowOn) { vm.shadowOn = it }
             Row(Modifier.padding(end = 8.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onFindOsm, modifier = Modifier.weight(1f)) { Text("Find OSM spots", maxLines = 1) }

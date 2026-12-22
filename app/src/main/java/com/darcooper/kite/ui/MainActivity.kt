@@ -257,32 +257,38 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
 /** Turns a place shared from another app into a spot, after the user names it. */
 @Composable
 fun SharedSpotDialog(vm: MainViewModel, shared: String, onDone: (String?) -> Unit) {
-    // Null while looking; a failed lookup leaves found null with looking false.
+    // Found stays null while looking, when there is no position, and when the link could not be opened, which [failed] tells apart.
     var looking by androidx.compose.runtime.remember(shared) { mutableStateOf(true) }
     var found by androidx.compose.runtime.remember(shared) { mutableStateOf<com.darcooper.kite.data.ImportedPoint?>(null) }
+    var failed by androidx.compose.runtime.remember(shared) { mutableStateOf<String?>(null) }
+    var attempt by androidx.compose.runtime.remember(shared) { androidx.compose.runtime.mutableIntStateOf(0) }
     var name by rememberSaveable(shared) { mutableStateOf("") }
-    androidx.compose.runtime.LaunchedEffect(shared) {
-        found = vm.resolveShared(shared)
+    androidx.compose.runtime.LaunchedEffect(shared, attempt) {
+        looking = true; failed = null
+        runCatching { vm.resolveShared(shared) }.onSuccess { found = it }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; failed = com.darcooper.kite.data.Net.words(it).trimEnd('.') }
         if (name.isBlank()) name = found?.name.orEmpty()
         looking = false
     }
     SharedSpotContent(looking, found, name, { name = it },
         nearby = found?.let { p -> vm.spots.firstOrNull { com.darcooper.kite.domain.distanceKm(it.lat, it.lon, p.lat, p.lon) < com.darcooper.kite.data.SpotImport.SAME_PLACE_KM }?.name },
-        onAdd = { found?.let { p -> onDone(vm.newSpot(name.trim(), p.lat, p.lon).id) } }, onCancel = { onDone(null) })
+        onAdd = { found?.let { p -> onDone(vm.newSpot(name.trim(), p.lat, p.lon).id) } }, onCancel = { onDone(null) },
+        failed = failed, onRetry = { attempt++ })
 }
 
 @Composable
 fun SharedSpotContent(
     looking: Boolean, found: com.darcooper.kite.data.ImportedPoint?, name: String, onName: (String) -> Unit,
-    nearby: String?, onAdd: () -> Unit, onCancel: () -> Unit,
+    nearby: String?, onAdd: () -> Unit, onCancel: () -> Unit, failed: String? = null, onRetry: () -> Unit = {},
 ) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onCancel, properties = FORM_DIALOG,
-        title = { Text(if (looking) "Reading the shared place…" else if (found == null) "No position found" else "Add this spot?") },
+        title = { Text(if (looking) "Reading the shared place…" else if (failed != null) "The link could not be opened" else if (found == null) "No position found" else "Add this spot?") },
         text = {
             androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
                 when {
                     looking -> Text("Looking for coordinates in what was shared.")
+                    failed != null -> Text("What was shared is a link, and the place is behind it. Opening it did not work: $failed.")
                     found == null -> Text("What was shared has no coordinates Kite can read. Share from a map app (Google Maps, Organic Maps, OsmAnd) or paste the coordinates, or use the add button on the map and place the pin by hand.")
                     else -> {
                         androidx.compose.material3.OutlinedTextField(name, onName, singleLine = true, label = { Text("Spot name") })
@@ -293,7 +299,10 @@ fun SharedSpotContent(
                 }
             }
         },
-        confirmButton = { androidx.compose.material3.TextButton(enabled = found != null && name.isNotBlank(), onClick = onAdd) { Text("Add spot") } },
+        confirmButton = {
+            if (failed != null) androidx.compose.material3.TextButton(onClick = onRetry) { Text("Try again") }
+            else androidx.compose.material3.TextButton(enabled = found != null && name.isNotBlank(), onClick = onAdd) { Text("Add spot") }
+        },
         dismissButton = { androidx.compose.material3.TextButton(onClick = onCancel) { Text(if (found == null && !looking) "Close" else "Cancel") } },
     )
 }

@@ -432,8 +432,8 @@ fun mergeStations(all: List<Observation>, limit: Int = 4, sameKm: Double = 2.0):
 /** Measured wind from every service that covers a place: airports worldwide, NOAA buoys, Bureau stations. */
 object Stations {
     /**
-     * The nearest reporting stations, at most four. One service failing still returns the
-     * others; only when every service that covers the place fails is that an error.
+     * The nearest reporting stations, at most four. A service that fails is passed over while
+     * another has a station to show; see [combine].
      * The Bureau's files come over FTP, which is slower and blocked on some networks, so when
      * the other services answer first their stations are handed to [partial] straight away.
      */
@@ -456,10 +456,19 @@ object Stations {
         if (late != null && partial != null && !late.isCompleted) {
             first.flatMap { it.getOrDefault(emptyList()) }.takeIf { it.isNotEmpty() }?.let { partial(mergeStations(it)) }
         }
-        val all = first + listOfNotNull(late?.await())
-        all.forEach { r -> (r.exceptionOrNull() as? CancellationException)?.let { throw it } }
-        if (all.isNotEmpty() && all.all { it.isFailure }) throw all.first().exceptionOrNull()!!
-        mergeStations(all.flatMap { it.getOrDefault(emptyList()) })
+        combine(first + listOfNotNull(late?.await()), limit = 4)
+    }
+
+    /**
+     * What the services returned, as one list. When nothing was found and a service failed, the
+     * failure is reported: that there is no station is only known once every service has answered.
+     */
+    private fun combine(all: List<Result<List<Observation>>>, limit: Int): List<Observation> {
+        val failures = all.mapNotNull { it.exceptionOrNull() }
+        failures.firstOrNull { it is CancellationException }?.let { throw it }
+        val found = all.flatMap { it.getOrDefault(emptyList()) }
+        if (found.isEmpty()) failures.firstOrNull()?.let { throw it }
+        return mergeStations(found, limit)
     }
 
     /** Stations inside a map view from every service that has any there. */
@@ -469,8 +478,7 @@ object Stations {
             if (Ndbc.covers((west + east) / 2)) add(async { runCatching { Ndbc.inBox(south, west, north, east) } })
             if (Bom.statesInBox(south, west, north, east).isNotEmpty()) add(async { runCatching { Bom.feed.inBox(south, west, north, east) } })
         }.awaitAll()
-        if (jobs.all { it.isFailure }) throw jobs.first().exceptionOrNull()!!
-        mergeStations(jobs.flatMap { it.getOrDefault(emptyList()) }, limit = 120)
+        combine(jobs, limit = 120)
     }
 
     /** Reports from one station over the last [hours], oldest first, from whichever service it belongs to. */

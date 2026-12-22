@@ -28,6 +28,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.ActiveSession
 import com.darcooper.kite.data.Kite
+import com.darcooper.kite.data.Observation
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.Store
@@ -47,6 +48,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.net.UnknownHostException
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -75,8 +77,8 @@ class SessionFormTest {
     }
 
     private var asked = 0
-    private fun vm(past: (Long, Long) -> List<WindSample> = { _, _ -> throw IOException("offline") }) = MainViewModel(
-        app, windFor = { throw IOException("offline") }, seaFor = { throw IOException("offline") }, pastWindFor = { _, a, b -> asked++; past(a, b) },
+    private fun vm(stations: () -> List<Observation> = { emptyList() }, past: (Long, Long) -> List<WindSample> = { _, _ -> throw IOException("offline") }) = MainViewModel(
+        app, windFor = { throw IOException("offline") }, seaFor = { throw IOException("offline") }, pastWindFor = { _, a, b -> asked++; past(a, b) }, stationsFor = { _, _ -> stations() },
     )
     private fun tap(text: String) = rule.onAllNodesWithText(text).onFirst().performScrollTo().performClick()
 
@@ -115,6 +117,29 @@ class SessionFormTest {
         assertEquals("two hours ago, on the hour", LocalDateTime.of(2026, 12, 23, 14, 0), likelyStart(day.withHour(16).withMinute(40)))
         assertEquals("just after midnight it is the evening before", LocalDateTime.of(2026, 12, 22, 21, 0), likelyStart(day.withMinute(10)))
         assertEquals("early in the morning, the afternoon before", LocalDateTime.of(2026, 12, 22, 17, 0), likelyStart(day.withHour(6)))
+    }
+
+    private fun shown(text: String) = rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().size
+    private fun every20Min(a: Long, b: Long) = generateSequence(a / 1000) { it + 1200 }.takeWhile { it <= b / 1000 }.map { WindSample(it, 17.0, 22.0, 200.0) }.toList()
+
+    @Test fun `stations that could not be read are not passed off as none near enough`() {
+        val vm = vm(past = ::every20Min, stations = { throw UnknownHostException("made-up.invalid") })
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}) }
+        rule.waitUntil(8_000) { rule.waitForIdle(); shown("The weather stations could not be read (no connection), so this is the forecast averaged over your session. Stations keep their readings for at least 3 days: open the session again before then to use the measured wind.") == 1 }
+        assertEquals(0, shown("No station reading close enough"))
+    }
+
+    @Test fun `with no forecast either it says why there is no wind`() {
+        val vm = vm(stations = { throw UnknownHostException("made-up.invalid") })
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}) }
+        rule.waitUntil(8_000) { rule.waitForIdle(); shown("The weather stations could not be read (no connection). Enter what you measured or remember.") == 1 }
+    }
+
+    @Test fun `where no station is near it says so`() {
+        val vm = vm(past = ::every20Min, stations = { emptyList() })
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}) }
+        rule.waitUntil(8_000) { rule.waitForIdle(); shown("No station reading close enough for that time") == 1 }
+        assertEquals(0, shown("could not be read"))
     }
 
     @Test fun `what is missing, in words`() {

@@ -208,6 +208,20 @@ class LoadingTest {
         assertEquals("and stays there without asking again", listOf("YMMB", "BOM:086371"), asked)
     }
 
+    @Test fun `why the stations did not load goes once they have`() {
+        var down = true
+        val vm = MainViewModel(app, stationsFor = { _, _ -> if (down) throw IOException("down") else listOf(airport) }, historyFor = { _, _ -> if (down) throw IOException("down too") else reading(12.0) })
+        vm.loadObservations(spot)
+        until("the reason") { vm.stationsFailed[spot.id] == "down" }
+        assertNull("not known, which is not the same as none", vm.observations[spot.id])
+        vm.setObservationsForTest(spot.id, listOf(pier)); vm.loadStationHistory(spot)
+        until("the second reason") { vm.historyFailed[spot.id] == "down too" }
+        down = false
+        vm.loadObservations(spot, force = true); vm.loadStationHistory(spot)
+        until("the stations") { vm.observations[spot.id] == listOf(airport) && vm.stationHistory[spot.id] != null }
+        assertNull(vm.stationsFailed[spot.id]); assertNull(vm.historyFailed[spot.id])
+    }
+
     @Test fun `the airport's readings coming in late do not replace the nearer station's`() {
         val slow = CompletableDeferred<List<WindSample>>()
         val vm = MainViewModel(app, historyFor = { id, _ -> if (id == "YMMB") slow.await() else reading(18.0) })
@@ -221,25 +235,55 @@ class LoadingTest {
         assertEquals("BOM:086371", vm.stationHistory[spot.id]!!.station.stationId)
     }
 
+    @Test fun `stations for where the map was before do not replace those shown now`() {
+        val slow = CompletableDeferred<List<Observation>>()
+        val vm = MainViewModel(app, stationsIn = { south, _, _, _ -> if (south < -40) slow.await() else listOf(pier) })
+        vm.stationsOn = true
+        vm.loadStations(-43.5, 146.2, -42.5, 147.8, 9.0)
+        vm.loadStations(-38.5, 144.2, -37.5, 145.8, 9.0)
+        until("the stations here") { vm.stations == listOf(pier) }
+        slow.complete(listOf(airport)); quiet()
+        assertEquals(listOf(pier), vm.stations)
+    }
+
+    @Test fun `stations that did not load for the map are said to be missing until they have`() {
+        var down = true
+        val vm = MainViewModel(app, stationsIn = { _, _, _, _ -> if (down) throw IOException("down") else listOf(pier) })
+        vm.stationsOn = true
+        vm.loadStations(-38.5, 144.2, -37.5, 145.8, 9.0)
+        until("the reason") { vm.mapStationsFailed == "down" }
+        down = false
+        vm.loadStations(-38.5, 144.2, -37.5, 145.8, 9.0)
+        until("the stations") { vm.stations == listOf(pier) }
+        assertNull(vm.mapStationsFailed)
+        down = true
+        vm.loadStations(-43.5, 146.2, -42.5, 147.8, 9.0)
+        until("the reason for the next place") { vm.mapStationsFailed == "down" }
+        vm.stationsOn = false
+        vm.loadStations(-43.5, 146.2, -42.5, 147.8, 9.0)
+        assertNull("switched off, nothing is missing", vm.mapStationsFailed)
+    }
+
     /** Everything kept about a spot belongs to its place. */
     private fun MainViewModel.fillFor(id: String) {
         conditions[id] = LoadState.Ready(SpotConditions(forecast(), marine(), 0)); nowWind[id] = NowWind(20.0, 24.0, 225.0, 0)
         setObservationsForTest(id, listOf(airport)); setStationHistoryForTest(id, MainViewModel.StationHistory(airport, reading(12.0)))
         setModelCheckForTest(id, MainViewModel.ModelCheckResult(airport, emptyList(), 0)); setKeptForTest(id, KeptForecasts())
         tides[id] = TideTable("x", "Made-up harbour", 1.0, emptyList())
+        stationsFailed[id] = "down"; historyFailed[id] = "down"
         briefs[id] = Brief(times, 39_600, List(48) { 20.0 }, List(48) { 24.0 }, List(48) { 225.0 }, List(48) { 1 }, List(48) { 1 })
         Store(app.filesDir).saveConditions(id, SpotConditions(forecast(), marine(), 0))
     }
     private fun MainViewModel.leftOf(id: String) = listOfNotNull(
         conditions[id]?.let { "conditions" }, nowWind[id]?.let { "nowWind" }, observations[id]?.let { "observations" }, stationHistory[id]?.let { "stationHistory" },
-        modelChecks[id]?.let { "modelChecks" }, keptForecasts[id]?.let { "keptForecasts" }, tides[id]?.let { "tides" }, briefs[id]?.let { "briefs" },
+        stationsFailed[id]?.let { "stationsFailed" }, historyFailed[id]?.let { "historyFailed" }, modelChecks[id]?.let { "modelChecks" }, keptForecasts[id]?.let { "keptForecasts" }, tides[id]?.let { "tides" }, briefs[id]?.let { "briefs" },
         Store(app.filesDir).loadConditions(id)?.let { "saved forecast" })
 
     @Test fun `nothing about the old place is left when a spot is moved`() {
         val vm = MainViewModel(app)
         vm.saveSpot(spot); vm.fillFor(spot.id)
         vm.saveSpot(spot.copy(name = "Renamed"))
-        assertEquals("a new name changes nothing", 9, vm.leftOf(spot.id).size)
+        assertEquals("a new name changes nothing", 11, vm.leftOf(spot.id).size)
         vm.saveSpot(spot.copy(lat = -39.0))
         assertEquals(emptyList<String>(), vm.leftOf(spot.id))
     }
@@ -260,7 +304,7 @@ class LoadingTest {
         vm.importBackup(elsewhere)
         assertEquals(-39.0, vm.spots.first { it.id == spot.id }.lat, 1e-9)
         assertEquals(emptyList<String>(), vm.leftOf(spot.id))
-        assertEquals("the others keep theirs", 9, vm.leftOf(still.id).size)
+        assertEquals("the others keep theirs", 11, vm.leftOf(still.id).size)
     }
 
     @Test fun `the wind is saved before the sea data arrives`() {

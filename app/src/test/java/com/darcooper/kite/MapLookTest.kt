@@ -80,6 +80,16 @@ class MapLookTest {
         assertTrue(vm.badgesByRideable)
     }
 
+    @Test fun `the stations' switch says when they did not load`() {
+        val vm = com.darcooper.kite.ui.MainViewModel(app, stationsIn = { _, _, _, _ -> throw java.net.UnknownHostException("made-up.invalid") })
+        vm.stationsOn = true
+        rule.setContent { KiteTheme { Surface { com.darcooper.kite.ui.LayersPanel(vm, null, {}, {}, {}, {}, {}) } } }
+        rule.onNodeWithText("did not load", substring = true).assertDoesNotExist()
+        vm.loadStations(-38.5, 144.2, -37.5, 145.8, 9.0)
+        rule.waitUntil(8_000) { rule.waitForIdle(); vm.mapStationsFailed != null }
+        rule.onNodeWithText("Measured wind at airports and coastal stations, as square badges. They did not load here: no connection.").assertExists()
+    }
+
     private fun bar(hours: Int, status: String?) =
         rule.setContent { KiteTheme { Surface { WindTimeBar(hours, {}, status, onPlay = {}, nowMs = 1_797_940_000_000) } } }
 

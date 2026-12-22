@@ -431,15 +431,20 @@ fun stationCaveat(stationId: String): String = when {
 
 @Composable
 fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
-    val obs = vm.observations[spot.id] ?: return
+    val obs = vm.observations[spot.id]
+    val failed = vm.stationsFailed[spot.id]
+    if (obs == null && failed == null) return
     SectionCard("Measured nearby", trailing = "weather stations") {
         val bureau = vm.bureauNote?.takeIf { com.darcooper.kite.data.Bom.covers(spot.lat, spot.lon) }
-        if (bureau != null) {
+        if (failed != null) {
+            Text("The weather stations did not load: ${failed.trimEnd('.')}. Refresh to try again.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        } else if (bureau != null) {
             Text("Bureau of Meteorology stations did not load ($bureau), so only airports are shown. Refresh to try again in a few minutes.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        if (obs.isEmpty()) {
-            Text("No station has reported within about 150 km in the last 3 hours.",
+        if (obs.isNullOrEmpty()) {
+            if (failed == null) Text("No station has reported within about 150 km in the last 3 hours.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@SectionCard
         }
@@ -539,7 +544,15 @@ fun ActualVsForecastCard(vm: MainViewModel, spot: Spot, data: SpotConditions, no
             LegendMark(LegendStyle.BAND, "Your range, ${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} $unit")
         }
         if (hist == null) {
-            Text(if (obs == null) "Looking for a weather station nearby to draw the measured wind." else if (obs.isEmpty()) "No weather station is reporting near this spot, so only the forecast is drawn." else "Loading the station's readings…",
+            val historyFailed = vm.historyFailed[spot.id]
+            Text(
+                when {
+                    obs.isNullOrEmpty() && vm.stationsFailed[spot.id] != null -> "The weather stations did not load, so only the forecast is drawn."
+                    obs == null -> "Looking for a weather station nearby to draw the measured wind."
+                    obs.isEmpty() -> "No weather station is reporting near this spot, so only the forecast is drawn."
+                    historyFailed != null -> "The station's earlier readings did not load: ${historyFailed.trimEnd('.')}. Refresh to try again."
+                    else -> "Loading the station's readings…"
+                },
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             return@SectionCard
         }
