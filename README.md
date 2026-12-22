@@ -156,6 +156,8 @@ The spot page now leads with a line chart of the wind forecast for 1, 3 or 5 day
   - A double tap could add a thing twice, and one on a marker's Delete closed the app.
   - A weather service that could not be reached was told as "no station near", on the spot page, in the session form and in the station check. A shared short link without a signal was told as "no coordinates". Both now say what failed.
   - Stations for where the map had been could replace those for where it is.
+  - The airport service sometimes answers "502 Bad Gateway" and is fine a moment later. The stations then counted as failed; now they are asked for once more.
+  - The spot page said "in the last 3 hours" about airport stations, but the service was only asked for its newest reports, which go back about 90 minutes. It is now asked for 3 hours.
 
 ## Build
 

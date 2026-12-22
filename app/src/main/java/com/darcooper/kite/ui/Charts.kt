@@ -126,6 +126,10 @@ private class GridRow(val label: String, val height: Dp)
 /** Hours shown every hour before the table switches to every third hour. */
 const val HOURLY_SPAN = 72
 
+/** Rain less likely than this, in percent, or lighter than this, in mm, leaves its cell of the table empty. */
+const val RAIN_SHOWN_PCT = 20
+const val RAIN_SHOWN_MM = 0.1
+
 /**
  * Which hourly indices become table columns: daylight hours only, every hour for the first
  * three days and every third hour after that, so two weeks stay scrollable.
@@ -326,7 +330,7 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
                         if (storm) {
                             cell(x, rTop, rH, err)
                             drawLabel("⚡", cx, rTop + rH / 2, small)
-                        } else if (pct != null && pct >= 20) {
+                        } else if (pct != null && pct >= RAIN_SHOWN_PCT) {
                             cell(x, rTop, rH, rainBlue.copy(alpha = (pct / 100).toFloat().coerceIn(0.2f, 0.9f)))
                             drawLabel(pct.roundToInt().toString(), cx, rTop + rH / 2, plain)
                         }
@@ -335,7 +339,7 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
                     if (hasRainMm) {
                         val (mTop, mH) = next()
                         val mm = f.rainMm.getOrNull(i)
-                        if (mm != null && mm >= 0.1) {
+                        if (mm != null && mm >= RAIN_SHOWN_MM) {
                             com.darcooper.kite.domain.rainColor(mm)?.let { cell(x, mTop, mH, Color(it).copy(alpha = 0.75f)) }
                             drawLabel(fmtMm(mm), cx, mTop + mH / 2, plain)
                         }

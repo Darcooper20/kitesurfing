@@ -51,6 +51,37 @@ class RetryTest {
         assertEquals("hello", get("http://127.0.0.1:${server.localPort}/x"))
     }
 
+    /** Asks a server that answers with [codes] one after the other, and after them with "hello". Gives what came back, or why not, and how often it was asked. */
+    private fun answering(vararg codes: Int, get: (String) -> String): Pair<String?, Int> = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1")).use { server ->
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        thread(isDaemon = true) {
+            while (!server.isClosed) runCatching {
+                server.accept().use { s ->
+                    val lines = s.getInputStream().bufferedReader()
+                    while (lines.readLine().orEmpty().isNotEmpty()) Unit
+                    val code = codes.getOrNull(asked.getAndIncrement())
+                    val body = if (code == null) "hello" else "<html>$code</html>"
+                    s.getOutputStream().write("HTTP/1.1 ${code ?: 200} X\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                }
+            }
+        }
+        runCatching { get("http://127.0.0.1:${server.localPort}/x") }.let { r -> r.getOrElse { it.message } to asked.get() }
+    }
+
+    // On 22 Dec 2026 aviationweather.gov answered about 1 request in 20 with "502 Bad Gateway" within 0.2 s, and the next one normally.
+    @Test fun `a gateway that stumbles is asked once more`() {
+        assertEquals("hello" to 2, answering(502) { httpGet(it, 3_000) })
+        assertEquals("hello" to 2, answering(502) { httpBytes(it, 3_000).decodeToString() })
+    }
+
+    @Test fun `one that stays down is reported`() {
+        assertEquals("HTTP 502 from 127.0.0.1" to 2, answering(502, 502) { httpGet(it, 3_000) })
+    }
+
+    @Test fun `any other refusal stands at once`() {
+        for (code in listOf(400, 404, 429, 500, 503, 504)) assertEquals("HTTP $code from 127.0.0.1" to 1, answering(code) { httpGet(it, 3_000) })
+    }
+
     @Test fun `every download goes that way`() {
         dropsTwo { httpGet(it, 3_000) }
         dropsTwo { httpBytes(it, 3_000).decodeToString() }

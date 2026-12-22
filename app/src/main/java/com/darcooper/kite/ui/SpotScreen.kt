@@ -207,7 +207,8 @@ fun SpotScreen(
                     }
                     SectionCard("Forecast", trailing = "${Units.speed} · swipe →") {
                         ForecastGrid(spot, state.data, vm.primaryModel, vm.nowMs)
-                        Text("Hourly for 3 days, then every 3 hours. Empty cells are past that model's range.",
+                        val rain = if ((f.rainPct + f.rainMm).any { it != null }) " Rain under $RAIN_SHOWN_PCT% or $RAIN_SHOWN_MM mm is left empty." else ""
+                        Text("Hourly for 3 days, then every 3 hours. Empty wind cells are past that model's range.$rain",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         ClockNote(f, vm.nowMs, f.times.size - nowIdx)
                     }

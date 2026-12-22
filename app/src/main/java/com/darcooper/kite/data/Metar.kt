@@ -26,24 +26,26 @@ object Metar {
     const val MAX_AGE_SEC = 3 * 3600L
 
     fun url(lat: Double, lon: Double, half: Double): String =
-        "https://aviationweather.gov/api/data/metar?bbox=${lat - half},${lon - half},${lat + half},${lon + half}&format=json"
+        "https://aviationweather.gov/api/data/metar?bbox=${lat - half},${lon - half},${lat + half},${lon + half}&hours=${MAX_AGE_SEC / 3600}&format=json"
 
     /** Recent readings near a point, nearest first. Empty when no station reports nearby. */
-    suspend fun fetch(lat: Double, lon: Double): List<Observation> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis() / 1000
+    suspend fun fetch(
+        lat: Double, lon: Double, now: Long = System.currentTimeMillis() / 1000, get: (String) -> String = { httpGet(it) },
+    ): List<Observation> = withContext(Dispatchers.IO) {
         for (half in SEARCH_DEG) {
-            val found = parse(httpGet(url(lat, lon, half)), lat, lon).filter { now - it.epochSec <= MAX_AGE_SEC }
+            val found = parse(get(url(lat, lon, half)), lat, lon).filter { now - it.epochSec <= MAX_AGE_SEC }
             if (found.isNotEmpty()) return@withContext found.take(3)
         }
         emptyList()
     }
 
     /** Recent readings inside a box, for station markers on the map. */
-    suspend fun fetchBox(south: Double, west: Double, north: Double, east: Double): List<Observation> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis() / 1000
+    suspend fun fetchBox(
+        south: Double, west: Double, north: Double, east: Double, now: Long = System.currentTimeMillis() / 1000, get: (String) -> String = { httpGet(it) },
+    ): List<Observation> = withContext(Dispatchers.IO) {
         val lat = (south + north) / 2
         val lon = (west + east) / 2
-        parse(httpGet("https://aviationweather.gov/api/data/metar?bbox=$south,$west,$north,$east&format=json"), lat, lon)
+        parse(get("https://aviationweather.gov/api/data/metar?bbox=$south,$west,$north,$east&format=json"), lat, lon)
             .filter { now - it.epochSec <= MAX_AGE_SEC }.take(60)
     }
 

@@ -13,6 +13,9 @@ import java.net.URL
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
+/** The service's front door did not reach the service behind it (HTTP 502). Nearly always over by the next request. */
+class BadGateway(host: String) : IOException("HTTP 502 from $host")
+
 /**
  * The switch that keeps the unit tests off the network. When the JVM runs with
  * `-Dkite.offline=true`, as the Gradle test task does, every outbound request fails at once
@@ -48,9 +51,9 @@ object Net {
         } finally { c.disconnect() }
     }
 
-    /** Runs a request, and once more when the connection broke off: on a phone network that is common and the second try nearly always works. */
+    /** Runs a request, and once more when the connection broke off, which is common on a phone network, or the service's gateway stumbled: the second try nearly always works. */
     fun <T> request(send: () -> T): T = try { send() } catch (e: IOException) {
-        if (!brokeOff(e)) throw e
+        if (!brokeOff(e) && e !is BadGateway) throw e
         Thread.sleep(400)
         send()
     }

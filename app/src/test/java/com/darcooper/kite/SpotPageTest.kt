@@ -58,6 +58,7 @@ class SpotPageTest {
         hour: Int = 14, kn: Double = 20.0, dir: Double = 225.0, stormAt: Int? = null, spot: Spot = beach, sea: Marine? = marine,
         seaFailed: Boolean = false, seaFor: suspend (Spot) -> Marine = { throw IOException("timeout") }, station: Observation? = null,
         sessions: List<Session> = emptyList(), winds: List<Double?> = List(240) { kn }, loadedHoursAgo: Int = 0, refreshing: Boolean = false, zoneName: String = "",
+        rain: List<Double?> = emptyList(),
         stationsFor: (suspend (Spot, (List<Observation>) -> Unit) -> List<Observation>)? = null, historyFor: suspend (String, Int) -> List<WindSample> = { _, _ -> throw IOException("offline") },
     ): MainViewModel {
         now = day.atTime(hour, 10).toInstant(zone).toEpochMilli()
@@ -66,7 +67,8 @@ class SpotPageTest {
             stationsFor = stationsFor ?: { _, _ -> throw IOException("offline") }, clock = { now })
         vm.conditions[spot.id] = LoadState.Ready(SpotConditions(
             Forecast(times, zone.totalSeconds, List(240) { 20.0 }, listOf(ModelSeries(WindModel.BEST, winds, winds.map { it?.times(1.2) }, List(240) { dir })),
-                isDay = List(240) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(240) { if (it == stormAt) 95 else 0 }, zone = zoneName),
+                isDay = List(240) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(240) { if (it == stormAt) 95 else 0 }, zone = zoneName,
+                rainPct = rain, rainMm = rain),
             sea, now - loadedHoursAgo * 3_600_000L, seaFailed), offline = if (refreshing) "Refreshing…" else null)
         if (stationsFor == null) vm.setObservationsForTest(spot.id, listOfNotNull(station))
         rule.setContent { SpotScreen(vm, spot, {}, {}) }
@@ -234,6 +236,16 @@ class SpotPageTest {
         show(spot = beach.copy(minTideM = 0.5), sea = null, seaFailed = true)
         rule.onNodeWithText("Tide not checked", substring = true).assertIsDisplayed()
         assertEquals("in the list below too, with the reason", 1, count("tide not checked (the sea data did not load)"))
+    }
+
+    @Test fun `an empty cell in the table is explained, for the wind and for the rain`() {
+        show(rain = List(240) { 0.0 })
+        assertEquals(1, count("Empty wind cells are past that model's range. Rain under 20% or 0.1 mm is left empty."))
+    }
+
+    @Test fun `without rain in the forecast nothing is said about it`() {
+        show()
+        assertEquals(1, count("Empty wind cells are past that model's range.")); assertEquals(0, count("is left empty"))
     }
 
     @Test fun `the page runs from the answer to the details`() {

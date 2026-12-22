@@ -296,6 +296,8 @@ object OpenMeteo {
 
 fun httpGet(url: String, timeoutMs: Int = 20_000): String = httpRequest(url, null, timeoutMs)
 
+private fun refused(code: Int, host: String): Nothing = if (code == 502) throw BadGateway(host) else error("HTTP $code from $host")
+
 /** Raw bytes of a small file, such as a map tile. */
 fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray = Net.request {
     Net.check(URL(url).host)
@@ -304,7 +306,7 @@ fun httpBytes(url: String, timeoutMs: Int = 20_000): ByteArray = Net.request {
         c.connectTimeout = timeoutMs
         c.readTimeout = timeoutMs
         c.setRequestProperty("User-Agent", "KiteApp/0.1 (Android)")
-        if (c.responseCode !in 200..299) error("HTTP ${c.responseCode} from ${URL(url).host}")
+        if (c.responseCode !in 200..299) refused(c.responseCode, URL(url).host)
         c.inputStream.use { it.readBytes() }
     } finally {
         c.disconnect()
@@ -328,7 +330,7 @@ fun httpRequest(url: String, postBody: String?, timeoutMs: Int = 20_000): String
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
         // Open-Meteo reports errors as JSON with a "reason"; let the parser surface that.
-        if (code !in 200..299 && !text.trimStart().startsWith("{")) error("HTTP $code from ${URL(url).host}")
+        if (code !in 200..299 && !text.trimStart().startsWith("{")) refused(code, URL(url).host)
         text
     } finally {
         c.disconnect()
