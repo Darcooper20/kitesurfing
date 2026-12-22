@@ -117,7 +117,7 @@ class ScreenshotTest {
         val k9 = vm.kites.first { it.sizeM2 == 9.0 }.id
         val k7 = vm.kites.first { it.sizeM2 == 7.0 }.id
         var n = 0
-        fun log(kite: String, wind: Double, power: Int, note: String = "") = vm.addSession(
+        fun log(kite: String, wind: Double, power: Int, note: String = "") = vm.putSession(
             Session("s${n++}", t - n * 86_400_000L * 3, spot.id, spot.name, kite, wind, wind * 1.3, 215, power, note,
                 if (n % 3 == 0) "model" else "manual", board = if (n % 4 == 0) "Surfboard" else "Twintip")
         )

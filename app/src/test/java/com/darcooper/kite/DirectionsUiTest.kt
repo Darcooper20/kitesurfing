@@ -100,7 +100,7 @@ class DirectionsUiTest {
         if (sessionDirs.isNotEmpty()) {
             vm.addKite("9 m", 9.0)
             val kite = vm.kites.first().id
-            sessionDirs.forEachIndexed { i, d -> vm.addSession(Session("s$i", 1_000L * i, base.id, base.name, kite, 20.0, null, d, 0)) }
+            sessionDirs.forEachIndexed { i, d -> vm.putSession(Session("s$i", 1_000L * i, base.id, base.name, kite, 20.0, null, d, 0)) }
         }
         rule.setContent { KiteTheme { Surface { SpotScreen(vm, vm.spots.first { it.id == base.id }, {}, {}) } } }
         return vm

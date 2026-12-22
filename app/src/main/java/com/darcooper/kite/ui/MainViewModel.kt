@@ -59,11 +59,17 @@ import java.util.UUID
 sealed interface LoadState {
     data object Loading : LoadState
     /** [offline] is set when a refresh failed and [data] is the last copy kept on the phone. */
-    data class Ready(val data: SpotConditions, val offline: String? = null) : LoadState
+    data class Ready(val data: SpotConditions, val offline: String? = null, val seaLoading: Boolean = false) : LoadState
     data class Failed(val message: String) : LoadState
 }
 
-class MainViewModel(app: Application) : AndroidViewModel(app) {
+class MainViewModel @JvmOverloads constructor(
+    app: Application,
+    private val windFor: suspend (Spot) -> com.darcooper.kite.data.Forecast = { OpenMeteo.fetchWind(it.lat, it.lon) },
+    private val seaFor: suspend (Spot) -> com.darcooper.kite.data.Marine = { OpenMeteo.fetchSea(it.lat, it.lon) },
+    private val pastWindFor: suspend (Spot, Long, Long) -> List<com.darcooper.kite.domain.WindSample> =
+        { s, from, to -> OpenMeteo.fetchPastWind(s.lat, s.lon, from, to) },
+) : AndroidViewModel(app) {
     private val store = Store(app.filesDir)
 
     var userSpots by mutableStateOf(store.loadUserSpots()); private set
@@ -520,31 +526,50 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         store.loadKept(spot.id)?.let { keptForecasts[spot.id] = it }
         val current = conditions[spot.id]
         if (current is LoadState.Loading || (current as? LoadState.Ready)?.offline == "Refreshing…") return
-        if (!force && current is LoadState.Ready &&
-            System.currentTimeMillis() - current.data.fetchedAtMs < CACHE_MS
-        ) return
+        if (!force && current is LoadState.Ready && System.currentTimeMillis() - current.data.fetchedAtMs < CACHE_MS) return loadSeaAgain(spot)
         // Show the copy kept on the phone straight away; it is replaced when the download lands.
         val kept = (current as? LoadState.Ready)?.data ?: store.loadConditions(spot.id)
         if (kept != null && !force && System.currentTimeMillis() - kept.fetchedAtMs < CACHE_MS) {
             conditions[spot.id] = LoadState.Ready(kept)
-            return
+            return loadSeaAgain(spot)
         }
         conditions[spot.id] = if (kept != null) LoadState.Ready(kept, offline = "Refreshing…") else LoadState.Loading
         viewModelScope.launch {
-            conditions[spot.id] = runCatching { OpenMeteo.fetch(spot.lat, spot.lon) }
-                .fold(
-                    {
-                        store.saveConditions(spot.id, it)
-                        // Keep the day's first forecast as it stood, to set against what the wind then did.
-                        runCatching { store.keepDownload(spot.id, kept, it) }.getOrNull()?.let { k -> keptForecasts[spot.id] = k }
-                        LoadState.Ready(it)
-                    },
-                    { e ->
-                        val why = e.message ?: e.javaClass.simpleName
-                        if (kept != null) LoadState.Ready(kept, offline = why) else LoadState.Failed(why)
-                    },
-                )
+            // Asked for together, but the wind is shown the moment it is in: a slow sea server must not hold it back.
+            val sea = async { runCatching { seaFor(spot) } }
+            val forecast = runCatching { windFor(spot) }.getOrElse { e ->
+                sea.cancel()
+                val why = e.message ?: e.javaClass.simpleName
+                conditions[spot.id] = if (kept != null) LoadState.Ready(kept, offline = why) else LoadState.Failed(why)
+                return@launch
+            }
+            // Moved while this was loading: the forecast is for the old place.
+            if (spots.any { it.id == spot.id && (it.lat != spot.lat || it.lon != spot.lon) }) return@launch
+            // Until the sea data lands it counts as missing, so a visit after the app was closed asks for it again.
+            val wind = SpotConditions(forecast, kept?.marine, System.currentTimeMillis(), seaFailed = true)
+            conditions[spot.id] = LoadState.Ready(wind, seaLoading = true)
+            withContext(Dispatchers.IO) {
+                runCatching { store.saveConditions(spot.id, wind) }
+                // Keep the day's first forecast as it stood, to set against what the wind then did.
+                runCatching { store.keepDownload(spot.id, kept, wind) }.getOrNull()
+            }?.let { keptForecasts[spot.id] = it }
+            putSea(spot, sea.await().getOrNull())
         }
+    }
+
+    /** Asks again for the sea data alone when it failed last time. The wind stays as it is. */
+    private fun loadSeaAgain(spot: Spot) {
+        val now = conditions[spot.id] as? LoadState.Ready ?: return
+        if (!now.data.seaFailed || now.seaLoading) return
+        conditions[spot.id] = now.copy(seaLoading = true)
+        viewModelScope.launch { putSea(spot, runCatching { seaFor(spot) }.getOrNull()) }
+    }
+
+    private suspend fun putSea(spot: Spot, marine: com.darcooper.kite.data.Marine?) {
+        val now = conditions[spot.id] as? LoadState.Ready ?: return
+        val data = if (marine != null) now.data.copy(marine = marine, seaFailed = false) else now.data
+        conditions[spot.id] = now.copy(data = data, seaLoading = false)
+        if (marine != null) withContext(Dispatchers.IO) { runCatching { store.saveConditions(spot.id, data) } }
     }
 
     fun saveSpot(spot: Spot) {
@@ -703,9 +728,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return com.darcooper.kite.data.SpotImport.parseShared(full)?.copy(name = com.darcooper.kite.data.SpotImport.sharedName(text))
     }
 
-    fun addKite(name: String, sizeM2: Double) {
-        kites = (kites + Kite(UUID.randomUUID().toString(), name, sizeM2)).sortedByDescending { it.sizeM2 }
+    fun addKite(name: String, sizeM2: Double): Kite {
+        val k = Kite(UUID.randomUUID().toString(), name, sizeM2)
+        kites = (kites + k).sortedByDescending { it.sizeM2 }
         store.saveKites(kites)
+        return k
     }
 
     /** Deletes a kite. Its sessions are kept so the history is not lost. */
@@ -748,8 +775,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         StationWindow(station, wind)
     }.getOrNull()
 
-    fun addSession(s: Session) {
-        sessions = (sessions + s).sortedByDescending { it.epochMs }
+    /** The model's wind across hours the loaded forecast does not reach back to, or null when it cannot be had. */
+    suspend fun pastWind(spot: Spot, startMs: Long, endMs: Long): com.darcooper.kite.domain.WindowWind? {
+        if (System.currentTimeMillis() - startMs > OpenMeteo.PAST_LIMIT_DAYS * 86_400_000L) return null
+        return runCatching { com.darcooper.kite.domain.windowWind(pastWindFor(spot, startMs, endMs), startMs, endMs) }.getOrNull()
+    }
+
+    /** Adds a session, or replaces the one with the same id. */
+    fun putSession(s: Session) {
+        sessions = (sessions.filter { it.id != s.id } + s).sortedByDescending { it.epochMs }
         store.saveSessions(sessions)
     }
 

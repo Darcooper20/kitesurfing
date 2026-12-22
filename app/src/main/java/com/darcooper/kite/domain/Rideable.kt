@@ -213,3 +213,85 @@ fun dailyRain(times: List<String>, rainMm: List<Double?>, fromDay: String, days:
         label to v.sum()
     }
 }
+
+enum class RideState { NOW, LATER, NONE }
+
+/** The answer to "can I ride here?": one line, and the reason or the plan under it. */
+data class RideAnswer(val state: RideState, val headline: String, val detail: String)
+
+private fun kn(v: Double, unit: String) = knTo(v, unit).roundToInt()
+
+/**
+ * Why an hour is not rideable, in a few words, or null when it is. The same rules as
+ * [hourScore] and the tide limit; an unknown sea level does not rule an hour out.
+ */
+fun whyNotNow(
+    speedKn: Double?, dirDeg: Double?, seaBearing: Int?, isDay: Int?, weatherCode: Int?, range: RideRange, dirMask: Int?,
+    levelM: Double?, minLevelM: Double?, unit: String,
+): String? {
+    if (isDay == 0) return "It is dark."
+    if (isThunder(weatherCode)) return "Thunderstorm forecast now."
+    if (speedKn == null) return "No forecast for this hour."
+    val yours = "your ${kn(range.lowKn, unit)} to ${kn(range.highKn, unit)} $unit"
+    if (speedKn < range.lowKn) return "Now ${kn(speedKn, unit)} $unit, under $yours."
+    if (speedKn > range.highKn) return "Now ${kn(speedKn, unit)} $unit, over $yours."
+    val now = "Now ${kn(speedKn, unit)} $unit" + (dirDeg?.let { " " + compass(it) } ?: "")
+    if (directionWorks(dirDeg, seaBearing, dirMask) == false) {
+        return now + if (dirMask != null && dirMask and ALL_SECTORS != 0) ", not a direction that works here." else ", but it blows out to sea."
+    }
+    if (minLevelM != null && levelM != null && levelM < minLevelM) return "$now, but the tide is under this spot's limit."
+    return null
+}
+
+/**
+ * The short answer for the top of a spot's page. [windows] are the rideable windows from the
+ * hour [now] on, from [rideWindows] with the same inputs. [kiteFor] names the kite for a wind.
+ */
+fun rideAnswer(
+    times: List<String>, now: Int, windows: List<RideWindow>, speedKn: List<Double?>, dirDeg: List<Double?>,
+    isDay: List<Int?>, weatherCode: List<Int?>, seaBearing: Int?, dirMask: Int?, range: RideRange,
+    levelM: List<Double?>, minLevelM: Double?, kiteFor: (Double) -> String?, unit: String, minHours: Int = 2,
+): RideAnswer {
+    fun clock(i: Int) = "%02d:00".format(i % 24)
+    val why = whyNotNow(speedKn.getOrNull(now), dirDeg.getOrNull(now), seaBearing, isDay.getOrNull(now), weatherCode.getOrNull(now), range, dirMask,
+        levelM.getOrNull(now), minLevelM, unit)
+    val w = windows.firstOrNull()
+    if (w == null) {
+        val best = (now until speedKn.size).filter { isDay.getOrNull(it) != 0 && speedKn[it] != null }.maxByOrNull { speedKn[it]!! }
+        val detail = when {
+            best != null && speedKn[best]!! < range.lowKn ->
+                "The strongest daylight hour is ${kn(speedKn[best]!!, unit)} $unit, ${dayLabel(times[best])} at ${clock(hourOf(times[best]))}, " +
+                    "under your ${kn(range.lowKn, unit)} to ${kn(range.highKn, unit)} $unit."
+            why == null || isDay.getOrNull(now) == 0 -> "There is enough wind at times, but never $minHours good hours in a row."
+            else -> why
+        }
+        return RideAnswer(RideState.NONE, "Nothing rideable in the next ${((times.size - now) / 24.0).roundToInt()} days", detail)
+    }
+    val wind = "${kn(w.avgKn, unit)} $unit" + (w.avgDir?.let { " " + compass(it) } ?: "") +
+        listOfNotNull(w.rainNote, w.stormNote).joinToString("") { ", $it" } + "."
+    val kite = kiteFor(w.avgKn)?.let { " Take the $it." } ?: ""
+    // A green light on a beach whose direction is unknown could be an offshore wind.
+    val unknown = if (seaBearing == null && (dirMask == null || dirMask and ALL_SECTORS == 0)) " Beach direction not set: check it does not blow out to sea." else ""
+    val until = clock(hourOf(times[w.end]) + 1)
+    if (w.start == now) return RideAnswer(RideState.NOW, "Rideable now, until $until", "About $wind$kite$unknown")
+    val today = java.time.LocalDate.parse(times[now].take(10))
+    val day = when (times[w.start].take(10)) {
+        today.toString() -> "today"
+        today.plusDays(1).toString() -> "tomorrow"
+        else -> dayLabel(times[w.start])
+    }
+    return RideAnswer(RideState.LATER, "Not now. Next: $day, ${clock(hourOf(times[w.start]))} to $until",
+        "${why ?: "Under $minHours h of it left today."} Then about $wind$kite$unknown")
+}
+
+/** Looks 12 hours ahead for a thunderstorm. The line to show, and whether it is for today. */
+fun stormAhead(times: List<String>, weatherCode: List<Int?>, now: Int): Pair<String, Boolean>? {
+    val at = (now..now + 12).firstOrNull { isThunder(weatherCode.getOrNull(it)) && it in times.indices } ?: return null
+    val clock = "%02d:00".format(hourOf(times[at]))
+    return when {
+        at == now -> "Thunderstorm forecast now. Stay off the water." to true
+        at - now <= 2 -> "Thunderstorm forecast around $clock. Stay off the water." to true
+        times[at].take(10) == times[now].take(10) -> "Thunderstorm forecast today around $clock. Be off the water well before." to true
+        else -> "Thunderstorm forecast tomorrow around $clock." to false
+    }
+}

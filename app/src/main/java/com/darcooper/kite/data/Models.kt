@@ -158,7 +158,11 @@ data class Marine(
 data class NowWind(val speedKn: Double?, val gustKn: Double?, val dirDeg: Double?, val fetchedAtMs: Long)
 
 @Serializable
-data class SpotConditions(val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long)
+data class SpotConditions(
+    val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long,
+    /** The sea data (water, waves, tide) did not load with this forecast. [marine] is then an older copy, or null. */
+    val seaFailed: Boolean = false,
+)
 
 /** A measured wind reading from a weather station: an airport (METAR), a NOAA buoy or a Bureau of Meteorology station. */
 data class Observation(

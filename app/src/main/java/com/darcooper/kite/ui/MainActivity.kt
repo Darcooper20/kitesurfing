@@ -39,17 +39,25 @@ class MainActivity : ComponentActivity() {
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         enableEdgeToEdge(bars, bars)
         MapLibre.getInstance(this)
-        val startSpot = intent?.getStringExtra(EXTRA_SPOT)
-        shared = sharedText(intent)
-        setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App(startSpot, shared) { shared = null } } } }
+        // Only on a real launch: after a turn of the phone Android hands over the same intent again.
+        if (savedInstanceState == null) take(intent)
+        setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App(wanted, { wanted = null }, shared) { shared = null } } } }
     }
+
+    /** The spot a tapped alert asks for, until it has been opened. */
+    private var wanted by mutableStateOf<String?>(null)
 
     /** Text another app shared to Kite: a map link, a geo: address or coordinates. */
     private var shared by mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        sharedText(intent)?.let { shared = it }
+        take(intent)
+    }
+
+    private fun take(i: android.content.Intent?) {
+        i?.getStringExtra(EXTRA_SPOT)?.let { wanted = it }
+        sharedText(i)?.let { shared = it }
     }
 
     private fun sharedText(i: android.content.Intent?): String? = when (i?.action) {
@@ -68,9 +76,11 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val label: String) { MAP("Map"), SPOTS("Spots"), SESSIONS("Sessions"), KITES("Kites"), SETTINGS("More") }
 
 @Composable
-private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewModel = viewModel(), onSharedDone: () -> Unit = {}) {
+private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: String? = null, vm: MainViewModel = viewModel(), onSharedDone: () -> Unit = {}) {
     var tab by rememberSaveable { mutableStateOf(Tab.MAP) }
-    var openSpotId by rememberSaveable { mutableStateOf(startSpot) }
+    var openSpotId by rememberSaveable { mutableStateOf<String?>(null) }
+    // An alert was tapped. A form that is being filled in stays in front; the spot is behind it.
+    androidx.compose.runtime.LaunchedEffect(wanted) { if (wanted != null) { openSpotId = wanted; onOpened() } }
     if (shared != null) SharedSpotDialog(vm, shared, onDone = { id -> onSharedDone(); if (id != null) openSpotId = id })
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Keep the background check and the widget in step with the app each time it opens.
@@ -83,13 +93,18 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }
     var movingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
     var bearingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
+    // The logged session being changed, and the spot chosen for it when that is changed too.
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Keeps what is filled in while the map is open to choose a spot.
+    val forms = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     val openSpot = openSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
 
     // True while the log screen is finishing the timed session rather than logging a past one.
     var finishing by rememberSaveable { mutableStateOf(false) }
     val active = vm.active
-    // The map is open only to choose a spot: "log" for a past session, "finish" for the timed one being logged, "start" for a new one.
+    // The map is open only to choose a spot: "log" for a past session, "edit" for one already logged, "finish" for the timed one being logged, "start" for a new one.
     var mapChoice by rememberSaveable { mutableStateOf<String?>(null) }
     if (mapChoice != null) {
         val why = mapChoice
@@ -100,6 +115,7 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
                 val s = vm.spots.firstOrNull { it.id == id }
                 when (why) {
                     "log" -> loggingFor = id
+                    "edit" -> editingSpotId = id
                     "finish" -> s?.let { vm.setActiveSpot(it) }
                     else -> { vm.startSession(s); tab = Tab.SESSIONS }
                 }
@@ -111,21 +127,32 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
         return
     }
     if (finishing && active?.endMs != null) {
-        BackHandler { finishing = false }
-        androidx.compose.runtime.key(active.spotId) {
-            LogSessionScreen(vm, vm.spots.firstOrNull { it.id == active.spotId }, onClose = { finishing = false },
+        val close = { finishing = false; forms.removeState("finish") }
+        BackHandler(onBack = close)
+        forms.SaveableStateProvider("finish") {
+            LogSessionScreen(vm, vm.spots.firstOrNull { it.id == active.spotId }, onClose = close,
                 window = active.startMs to active.endMs, windowSpotName = active.spotName,
                 onPickSpot = { vm.setActiveSpot(it) }, onPickOnMap = { mapChoice = "finish" })
         }
         return
     }
     if (loggingFor != null) {
-        val spot = vm.spots.firstOrNull { it.id == loggingFor }
-        BackHandler { loggingFor = null }
-        // A different spot means a different forecast and time zone, so the form starts again.
-        androidx.compose.runtime.key(loggingFor) {
-            LogSessionScreen(vm, spot, onClose = { loggingFor = null },
+        val close = { loggingFor = null; forms.removeState("log") }
+        BackHandler(onBack = close)
+        forms.SaveableStateProvider("log") {
+            LogSessionScreen(vm, vm.spots.firstOrNull { it.id == loggingFor }, onClose = close,
                 onPickSpot = { loggingFor = it.id }, onPickOnMap = { mapChoice = "log" })
+        }
+        return
+    }
+    val editing = editingId?.let { id -> vm.sessions.firstOrNull { it.id == id } }
+    if (editing != null) {
+        val close = { editingId = null; editingSpotId = null; forms.removeState("edit") }
+        BackHandler(onBack = close)
+        forms.SaveableStateProvider("edit") {
+            val at = editingSpotId ?: editing.spotId
+            LogSessionScreen(vm, vm.spots.firstOrNull { it.id == at }, onClose = close, edit = editing,
+                onPickSpot = { editingSpotId = it.id }, onPickOnMap = { mapChoice = "edit" })
         }
         return
     }
@@ -199,7 +226,7 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
             when (tab) {
                 Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it })
                 Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
-                Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" }, onFinish = { finishing = true }, onChooseOnMap = { mapChoice = "start" })
+                Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" }, onFinish = { finishing = true }, onChooseOnMap = { mapChoice = "start" }, onEdit = { editingId = it })
                 Tab.KITES -> KitesScreen(vm)
                 Tab.SETTINGS -> SettingsScreen(vm)
             }

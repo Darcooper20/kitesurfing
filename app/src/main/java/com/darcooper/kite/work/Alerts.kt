@@ -136,7 +136,7 @@ object Alerts {
             val sent = store.loadAlerted()
             val fresh = found.filter { it.key !in sent }
             fresh.forEach { post(ctx, it) }
-            if (fresh.isNotEmpty()) store.saveAlerted(sent + fresh.map { it.key })
+            if (fresh.isNotEmpty()) store.addAlerted(fresh.map { it.key }.toSet())
         }
         return found
     }
@@ -197,7 +197,7 @@ object Alerts {
         if (notify && settings.onNowOn && canNotify(ctx)) {
             val fresh = found.mapNotNull { it.on }
             fresh.forEach { postNow(ctx, it, settings.speedUnit, nowSec) }
-            if (fresh.isNotEmpty()) store.saveAlerted(sent + fresh.map { onNowKey(it.spot, nowSec) })
+            if (fresh.isNotEmpty()) store.addAlerted(fresh.map { onNowKey(it.spot, nowSec) }.toSet())
         }
         return found
     }

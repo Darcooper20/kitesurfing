@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,7 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Button
@@ -49,6 +50,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,15 +65,13 @@ import androidx.compose.ui.unit.dp
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.domain.compass
-import com.darcooper.kite.domain.epochForLocalHour
-import com.darcooper.kite.domain.indexForEpoch
-import com.darcooper.kite.domain.localHourOf
 import com.darcooper.kite.domain.powerChoices
 import com.darcooper.kite.domain.windColor
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.TimeZone
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -80,7 +81,7 @@ const val STATION_TRUST_KM = 30.0
 private val WHEN_FMT = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm")
 
 @Composable
-fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = {}, onChooseOnMap: () -> Unit = {}) {
+fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = {}, onChooseOnMap: () -> Unit = {}, onEdit: (String) -> Unit = {}) {
     var choosing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()) {
         if (vm.sessions.isEmpty() && vm.active == null) {
@@ -93,7 +94,8 @@ fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = 
                 )
             }
         }
-        LazyColumn(
+        // Not drawn when empty: it would lie over the text above and hide it from a screen reader.
+        else LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -105,7 +107,7 @@ fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = 
                 }
             }
             if (vm.sessions.isNotEmpty()) item { Summary(vm) }
-            items(vm.sessions, key = { it.id }) { s -> SessionRow(vm, s) }
+            items(vm.sessions, key = { it.id }) { s -> SessionRow(vm, s) { onEdit(s.id) } }
             item { Spacer(Modifier.height(88.dp)) }
         }
         Row(Modifier.align(Alignment.BottomEnd).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -113,7 +115,8 @@ fun SessionsScreen(vm: MainViewModel, onLog: () -> Unit, onFinish: () -> Unit = 
             if (vm.active == null) {
                 ExtendedFloatingActionButton(
                     onClick = { choosing = true },
-                    icon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                    // The button hides its text from screen readers, so the icon has to carry the name.
+                    icon = { Icon(Icons.Filled.PlayArrow, contentDescription = "Start session") },
                     text = { Text("Start session") },
                 )
             }
@@ -135,6 +138,9 @@ fun ActiveSessionCard(
     var now by remember { mutableStateOf(nowMs ?: System.currentTimeMillis()) }
     if (nowMs == null && a.endMs == null) LaunchedEffect(a.startMs) { while (true) { kotlinx.coroutines.delay(20_000); now = System.currentTimeMillis() } }
     val end = a.endMs ?: now
+    var discarding by rememberSaveable { mutableStateOf(false) }
+    if (discarding) ConfirmDialog("Discard this session?", "${com.darcooper.kite.domain.fmtDuration(end - a.startMs)} on the water will not be logged.",
+        yes = "Discard it", onYes = { discarding = false; onDiscard() }, onNo = { discarding = false })
     val clock = DateTimeFormatter.ofPattern("HH:mm")
     fun at(ms: Long) = clock.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer,
@@ -151,10 +157,20 @@ fun ActiveSessionCard(
                     Button(onClick = onFinish, modifier = Modifier.weight(1f).height(52.dp)) { Text("Log it") }
                     TextButton(onClick = onResume) { Text("Keep going") }
                 }
-                TextButton(onClick = onDiscard) { Text("Discard") }
+                TextButton(onClick = { discarding = true }) { Text("Discard") }
             }
         }
     }
+}
+
+/** Asks before something is thrown away for good. */
+@Composable
+fun ConfirmDialog(title: String, text: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onNo, title = { Text(title) }, text = { Text(text) },
+        confirmButton = { TextButton(onClick = onYes) { Text(yes, color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = onNo) { Text("Keep it") } },
+    )
 }
 
 /** Spots whose name contains every word typed, in the order given. Blank text keeps them all. */
@@ -227,10 +243,10 @@ private fun Summary(vm: MainViewModel) {
 }
 
 @Composable
-private fun SessionRow(vm: MainViewModel, s: Session) {
+private fun SessionRow(vm: MainViewModel, s: Session, onEdit: () -> Unit) {
     val kite = vm.kites.firstOrNull { it.id == s.kiteId }?.name ?: "Deleted kite"
     val feel = powerChoices.firstOrNull { it.first == s.power }?.second ?: ""
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer,
+    Surface(onEdit, Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(6.dp).fillMaxHeight().background(powerColor(s.power)))
@@ -263,13 +279,21 @@ private fun SessionRow(vm: MainViewModel, s: Session) {
                     Text(s.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            IconButton(onClick = { vm.deleteSession(s.id) }) {
-                Icon(Icons.Filled.Delete, "Delete session", tint = MaterialTheme.colorScheme.outline)
-            }
+            Icon(Icons.Filled.Edit, "Edit session", Modifier.padding(end = 16.dp).size(20.dp), tint = MaterialTheme.colorScheme.outline)
         }
     }
 }
 
+/** What still keeps a session from being saved, in words, or null when nothing does. */
+fun stillToDo(hasKites: Boolean, kite: Boolean, wind: Boolean, power: Boolean, endsInFuture: Boolean): String? =
+    listOfNotNull(
+        if (kite) null else if (hasKites) "choose a kite" else "add a kite",
+        if (wind) null else "set the wind",
+        if (power) null else "say how the kite felt",
+        if (endsInFuture) "move the time, it ends in the future" else null,
+    ).takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "Still to do: ", postfix = ".")
+
+/** The form for a new session, for the timed one that has just been stopped ([window]), or for changing one ([edit]). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogSessionScreen(
@@ -277,6 +301,7 @@ fun LogSessionScreen(
     /** Called with the spot chosen from the list. Null hides the chooser. */
     onPickSpot: ((Spot) -> Unit)? = null,
     onPickOnMap: (() -> Unit)? = null,
+    edit: Session? = null,
 ) {
     var pickingSpot by remember { mutableStateOf(false) }
     if (pickingSpot && onPickSpot != null) {
@@ -284,50 +309,78 @@ fun LogSessionScreen(
             onPick = { s -> pickingSpot = false; if (s != null) onPickSpot(s) }, onCancel = { pickingSpot = false },
             onMap = onPickOnMap?.let { go -> { pickingSpot = false; go() } })
     }
-    // With a spot, times are in the spot's zone and wind can be prefilled from its forecast.
     LaunchedEffect(spot?.id) { spot?.let { vm.loadConditions(it); vm.loadObservations(it) } }
     val forecast = (spot?.let { vm.conditions[it.id] } as? LoadState.Ready)?.data?.forecast
     val now = remember { System.currentTimeMillis() }
-    val offsetSec = forecast?.utcOffsetSec ?: (TimeZone.getDefault().getOffset(now) / 1000)
+    // A new session is entered in the spot's own time. A logged one is shown in the phone's, as the list shows it.
+    val zone: ZoneId = if (edit == null && forecast != null) ZoneOffset.ofTotalSeconds(forecast.utcOffsetSec) else ZoneId.systemDefault()
 
-    var spotName by remember { mutableStateOf(spot?.name ?: windowSpotName) }
-    // Timed session: wind across the exact window, from the nearest station and from the forecast.
-    var stationWin by remember { mutableStateOf<MainViewModel.StationWindow?>(null) }
-    var stationLooked by remember { mutableStateOf(false) }
-    // Logging afterwards: start time to the quarter hour and how long you were out.
-    var startMin by remember(offsetSec) { mutableIntStateOf(0) }
-    var durMin by remember { mutableIntStateOf(90) }
-    var windSource by remember { mutableStateOf("manual") }
-    var windDetail by remember { mutableStateOf("") }
-    var daysAgo by remember { mutableIntStateOf(0) }
-    var hour by remember(offsetSec) { mutableIntStateOf((localHourOf(now, offsetSec) - 2).coerceIn(5, 21)) }
-    var kiteId by remember { mutableStateOf(vm.kites.singleOrNull()?.id) }
-    var wind by remember { mutableStateOf<Int?>(null) }
-    var gust by remember { mutableStateOf<Int?>(null) }
-    var dir by remember { mutableStateOf<Int?>(null) }
-    var power by remember { mutableStateOf<Int?>(null) }
-    var notes by remember { mutableStateOf("") }
+    // Everything typed or picked is kept across a turn of the phone and a trip to the map.
+    var spotName by rememberSaveable { mutableStateOf(edit?.spotName ?: windowSpotName) }
+    var pickedDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickedStart by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pickedLength by rememberSaveable { mutableStateOf<Int?>(null) }
+    var kiteId by rememberSaveable { mutableStateOf(edit?.kiteId ?: vm.kites.singleOrNull()?.id) }
+    var wind by rememberSaveable { mutableStateOf(edit?.windKn?.roundToInt()) }
+    var gust by rememberSaveable { mutableStateOf(edit?.gustKn?.roundToInt()) }
+    var dir by rememberSaveable { mutableStateOf(edit?.dirDeg) }
+    var power by rememberSaveable { mutableStateOf(edit?.power) }
+    var notes by rememberSaveable { mutableStateOf(edit?.notes ?: "") }
     // Start on the board used last time.
-    var board by remember { mutableStateOf(vm.sessions.firstOrNull()?.board ?: "") }
-    // True while the wind fields still hold untouched forecast values.
-    var fromModel by remember { mutableStateOf(false) }
-    var userEdited by remember { mutableStateOf(false) }
+    var board by rememberSaveable { mutableStateOf(edit?.board ?: vm.sessions.firstOrNull()?.board ?: "") }
+    var windSource by rememberSaveable { mutableStateOf(edit?.windSource ?: "manual") }
+    var windDetail by rememberSaveable { mutableStateOf(edit?.windDetail ?: "") }
+    // False while the wind may be filled in by the app; true once it is yours, and for a logged session until its time moves.
+    var windFixed by rememberSaveable { mutableStateOf(edit != null) }
+    fun own() { windFixed = true; windSource = "manual"; windDetail = "" }
 
-    val epoch = window?.first ?: (epochForLocalHour(now, offsetSec, daysAgo, hour) + startMin * 60_000L)
-    // The period the wind is taken over: the timed session, or the start and duration entered here.
-    val win = window ?: (epoch to epoch + durMin * 60_000L)
-    LaunchedEffect(spot?.id, win) {
-        stationLooked = false
-        if (spot != null) {
-            // Wait for the sliders to settle before asking the station.
-            kotlinx.coroutines.delay(if (window == null) 700 else 0)
-            stationWin = vm.stationWindow(spot, win.first, win.second); stationLooked = true
+    // Another spot means another wind. The kite, the feel and the notes stay.
+    var windSpot by rememberSaveable { mutableStateOf(spot?.id) }
+    LaunchedEffect(spot?.id) {
+        if (spot != null) spotName = spot.name
+        if (windSpot != spot?.id) {
+            windSpot = spot?.id
+            if (windSource != "manual") { windFixed = false; wind = null; gust = null; dir = null; windDetail = ""; windSource = "manual" }
         }
     }
-    val modelWin = if (forecast != null) forecast.models.firstOrNull()?.let { m ->
+
+    // ---- When ----
+    val was = edit?.let { Instant.ofEpochMilli(it.epochMs).atZone(zone) }
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val day = pickedDay?.let(LocalDate::ofEpochDay) ?: was?.toLocalDate() ?: today
+    val startMin = pickedStart ?: was?.let { it.hour * 60 + it.minute } ?: ((Instant.ofEpochMilli(now).atZone(zone).hour - 2).coerceIn(5, 21) * 60)
+    val lengthMin = pickedLength ?: edit?.endMs?.let { ((it - edit.epochMs) / 60_000).toInt() }
+    val sameTime = edit != null && pickedDay == null && pickedStart == null && pickedLength == null
+    val start = window?.first ?: if (sameTime) edit!!.epochMs else day.atTime(startMin / 60, startMin % 60).atZone(zone).toInstant().toEpochMilli()
+    // An old session may have no end. It keeps none until a length is set, and its wind is looked up over an hour and a half.
+    val end: Long? = window?.second ?: when {
+        sameTime -> edit!!.endMs
+        lengthMin == null && edit != null -> null
+        else -> start + (lengthMin ?: 90) * 60_000L
+    }
+    val win = start to (end ?: (start + 90 * 60_000L))
+    val inFuture = win.second > now + 15 * 60_000
+    fun timeMoved() { if (windSource != "manual") windFixed = false }
+
+    // ---- Wind across that time, from the nearest station and from the forecast ----
+    var stationWin by remember { mutableStateOf<MainViewModel.StationWindow?>(null) }
+    var pastWin by remember { mutableStateOf<com.darcooper.kite.domain.WindowWind?>(null) }
+    var looked by remember { mutableStateOf(false) }
+    val loadedWin = forecast?.models?.firstOrNull()?.let { m ->
         com.darcooper.kite.domain.windowWind(
             com.darcooper.kite.domain.forecastSamples(forecast.times, forecast.utcOffsetSec, m.speedKn, m.gustKn, m.dirDeg), win.first, win.second)
-    } else null
+    }
+    LaunchedEffect(spot?.id, win, loadedWin == null) {
+        looked = false; pastWin = null
+        if (spot != null && !inFuture) {
+            // Wait for the sliders to settle before asking.
+            kotlinx.coroutines.delay(if (window == null) 700 else 0)
+            stationWin = vm.stationWindow(spot, win.first, win.second)
+            if (loadedWin == null) pastWin = vm.pastWind(spot, win.first, win.second)
+            looked = true
+        } else stationWin = null
+    }
+    val modelWin = loadedWin ?: pastWin
 
     // What your own readings at this spot have shown against each source, once there are enough.
     val stationOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id, com.darcooper.kite.domain.stationRef(stationWin?.station?.stationId))?.takeIf { it.usable }
@@ -338,19 +391,19 @@ fun LogSessionScreen(
     fun useStation(w: MainViewModel.StationWindow) {
         val add = stationOffset?.offsetKn ?: 0.0
         wind = (w.wind.kn + add).roundToInt().coerceAtLeast(1); gust = w.wind.gustKn?.let { (it + add).roundToInt() }; dir = w.wind.dirDeg?.roundToInt() ?: dir
-        windSource = "station"; fromModel = false
+        windSource = "station"
         windDetail = "${w.wind.samples} readings at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} from the spot (${w.wind.minKn.roundToInt()} to ${w.wind.maxKn.roundToInt()} kn)" +
             offsetNote(stationOffset, "the station")
     }
     fun useModel(w: com.darcooper.kite.domain.WindowWind) {
         val add = modelOffset?.offsetKn ?: 0.0
         wind = (w.kn + add).roundToInt().coerceAtLeast(1); gust = w.gustKn?.let { (it + add).roundToInt() }; dir = w.dirDeg?.roundToInt() ?: dir
-        windSource = "model"; fromModel = true
+        windSource = "model"
         windDetail = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)" + offsetNote(modelOffset, "the forecast")
     }
-    // Timed session: prefer a station close enough to stand in for the beach, else the forecast.
-    LaunchedEffect(stationWin, stationLooked, modelWin?.kn) {
-        if (userEdited) return@LaunchedEffect
+    // Prefer a station close enough to stand in for the beach, else the forecast.
+    LaunchedEffect(stationWin, looked, modelWin?.kn, windFixed) {
+        if (windFixed) return@LaunchedEffect
         val st = stationWin
         when {
             st != null && st.station.distanceKm <= STATION_TRUST_KM -> useStation(st)
@@ -358,12 +411,30 @@ fun LogSessionScreen(
         }
     }
 
-    val canSave = kiteId != null && wind != null && power != null && epoch <= now && win.second <= now + 15 * 60_000
+    val missing = stillToDo(vm.kites.isNotEmpty(), kiteId != null, wind != null, power != null, inFuture)
+    fun save() {
+        val same = sameTime && spot?.id == edit?.spotId
+        vm.putSession(
+            (edit ?: Session(id = UUID.randomUUID().toString(), epochMs = 0, kiteId = "", windKn = 0.0, power = 0)).copy(
+                epochMs = start, endMs = end, spotId = spot?.id ?: edit?.spotId, spotName = spotName.trim(), kiteId = kiteId!!,
+                // A figure that was not touched keeps its decimals.
+                windKn = edit?.windKn?.takeIf { it.roundToInt() == wind } ?: wind!!.toDouble(),
+                gustKn = edit?.gustKn?.takeIf { it.roundToInt() == gust } ?: gust?.toDouble(),
+                dirDeg = dir, power = power!!, notes = notes.trim(), board = board, windSource = windSource, windDetail = windDetail,
+                // What the station and the forecast said belongs to the hours it was read for.
+                stationKn = if (same) edit?.stationKn else stationWin?.wind?.kn,
+                stationId = if (same) edit?.stationId else stationWin?.station?.stationId,
+                modelKn = if (same) edit?.modelKn else modelWin?.kn,
+            )
+        )
+        if (window != null) vm.discardSession()
+        onClose()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Log session") },
+                title = { Text(if (edit != null) "Edit session" else "Log session") },
                 navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
             )
         },
@@ -390,91 +461,81 @@ fun LogSessionScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else if (onPickSpot == null) {
-                    OutlinedTextField(spotName, { spotName = it }, label = { Text("Spot") }, singleLine = true, readOnly = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(spot.name, {}, label = { Text("Spot") }, singleLine = true, readOnly = true, modifier = Modifier.fillMaxWidth())
                 }
                 if (window != null) {
-                    val clock = DateTimeFormatter.ofPattern("HH:mm")
-                    fun at(ms: Long) = clock.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+                    fun at(ms: Long) = CLOCK.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
                     Text("${at(window.first)} to ${at(window.second)} · ${com.darcooper.kite.domain.fmtDuration(window.second - window.first)} on the water",
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Today", "Yesterday", "2 days ago").forEachIndexed { i, label ->
-                            FilterChip(daysAgo == i, { daysAgo = i }, { Text(label) })
-                        }
-                    }
+                    DayChips(day, today) { pickedDay = it.toEpochDay(); timeMoved() }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Start", Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("%02d:%02d".format(hour, startMin), Modifier.width(60.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text("%02d:%02d".format(startMin / 60, startMin % 60), Modifier.width(68.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         // 05:00 to 21:45 in quarter hours.
-                        Slider((hour * 4 + startMin / 15).toFloat(), { val q = it.roundToInt(); hour = q / 4; startMin = (q % 4) * 15 },
-                            valueRange = 20f..87f, steps = 66, modifier = Modifier.weight(1f))
+                        Slider((startMin / 15f).coerceIn(20f, 87f), { pickedStart = it.roundToInt() * 15; timeMoved() },
+                            valueRange = 20f..87f, steps = 66, modifier = Modifier.weight(1f).testTag("start"))
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("For", Modifier.width(52.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(com.darcooper.kite.domain.fmtDuration(durMin * 60_000L), Modifier.width(60.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(if (end == null) "not set" else com.darcooper.kite.domain.fmtDuration(end - start), Modifier.width(68.dp),
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         // 15 minutes to 6 hours.
-                        Slider((durMin / 15).toFloat(), { durMin = it.roundToInt() * 15 }, valueRange = 1f..24f, steps = 22, modifier = Modifier.weight(1f))
+                        Slider(((lengthMin ?: 90) / 15f).coerceIn(1f, 24f), { pickedLength = it.roundToInt() * 15; timeMoved() },
+                            valueRange = 1f..24f, steps = 22, modifier = Modifier.weight(1f).testTag("length"))
                     }
-                    val clock = DateTimeFormatter.ofPattern("HH:mm")
-                    Text(
-                        if (win.second > now + 15 * 60_000) "That ends in the future. Shorten it or move the start."
-                        else "Out until " + clock.format(Instant.ofEpochMilli(win.second).atOffset(java.time.ZoneOffset.ofTotalSeconds(offsetSec))) + ". Wind below is for this period.",
+                    if (inFuture || end != null) Text(
+                        if (inFuture) "That ends in the future. Shorten it or move the start."
+                        else "Out until " + CLOCK.format(Instant.ofEpochMilli(win.second).atZone(zone)) + ". The wind below is for this period.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (win.second > now + 15 * 60_000) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (inFuture) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
             SectionCard(if (window != null) "Which kite did you fly?" else "Kite") {
                 if (vm.kites.isEmpty()) {
-                    QuickAddKite(vm)
+                    QuickAddKite(vm) { kiteId = it }
                 } else {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         vm.kites.forEach { k -> FilterChip(kiteId == k.id, { kiteId = k.id }, { Text(k.name) }) }
                     }
                 }
+                if (kiteId != null && vm.kites.none { it.id == kiteId }) Text("Logged on a kite you have since deleted. Leave it, or choose another.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            SectionCard("Wind during the session",
-                trailing = when { windSource == "station" && !userEdited -> "measured nearby"; fromModel -> "from forecast"; else -> null }) {
+            SectionCard("Wind during the session", trailing = when (windSource) { "station" -> "measured nearby"; "model" -> "from forecast"; else -> null }) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Stepper("Average", wind, Modifier.weight(1f)) { wind = it; userEdited = true; fromModel = false; windSource = "manual"; windDetail = "" }
-                    Stepper("Gust", gust, Modifier.weight(1f), startAt = (wind ?: 18) + 5) { gust = it; userEdited = true; fromModel = false; windSource = "manual"; windDetail = "" }
+                    Stepper("Average", wind, Modifier.weight(1f)) { wind = it; own() }
+                    Stepper("Gust", gust, Modifier.weight(1f), startAt = (wind ?: 18) + 5) { gust = it; own() }
                 }
-                run {
-                    stationWin?.let { w ->
-                        TextButton(onClick = { userEdited = false; useStation(w) }) {
-                            Text("Measured: ${w.wind.kn.roundToInt()} kn" + (w.wind.gustKn?.let { " gusting ${it.roundToInt()}" } ?: "") +
-                                " at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} away")
-                        }
-                    }
-                    modelWin?.let { w ->
-                        TextButton(onClick = { userEdited = false; useModel(w) }) {
-                            Text("Forecast for those hours: ${w.kn.roundToInt()} kn" + (w.gustKn?.let { " gusting ${it.roundToInt()}" } ?: ""))
-                        }
-                    }
-                    if (windDetail.isNotBlank()) Text(windDetail, style = MaterialTheme.typography.bodySmall)
-                    if (spot != null && stationLooked && stationWin == null) {
-                        Text("No weather station reported near this spot during the session.", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                stationWin?.let { w ->
+                    TextButton(onClick = { windFixed = true; useStation(w) }) {
+                        Text("Measured: ${w.wind.kn.roundToInt()} kn" + (w.wind.gustKn?.let { " gusting ${it.roundToInt()}" } ?: "") +
+                            " at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} away")
                     }
                 }
+                modelWin?.let { w ->
+                    TextButton(onClick = { windFixed = true; useModel(w) }) {
+                        Text("Forecast for those hours: ${w.kn.roundToInt()} kn" + (w.gustKn?.let { " gusting ${it.roundToInt()}" } ?: ""))
+                    }
+                }
+                if (windDetail.isNotBlank()) Text(windDetail, style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("N" to 0, "NE" to 45, "E" to 90, "SE" to 135, "S" to 180, "SW" to 225, "W" to 270, "NW" to 315).forEach { (l, d) ->
                         val selected = dir != null && compass(dir!!.toDouble()).let { it == l || (it.length == 3 && it.drop(1) == l) }
-                        FilterChip(selected, { dir = d; userEdited = true; fromModel = false; windSource = "manual"; windDetail = "" }, { Text(l) })
+                        FilterChip(selected, { dir = d; own() }, { Text(l) })
                     }
                 }
                 Text(
                     when {
-                        windSource == "station" -> "Averaged from the nearest weather station over your exact session time. It is not on the beach, so adjust it if the wind felt different."
-                        fromModel && spot != null -> "No station close enough, so this is the forecast averaged over your session. A handheld meter or a beach station reading is better if you have one."
-                        fromModel -> "Filled from the forecast for that hour. Change it to what you measured if you can: " +
-                            "learned ranges are only as good as these numbers."
-                        wind == null && spot != null -> "Looking up the wind for that period. You can also enter your own."
-                        spot == null || forecast == null -> "Enter the wind you measured or saw on a local station."
-                        spot != null && (stationWin != null || modelWin != null) ->
+                        windSource == "station" -> "Averaged from the nearest weather station over your session. It is not on the beach, so adjust it if the wind felt different."
+                        windSource == "model" -> "No station reading close enough for that time, so this is the forecast averaged over your session. A handheld meter or a beach station is better if you have one."
+                        wind == null && spot == null -> "Enter the wind you measured or saw on a local station."
+                        wind == null && !looked && !inFuture -> "Looking up the wind for that period. You can also enter your own."
+                        wind == null -> "No wind found for that time. Enter what you measured or remember."
+                        stationWin != null || modelWin != null ->
                             "Your own reading. Good. It is saved beside the station and forecast figures, and after ${com.darcooper.kite.domain.MIN_OFFSET_SESSIONS} such sessions here the app corrects those for this spot."
                         else -> "Your own reading. Good."
                     },
@@ -492,39 +553,48 @@ fun LogSessionScreen(
 
             OutlinedTextField(notes, { notes = it }, label = { Text("Notes (water state, lines, anything odd)") }, modifier = Modifier.fillMaxWidth())
 
-            Button(
-                enabled = canSave,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                onClick = {
-                    vm.addSession(
-                        Session(
-                            id = UUID.randomUUID().toString(),
-                            epochMs = epoch,
-                            spotId = spot?.id,
-                            spotName = spotName.trim(),
-                            kiteId = kiteId!!,
-                            windKn = wind!!.toDouble(),
-                            gustKn = gust?.toDouble(),
-                            dirDeg = dir,
-                            power = power!!,
-                            notes = notes.trim(),
-                            windSource = windSource,
-                            board = board,
-                            endMs = win.second,
-                            windDetail = windDetail,
-                            stationKn = stationWin?.wind?.kn,
-                            stationId = stationWin?.station?.stationId,
-                            modelKn = modelWin?.kn,
-                        )
-                    )
-                    if (window != null) vm.discardSession()
-                    onClose()
-                },
-            ) { Text("Save session") }
+            if (missing != null) Text(missing, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary)
+            Button(::save, enabled = missing == null, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text(if (edit != null) "Save changes" else "Save session") }
+            if (edit != null) {
+                var deleting by rememberSaveable { mutableStateOf(false) }
+                TextButton({ deleting = true }, Modifier.fillMaxWidth()) { Text("Delete session", color = MaterialTheme.colorScheme.error) }
+                if (deleting) ConfirmDialog("Delete this session?", "It goes from the log, and so does what it taught about the kite's wind range.",
+                    yes = "Delete", onYes = { deleting = false; vm.deleteSession(edit.id); onClose() }, onNo = { deleting = false })
+            }
             Spacer(Modifier.height(16.dp))
         }
     }
 }
+
+private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
+
+/** Today, the two days before, or any other day from a calendar. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DayChips(day: LocalDate, today: LocalDate, onPick: (LocalDate) -> Unit) {
+    var calendar by rememberSaveable { mutableStateOf(false) }
+    val near = listOf("Today", "Yesterday", "2 days ago")
+    val back = java.time.temporal.ChronoUnit.DAYS.between(day, today)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        near.forEachIndexed { i, label -> FilterChip(back == i.toLong(), { onPick(today.minusDays(i.toLong())) }, { Text(label) }) }
+        FilterChip(back !in near.indices, { calendar = true }, { Text(if (back in near.indices) "Other day" else day.format(DAY)) })
+    }
+    if (!calendar) return
+    fun ms(d: LocalDate) = d.toEpochDay() * 86_400_000L
+    val state = androidx.compose.material3.rememberDatePickerState(
+        initialSelectedDateMillis = ms(day), yearRange = (today.year - 5)..today.year,
+        selectableDates = object : androidx.compose.material3.SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= ms(today)
+        },
+    )
+    androidx.compose.material3.DatePickerDialog(
+        onDismissRequest = { calendar = false },
+        confirmButton = { TextButton({ calendar = false; state.selectedDateMillis?.let { onPick(LocalDate.ofEpochDay(it / 86_400_000L)) } }) { Text("Use this day") } },
+        dismissButton = { TextButton({ calendar = false }) { Text("Cancel") } },
+    ) { androidx.compose.material3.DatePicker(state) }
+}
+
+private val DAY = DateTimeFormatter.ofPattern("EEE d MMM")
 
 /** Big plus and minus control for a whole number of knots. */
 @Composable
@@ -571,7 +641,7 @@ private fun PowerPicker(selected: Int?, onPick: (Int) -> Unit) {
 }
 
 @Composable
-private fun QuickAddKite(vm: MainViewModel) {
+private fun QuickAddKite(vm: MainViewModel, onAdded: (String) -> Unit) {
     var size by remember { mutableStateOf("") }
     val v = size.toDoubleOrNull()?.takeIf { it in 1.0..25.0 }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -579,7 +649,7 @@ private fun QuickAddKite(vm: MainViewModel) {
             size, { size = it }, label = { Text("Kite size m²") }, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
         )
-        TextButton(enabled = v != null, onClick = { vm.addKite(kiteLabel(v!!), v); size = "" }) { Text("Add kite") }
+        TextButton(enabled = v != null, onClick = { onAdded(vm.addKite(kiteLabel(v!!), v).id); size = "" }) { Text("Add kite") }
     }
 }
 

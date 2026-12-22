@@ -22,7 +22,8 @@ android {
         versionCode = 28
         versionName = "0.13.0"
         // Phones only: leaving out emulator (x86) libraries roughly halves the download.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        // To try the app on an emulator, build with -Pkite.abi=x86_64. Never publish that build.
+        ndk { abiFilters += (findProperty("kite.abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }
     }
     // One fixed key, kept in the repo, so every build installs over the last one. Android
     // refuses an update signed with a different key. The repo is public, so this key is not a

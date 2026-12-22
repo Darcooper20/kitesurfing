@@ -1,0 +1,276 @@
+package com.darcooper.kite
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import com.darcooper.kite.data.ActiveSession
+import com.darcooper.kite.data.Kite
+import com.darcooper.kite.data.Session
+import com.darcooper.kite.data.Spot
+import com.darcooper.kite.data.Store
+import com.darcooper.kite.domain.WindSample
+import com.darcooper.kite.ui.LogSessionScreen
+import com.darcooper.kite.ui.MainViewModel
+import com.darcooper.kite.ui.SessionsScreen
+import com.darcooper.kite.ui.stillToDo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.TimeZone
+
+/** The form for logging a session and changing one, and what stands between a slip of the thumb and a lost session. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-420dpi")
+class SessionFormTest {
+    @get:Rule val rule = createComposeRule()
+    private val app: Application = ApplicationProvider.getApplicationContext()
+    private val zone = ZoneId.of("Australia/Melbourne")
+    private val spot = Spot("s1", "Beach", -38.0, 145.0)
+    private val twelve = Kite("k12", "12 m", 12.0)
+    private val nine = Kite("k9", "9 m", 9.0)
+    private fun ms(daysAgo: Long, h: Int, m: Int) = LocalDateTime.of(LocalDate.now(zone).minusDays(daysAgo), java.time.LocalTime.of(h, m)).atZone(zone).toInstant().toEpochMilli()
+    private val old by lazy {
+        Session("a", ms(5, 14, 20), "s1", "Beach", "k12", 19.0, 26.0, 200, 0, "choppy", "station", "Twintip", ms(5, 15, 50),
+            "6 readings at Essendon", 18.6, 16.0, "YMEN")
+    }
+
+    @Before fun setUp() {
+        TimeZone.setDefault(TimeZone.getTimeZone(zone))
+        val s = Store(app.filesDir)
+        s.saveUserSpots(listOf(spot)); s.saveKites(listOf(twelve, nine)); s.saveSessions(emptyList()); s.saveActive(null)
+    }
+
+    private var asked = 0
+    private fun vm(past: (Long, Long) -> List<WindSample> = { _, _ -> throw IOException("offline") }) = MainViewModel(
+        app, windFor = { throw IOException("offline") }, seaFor = { throw IOException("offline") }, pastWindFor = { _, a, b -> asked++; past(a, b) },
+    )
+    private fun tap(text: String) = rule.onAllNodesWithText(text).onFirst().performScrollTo().performClick()
+
+    @Test fun `the first kite added in the form is chosen, and the session can be saved`() {
+        Store(app.filesDir).saveKites(emptyList())
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, null, onClose = {}) }
+        rule.onNode(hasSetTextAction() and hasText("Kite size m²")).performScrollTo().performTextInput("12")
+        tap("Add kite")
+        rule.onNodeWithText("12 m").assertIsSelected()
+        rule.onAllNodesWithContentDescription("More").onFirst().performScrollTo().performClick()
+        tap("Ideal")
+        rule.onNodeWithText("Save session").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(1, vm.sessions.size)
+        assertEquals(vm.kites.single().id, vm.sessions.single().kiteId)
+    }
+
+    @Test fun `while it cannot be saved the form says what is missing`() {
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, null, onClose = {}) }
+        rule.onNodeWithText("Save session").performScrollTo().assertIsNotEnabled()
+        rule.onNodeWithText("Still to do: choose a kite, set the wind, say how the kite felt.").performScrollTo().assertIsDisplayed()
+        tap("9 m")
+        rule.onNodeWithText("Still to do: set the wind, say how the kite felt.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun `what is missing, in words`() {
+        assertEquals("Still to do: add a kite.", stillToDo(hasKites = false, kite = false, wind = true, power = true, endsInFuture = false))
+        assertEquals("Still to do: move the time, it ends in the future.", stillToDo(true, true, true, true, endsInFuture = true))
+        assertNull(stillToDo(true, true, true, true, false))
+    }
+
+    @Test fun `saving an unchanged session leaves it exactly as it was`() {
+        Store(app.filesDir).saveSessions(listOf(old))
+        val vm = vm()
+        var closed = false
+        rule.setContent { LogSessionScreen(vm, spot, onClose = { closed = true }, edit = old) }
+        rule.onNodeWithText("Edit session").assertIsDisplayed()
+        rule.onNodeWithText("choppy").performScrollTo().assertIsDisplayed()
+        tap("Save changes")
+        assertEquals(listOf(old), vm.sessions)
+        assertEquals(listOf(old), Store(app.filesDir).loadSessions())
+        assertTrue(closed)
+    }
+
+    @Test fun `changing the wind makes it your own reading and keeps the rest`() {
+        Store(app.filesDir).saveSessions(listOf(old))
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = old) }
+        rule.onAllNodesWithContentDescription("More").onFirst().performScrollTo().performClick()
+        tap("Save changes")
+        assertEquals(listOf(old.copy(windKn = 20.0, windSource = "manual", windDetail = "")), vm.sessions)
+    }
+
+    @Test fun `changing kite and feel`() {
+        Store(app.filesDir).saveSessions(listOf(old))
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = old) }
+        tap("9 m"); tap("Over"); tap("Save changes")
+        assertEquals(listOf(old.copy(kiteId = "k9", power = 2)), vm.sessions)
+    }
+
+    @Test fun `moving the start looks the wind up again and forgets what was read for the old hours`() {
+        Store(app.filesDir).saveSessions(listOf(old))
+        val vm = vm { a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 24.0, 31.0, 210.0) } }
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = old) }
+        rule.onNodeWithTag("start").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(16f * 4) }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("24").fetchSemanticsNodes().isNotEmpty() }
+        tap("Save changes")
+        val s = vm.sessions.single()
+        assertEquals(ms(5, 16, 0), s.epochMs)
+        assertEquals("the length is kept", 90 * 60_000L, s.endMs!! - s.epochMs)
+        assertEquals(24.0, s.windKn, 1e-9); assertEquals("model", s.windSource)
+        assertNull(s.stationKn); assertNull(s.stationId); assertEquals(24.0, s.modelKn!!, 1e-9)
+    }
+
+    @Test fun `your own reading is not replaced when the time moves`() {
+        val mine = old.copy(windSource = "manual", windDetail = "", windKn = 21.0)
+        Store(app.filesDir).saveSessions(listOf(mine))
+        val vm = vm { a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 24.0, 31.0, 210.0) } }
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = mine) }
+        rule.onNodeWithTag("start").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(16f * 4) }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Forecast for those hours", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        tap("Save changes")
+        assertEquals(21.0, vm.sessions.single().windKn, 1e-9)
+        assertEquals("manual", vm.sessions.single().windSource)
+    }
+
+    @Test fun `a session on a deleted kite can still be changed`() {
+        val s = old.copy(kiteId = "gone")
+        Store(app.filesDir).saveSessions(listOf(s))
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = s) }
+        tap("Over"); tap("Save changes")
+        assertEquals(listOf(s.copy(power = 2)), vm.sessions)
+    }
+
+    @Test fun `an old session with no end time keeps none until a length is set`() {
+        val s = old.copy(endMs = null)
+        Store(app.filesDir).saveSessions(listOf(s))
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = s) }
+        rule.onNodeWithText("not set").performScrollTo().assertIsDisplayed()
+        tap("Save changes")
+        assertEquals(listOf(s), vm.sessions)
+    }
+
+    @Test fun `deleting asks first`() {
+        Store(app.filesDir).saveSessions(listOf(old))
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = old) }
+        tap("Delete session")
+        rule.onNodeWithText("Delete this session?").assertIsDisplayed()
+        assertEquals(1, vm.sessions.size)
+        rule.onNodeWithText("Keep it").performClick()
+        assertEquals(1, vm.sessions.size)
+        tap("Delete session")
+        rule.onNodeWithText("Delete").performClick()
+        assertEquals(0, vm.sessions.size)
+    }
+
+    @Test fun `tapping a session in the list opens it`() {
+        Store(app.filesDir).saveSessions(listOf(old))
+        val vm = vm()
+        var opened: String? = null
+        rule.setContent { SessionsScreen(vm, onLog = {}, onEdit = { opened = it }) }
+        rule.onNodeWithText("Beach", substring = true).performClick()
+        assertEquals("a", opened)
+    }
+
+    @Test fun `throwing away a running session asks first`() {
+        Store(app.filesDir).saveActive(ActiveSession(System.currentTimeMillis() - 85 * 60_000L, "s1", "Beach"))
+        val vm = vm()
+        rule.setContent { SessionsScreen(vm, onLog = {}) }
+        rule.onNodeWithText("Discard").performClick()
+        rule.onNodeWithText("Discard this session?").assertIsDisplayed()
+        assertTrue(vm.active != null)
+        rule.onNodeWithText("Keep it").performClick()
+        assertTrue(vm.active != null)
+        rule.onNodeWithText("Discard").performClick()
+        rule.onNodeWithText("Discard it").performClick()
+        assertNull(vm.active)
+    }
+
+    @Test fun `what was filled in survives turning the phone`() {
+        val vm = vm()
+        val turn = StateRestorationTester(rule)
+        turn.setContent { LogSessionScreen(vm, null, onClose = {}) }
+        tap("9 m"); tap("Over")
+        rule.onAllNodesWithContentDescription("More").onFirst().performScrollTo().performClick()
+        rule.onNode(hasSetTextAction() and hasText("Notes", substring = true)).performScrollTo().performTextInput("flat")
+        turn.emulateSavedInstanceStateRestore()
+        rule.onNodeWithText("flat").performScrollTo().assertIsDisplayed()
+        tap("Save session")
+        val s = vm.sessions.single()
+        assertEquals("k9", s.kiteId); assertEquals(2, s.power); assertEquals(18.0, s.windKn, 1e-9); assertEquals("flat", s.notes)
+    }
+
+    @Test fun `changing the spot keeps the kite, the feel and the notes`() {
+        val vm = vm()
+        var at by mutableStateOf<Spot?>(null)
+        rule.setContent { LogSessionScreen(vm, at, onClose = {}, onPickSpot = {}) }
+        tap("9 m"); tap("Over")
+        at = spot
+        rule.waitForIdle()
+        rule.onNodeWithText("9 m").performScrollTo().assertIsSelected()
+        rule.onNodeWithText("Beach").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun `a day before the forecast begins gets its wind from the past`() {
+        val vm = vm { a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 22.0, 28.0, 200.0) } }
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}) }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("22").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(asked > 0)
+    }
+
+    @Test fun `when no wind is found it says so instead of looking for ever`() {
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}) }
+        rule.waitUntil(8_000) { rule.onAllNodesWithText("No wind found for that time", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun `any day can be chosen`() {
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, null, onClose = {}) }
+        tap("Other day")
+        rule.onNodeWithText("Use this day").assertIsDisplayed()
+    }
+
+    @Test fun `the start button and the empty list can be read aloud`() {
+        val vm = vm()
+        rule.setContent { SessionsScreen(vm, onLog = {}) }
+        rule.onNodeWithContentDescription("Start session").assertIsDisplayed()
+        rule.onNodeWithText("No sessions yet").assertIsDisplayed()
+        // An empty list drawn over the text hides it from a screen reader.
+        assertEquals(0, rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).fetchSemanticsNodes().size)
+    }
+}

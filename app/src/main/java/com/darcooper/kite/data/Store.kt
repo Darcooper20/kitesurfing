@@ -9,7 +9,17 @@ import com.darcooper.kite.domain.keepOutlook
 import com.darcooper.kite.domain.snapshotOf
 import java.io.File
 
-/** Everything the app remembers, kept as small JSON files in the app's private folder. */
+/** A file that could not be read. [recovered]: the copy before it was there to go back to. */
+@kotlinx.serialization.Serializable
+data class StoreProblem(val file: String, val recovered: Boolean)
+
+/**
+ * Everything the app remembers, kept as small JSON files in the app's private folder.
+ *
+ * What the user typed in ([PRECIOUS]) cannot be downloaded again, so each of those files keeps
+ * the version before it as "name.last". A file that cannot be read is set aside as
+ * "name.damaged-1", never overwritten, and the version before it is used.
+ */
 class Store(private val dir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
@@ -35,7 +45,8 @@ class Store(private val dir: File) {
     /** The session in progress, kept on disk so it survives the app being closed on the beach. */
     fun loadActive(): ActiveSession? = readOne("active.json", ActiveSession.serializer())
     fun saveActive(v: ActiveSession?) {
-        if (v == null) File(dir, "active.json").delete() else writeOne("active.json", ActiveSession.serializer(), v)
+        if (v != null) return writeOne("active.json", ActiveSession.serializer(), v)
+        synchronized(fileLock) { File(dir, "active.json").delete(); File(dir, "active.json.last").delete() }
     }
 
     fun loadSettings(): Settings = readOne("settings.json", Settings.serializer()) ?: Settings()
@@ -83,7 +94,16 @@ class Store(private val dir: File) {
 
     /** Keys of the rideable windows already notified, so each is announced once. */
     fun loadAlerted(): Set<String> = read("alerted.json", String.serializer()).toSet()
-    fun saveAlerted(v: Set<String>) = write("alerted.json", String.serializer(), v.toList().takeLast(200))
+
+    /** Reads and saves in one step: the two background checks can finish at the same moment. */
+    fun addAlerted(keys: Set<String>) = synchronized(fileLock) {
+        write("alerted.json", String.serializer(), (loadAlerted() + keys).toList().takeLast(200))
+    }
+
+    /** Files that could not be read since this was last asked, whoever met them. Each is told once. */
+    fun problems(): List<StoreProblem> = synchronized(fileLock) {
+        read(PROBLEMS, StoreProblem.serializer()).also { File(dir, PROBLEMS).delete() }
+    }
 
     /** Lines shown by the home screen widget. */
     fun loadWidget(): List<String> = read("widget.json", String.serializer())
@@ -125,31 +145,50 @@ class Store(private val dir: File) {
     private companion object {
         /** The app and its background check both keep forecasts; one at a time, so neither undoes the other. */
         val keptLock = Any()
+
+        /** One file operation at a time. The background checks run in the app's own process, so this covers them. */
+        val fileLock = Any()
+
+        const val PROBLEMS = "problems.json"
+
+        /** Files that hold what the user entered. The rest are downloads and notes the app can make again. */
+        val PRECIOUS = setOf(
+            "spots_user.json", "spots_osm.json", "markers.json", "kites.json", "sessions.json", "favourites.json", "settings.json", "active.json",
+        )
     }
 
-    private fun <T> readOne(name: String, s: kotlinx.serialization.KSerializer<T>, j: Json = json): T? {
+    private fun <T> read(name: String, s: kotlinx.serialization.KSerializer<T>): List<T> = readOne(name, ListSerializer(s)) ?: emptyList()
+    private fun <T> write(name: String, s: kotlinx.serialization.KSerializer<T>, v: List<T>) = writeOne(name, ListSerializer(s), v)
+
+    private fun <T> readOne(name: String, s: kotlinx.serialization.KSerializer<T>, j: Json = json): T? = synchronized(fileLock) {
+        fun parse(f: File): T? = runCatching { j.decodeFromString(s, f.readText()) }.getOrNull()
         val f = File(dir, name)
-        if (!f.exists()) return null
-        return runCatching { j.decodeFromString(s, f.readText()) }.getOrNull()
+        if (name !in PRECIOUS) return if (f.exists()) parse(f) else null
+        val last = File(dir, "$name.last")
+        if (!f.exists() && !last.exists()) return null
+        if (f.exists()) {
+            parse(f)?.let { return it }
+            f.renameTo(generateSequence(1) { it + 1 }.map { File(dir, "$name.damaged-$it") }.first { !it.exists() })
+        }
+        val before = parse(last)
+        // Put it back in place, or the next save would keep nothing behind it.
+        if (before != null) runCatching { last.copyTo(f, overwrite = true) }
+        runCatching { write(PROBLEMS, StoreProblem.serializer(), read(PROBLEMS, StoreProblem.serializer()) + StoreProblem(name, before != null)) }
+        before
     }
 
-    private fun <T> writeOne(name: String, s: kotlinx.serialization.KSerializer<T>, v: T, j: Json = json) {
-        val tmp = File(dir, "$name.tmp")
-        tmp.writeText(j.encodeToString(s, v))
-        tmp.renameTo(File(dir, name))
-    }
-
-    private fun <T> read(name: String, s: kotlinx.serialization.KSerializer<T>): List<T> {
+    /** Throws when the file cannot be saved, for example when the phone is full. What was there before is then still there. */
+    private fun <T> writeOne(name: String, s: kotlinx.serialization.KSerializer<T>, v: T, j: Json = json) = synchronized(fileLock) {
         val f = File(dir, name)
-        if (!f.exists()) return emptyList()
-        return runCatching { json.decodeFromString(ListSerializer(s), f.readText()) }.getOrDefault(emptyList())
-    }
-
-    private fun <T> write(name: String, s: kotlinx.serialization.KSerializer<T>, v: List<T>) {
-        // Write to a temp file then rename, so a crash mid-write cannot corrupt the log.
+        // Write beside it, then swap: a crash part way leaves the old file whole.
         val tmp = File(dir, "$name.tmp")
-        tmp.writeText(json.encodeToString(ListSerializer(s), v))
-        tmp.renameTo(File(dir, name))
+        java.io.FileOutputStream(tmp).use {
+            it.write(j.encodeToString(s, v).toByteArray())
+            // Without this the swap can reach the storage before the words do, and a flat battery leaves a file of zeros.
+            if (name in PRECIOUS) it.fd.sync()
+        }
+        if (name in PRECIOUS && f.exists()) f.renameTo(File(dir, "$name.last"))
+        if (!tmp.renameTo(f)) throw java.io.IOException("Could not save $name")
     }
 }
 

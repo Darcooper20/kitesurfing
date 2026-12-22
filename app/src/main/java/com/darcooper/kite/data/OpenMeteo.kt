@@ -35,12 +35,10 @@ object OpenMeteo {
             "&hourly=sea_surface_temperature,sea_level_height_msl,wave_height" +
             "&timezone=auto&past_days=$PAST_DAYS&forecast_days=$MARINE_DAYS"
 
-    suspend fun fetch(lat: Double, lon: Double): SpotConditions = withContext(Dispatchers.IO) {
-        val forecast = parseForecast(httpGet(forecastUrl(lat, lon)))
-        // Marine data is missing for some inland or enclosed water; the wind is still useful.
-        val marine = runCatching { parseMarine(httpGet(marineUrl(lat, lon))) }.getOrNull()
-        SpotConditions(forecast, marine, System.currentTimeMillis())
-    }
+    suspend fun fetchWind(lat: Double, lon: Double): Forecast = withContext(Dispatchers.IO) { parseForecast(httpGet(forecastUrl(lat, lon))) }
+
+    /** Water temperature, waves and sea level. Inland the answer is empty values, not an error. */
+    suspend fun fetchSea(lat: Double, lon: Double): Marine = withContext(Dispatchers.IO) { parseMarine(httpGet(marineUrl(lat, lon))) }
 
     /** Most locations to ask for in one current-wind request. */
     const val MAX_BATCH = 40
@@ -203,6 +201,28 @@ object OpenMeteo {
                 if (times[i] > nowSec) null else com.darcooper.kite.domain.WindSample(times[i], v, null, dir.getOrNull(i))
             }
         }.filterValues { it.isNotEmpty() }
+    }
+
+    /** How far back past hours can be asked for. The server refused 103 days and served 93 when tried in December 2026. */
+    const val PAST_LIMIT_DAYS = 90
+
+    private fun utcDay(ms: Long) = java.time.Instant.ofEpochMilli(ms).atOffset(java.time.ZoneOffset.UTC).toLocalDate()
+    private fun utcSec(t: String) = java.time.LocalDateTime.parse(t).toEpochSecond(java.time.ZoneOffset.UTC)
+
+    fun pastWindUrl(lat: Double, lon: Double, startMs: Long, endMs: Long): String =
+        "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m" +
+            "&wind_speed_unit=kn&timezone=GMT&start_date=${utcDay(startMs - 3_600_000)}&end_date=${utcDay(endMs + 3_600_000)}"
+
+    /** What the best-match model says for hours gone by, for a session logged days later. */
+    suspend fun fetchPastWind(lat: Double, lon: Double, startMs: Long, endMs: Long): List<com.darcooper.kite.domain.WindSample> =
+        withContext(Dispatchers.IO) { parsePastWind(httpGet(pastWindUrl(lat, lon, startMs, endMs))) }
+
+    fun parsePastWind(body: String): List<com.darcooper.kite.domain.WindSample> {
+        val h = parseRoot(body)["hourly"]!!.jsonObject
+        val kn = best(h, "wind_speed_10m"); val gust = best(h, "wind_gusts_10m"); val dir = best(h, "wind_direction_10m")
+        return strings(h, "time").mapIndexedNotNull { i, t ->
+            kn.getOrNull(i)?.let { com.darcooper.kite.domain.WindSample(utcSec(t), it, gust.getOrNull(i), dir.getOrNull(i)) }
+        }
     }
 
     fun seaLevelUrl(points: List<Pair<Double, Double>>, days: Int): String =
