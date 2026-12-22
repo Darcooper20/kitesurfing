@@ -120,7 +120,7 @@ private const val WORTH_SAYING_KN = 3.0
 const val STORM_CLEAR_H = 2
 
 /** An hour counts as light when this many minutes of it are. */
-private const val MIN_LIGHT_MIN = 30
+const val MIN_LIGHT_MIN = 30
 
 /** The end of the hour that starts at [isoLocal], or the minute the sun sets in it: "17:00", "20:42". */
 private fun endOf(isoLocal: String, lightMin: Int): String =

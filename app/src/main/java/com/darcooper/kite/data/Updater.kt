@@ -40,10 +40,8 @@ object Updater {
     fun installedCode(ctx: Context): Long =
         androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(ctx.packageManager.getPackageInfo(ctx.packageName, 0))
 
-    suspend fun check(): UpdateInfo = withContext(Dispatchers.IO) {
-        // The time on the end stops a stale cached copy being served.
-        parse(httpGet(BASE + "version.json?t=" + System.currentTimeMillis() / 60_000, 15_000))
-    }
+    /** The newest build there is. GitHub can hand out a copy up to five minutes old, whatever is added to the address. */
+    suspend fun check(base: String = BASE): UpdateInfo = withContext(Dispatchers.IO) { parse(httpGet(base + "version.json", 15_000)) }
 
     fun sha256(f: File): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -51,13 +49,18 @@ object Updater {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    /** Downloads the newest build there is. [known] can be from days ago, and a newer build replaces the file it was about. */
+    suspend fun fetchNewest(ctx: Context, known: UpdateInfo, base: String = BASE, onProgress: (Int) -> Unit): Pair<UpdateInfo, File> =
+        // The one just read first: a build published again under the same number has another checksum. It can also be an old copy, so the higher number counts.
+        listOfNotNull(runCatching { check(base) }.getOrNull(), known).maxBy { it.versionCode }.let { it to download(ctx, it, base, onProgress) }
+
     /** Downloads the build, checks it against the published checksum and returns the file. */
-    suspend fun download(ctx: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
+    suspend fun download(ctx: Context, info: UpdateInfo, base: String = BASE, onProgress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val out = File(dir, "kite-${info.versionCode}.apk")
-        Net.check(URL(BASE + info.apk).host)
-        val c = URL(BASE + info.apk).openConnection() as HttpURLConnection
+        Net.check(URL(base + info.apk).host)
+        val c = URL(base + info.apk).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 20_000; c.readTimeout = 30_000
             c.setRequestProperty("User-Agent", "KiteApp/0.1 (Android)")
@@ -77,7 +80,7 @@ object Updater {
         } finally { c.disconnect() }
         if (info.sha256.isNotBlank() && !sha256(out).equals(info.sha256, ignoreCase = true)) {
             out.delete()
-            error("The download did not match its checksum, so it was discarded. Try again.")
+            error("The download did not match its checksum, so it was discarded. That happens when a version has only just come out: try again in five minutes.")
         }
         out
     }

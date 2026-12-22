@@ -135,6 +135,8 @@ data class Forecast(
     val isDay: List<Int?> = emptyList(),
     /** Forecast rain in millimetres for each hour. */
     val rainMm: List<Double?> = emptyList(),
+    /** The time zone of the place, such as "Australia/Melbourne". Empty in forecasts saved by older versions. */
+    val zone: String = "",
 )
 
 /**

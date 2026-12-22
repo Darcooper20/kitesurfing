@@ -90,7 +90,8 @@ fun KitesScreen(vm: MainViewModel) {
         Text(
             "Bars show the usable range, the black tick is the ideal wind, and each dot is a logged session " +
                 "(blue underpowered, green ideal, red overpowered). With 3 or more sessions spread over at least 3 kn " +
-                "a line is fitted; before that the range is just the span of sessions that felt fine. The ± figure is " +
+                "a line is fitted; before that the range is just the span of sessions that felt fine. A limit that no session has " +
+                "felt yet is drawn at most ${com.darcooper.kite.domain.EDGE_KN.roundToInt()} kn past the wind you have ridden. The ± figure is " +
                 "the statistical error on the ideal wind and shrinks as sessions agree. Pick a spot to see a kite's range " +
                 "from sessions there alone, once it has 3; spot pages and ride suggestions use that range automatically. Ranges are always in knots. It will shift " +
                 "as you log more, and it is only as accurate as the wind numbers you record.",
@@ -160,7 +161,7 @@ private fun EditKiteDialog(vm: MainViewModel, kite: Kite, onClose: () -> Unit) {
     val made = kite.name == label || kite.name.startsWith("$label ")
     var size by rememberSaveable { mutableStateOf(label.removeSuffix(" m")) }
     var name by rememberSaveable { mutableStateOf(if (made) kite.name.removePrefix(label).trim() else kite.name) }
-    var sure by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
     val v = kiteSize(size)
     AlertDialog(
         onDismissRequest = onClose, properties = FORM_DIALOG,
@@ -168,18 +169,7 @@ private fun EditKiteDialog(vm: MainViewModel, kite: Kite, onClose: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 KiteFields(size, { size = it }, name, { name = it })
-                // There is no way back, so one tap is not enough.
-                TextButton(onClick = { if (sure) { vm.deleteKite(kite.id); onClose() } else sure = true }) {
-                    Text(if (sure) "Tap again to delete this kite" else "Delete kite", color = MaterialTheme.colorScheme.error)
-                }
-                if (sure) Text(
-                    when (val n = vm.sessions.count { it.kiteId == kite.id }) {
-                        0 -> "It has no sessions."
-                        1 -> "Its session stays in the list, but what the app learned from it goes. Adding the kite again does not bring it back."
-                        else -> "Its $n sessions stay in the list, but the wind range learned from them goes. Adding the kite again does not bring it back."
-                    },
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                TextButton(onClick = { deleting = true }) { Text("Delete kite", color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
@@ -189,6 +179,15 @@ private fun EditKiteDialog(vm: MainViewModel, kite: Kite, onClose: () -> Unit) {
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
+    if (deleting) ConfirmDialog(
+        "Delete this kite?",
+        when (val n = vm.sessions.count { it.kiteId == kite.id }) {
+            0 -> "It has no sessions."
+            1 -> "Its session stays in the list, but what the app learned from it goes. Adding the kite again does not bring it back."
+            else -> "Its $n sessions stay in the list, but the wind range learned from them goes. Adding the kite again does not bring it back."
+        },
+        yes = "Delete it", onYes = { vm.deleteKite(kite.id); onClose() }, onNo = { deleting = false },
     )
 }
 

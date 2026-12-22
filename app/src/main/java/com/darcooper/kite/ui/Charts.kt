@@ -340,7 +340,9 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
 @Composable
 fun TideChart(data: SpotConditions, nowMs: Long = System.currentTimeMillis(), modifier: Modifier = Modifier) {
     val m = data.marine ?: return
-    val start = indexForEpoch(m.times, data.forecast.utcOffsetSec, nowMs).coerceAtLeast(0)
+    val start = indexForEpoch(m.times, data.forecast.utcOffsetSec, nowMs)
+    // An old series that ended before now has nothing to say about the hours to come.
+    if (start < 0) return
     val end = minOf(m.times.size - 1, start + 48)
     val pts = (start..end).mapNotNull { i -> m.seaLevelM.getOrNull(i)?.let { i to it } }
     if (pts.size < 4) return

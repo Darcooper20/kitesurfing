@@ -419,9 +419,12 @@ class DirectionsUiTest {
         vm.conditions[own.id] = LoadState.Ready(conditions(225.0)); vm.setObservationsForTest(own.id, emptyList())
         page = own.id; rule.waitForIdle()
         openEditor()
-        rule.onNodeWithText("Delete spot").performScrollTo().performClick(); rule.waitForIdle()
-        assertTrue("one tap is not enough", vm.spots.any { it.id == own.id })
-        rule.onNodeWithText("Tap again to delete this spot").performScrollTo().performClick(); rule.waitForIdle()
+        rule.onNodeWithText("Delete spot").performScrollTo()
+        val delete = rule.onNodeWithText("Delete spot").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+        rule.runOnUiThread { delete(); delete() }; rule.waitForIdle()
+        assertTrue("a double tap is not enough", vm.spots.any { it.id == own.id })
+        rule.onNodeWithText("Delete this spot?").assertIsDisplayed()
+        rule.onNodeWithText("Delete it").performClick(); rule.waitForIdle()
         assertTrue(vm.spots.none { it.id == own.id })
     }
 }

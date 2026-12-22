@@ -120,7 +120,7 @@ fun SettingsScreen(
         SectionCard("Rideable wind") {
             val range = vm.rideRange
             Text(
-                if (range.learned) "Using ${range.lowKn.roundToInt()} to ${range.highKn.roundToInt()} kn, learned from your kites. The slider below applies only until kites have ranges."
+                if (range.learned) "Using ${range.lowKn.roundToInt()} to ${range.highKn.roundToInt()} kn, learned from your sessions. A limit that no session has felt yet stays where the slider puts it. A spot with ${com.darcooper.kite.domain.MIN_FIT_SESSIONS} sessions on a kite goes by what worked there."
                 else "No kite has a fitted range yet (that takes ${com.darcooper.kite.domain.MIN_FIT_SESSIONS} sessions across 3 kn or more of wind), so ranking and alerts use this range, widened to any wind a logged session has shown to work.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -188,7 +188,10 @@ fun SettingsScreen(
             title = { Text(if (n > 0) "Add $n spots?" else "Nothing new") },
             text = { Text(summary + (if (n > 0) "\n\nOnly import data you are allowed to use. Each spot is marked approximate: check the pin and set the beach direction before relying on it." else "")) },
             confirmButton = {
-                TextButton(enabled = n > 0, onClick = { vm.importStatus = "Imported ${vm.importPoints(fresh, "a file")} spots."; pendingSpots = null }) { Text("Add") }
+                TextButton(enabled = n > 0, onClick = {
+                    // Taken before it is used: a second tap can come before the screen has drawn itself again.
+                    if (pendingSpots != null) { pendingSpots = null; vm.importStatus = "Imported ${vm.importPoints(fresh, "a file")} spots." }
+                }) { Text("Add") }
             },
             dismissButton = { TextButton(onClick = { pendingSpots = null }) { Text("Cancel") } },
         )

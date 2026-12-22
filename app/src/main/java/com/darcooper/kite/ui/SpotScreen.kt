@@ -72,9 +72,11 @@ import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.compassNames
 import com.darcooper.kite.domain.compassToDeg
 import com.darcooper.kite.domain.indexForEpoch
+import com.darcooper.kite.domain.STORM_CLEAR_H
+import com.darcooper.kite.domain.aheadWords
+import com.darcooper.kite.domain.clockChange
 import com.darcooper.kite.domain.dayLabel
-import com.darcooper.kite.domain.hourOf
-import com.darcooper.kite.domain.knTo
+import com.darcooper.kite.domain.hoursKnown
 import com.darcooper.kite.domain.RideAnswer
 import com.darcooper.kite.domain.RideState
 import com.darcooper.kite.domain.rideAnswer
@@ -169,6 +171,8 @@ fun SpotScreen(
                             action = "Retry", onAction = { vm.loadConditions(spot, force = true) },
                         )
                     }
+                    val age = vm.nowMs - state.data.fetchedAtMs
+                    if (state.offline == "Refreshing…" && age > SAY_AGE_MS) Banner("This forecast was loaded ${fmtAge(age)}. A newer one is loading.")
                     // From the answer down to the details: can I ride, what the wind does, when, with what, and only then how good the forecast is.
                     val rides = rides(vm, spot, state.data)
                     Hero(vm, spot, state, rides)
@@ -205,6 +209,7 @@ fun SpotScreen(
                         ForecastGrid(spot, state.data, vm.primaryModel, vm.nowMs)
                         Text("Hourly for 3 days, then every 3 hours. Empty cells are past that model's range.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        ClockNote(f, vm.nowMs, f.times.size - nowIdx)
                     }
                     val table = vm.tides[spot.id]
                     if (table != null) {
@@ -216,7 +221,7 @@ fun SpotScreen(
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    } else if (state.data.marine != null) {
+                    } else if (state.data.marine?.let { indexForEpoch(it.times, f.utcOffsetSec, vm.nowMs) >= 0 } == true) {
                         SectionCard("Tide, next 48 h", trailing = "m above mean sea level") {
                             TideChart(state.data, vm.nowMs)
                             Text(
@@ -246,6 +251,12 @@ fun SpotScreen(
     }
 }
 
+/** Says when the clocks change within the next [hours], because the forecast is told on today's clock throughout. */
+@Composable
+private fun ClockNote(f: com.darcooper.kite.data.Forecast, nowMs: Long, hours: Int) {
+    clockChange(f.zone, nowMs, nowMs + hours * 3_600_000L)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+}
+
 /** What is still a guess about a spot, in one notice, with the buttons that settle it. Nothing once it is all set. */
 @Composable
 private fun SetUpNotice(spot: Spot, onMove: () -> Unit, onSetBearing: () -> Unit) {
@@ -259,11 +270,17 @@ private fun SetUpNotice(spot: Spot, onMove: () -> Unit, onSetBearing: () -> Unit
     }
 }
 
+/** A forecast older than this says so while a newer one loads. */
+private const val SAY_AGE_MS = 2 * 3_600_000L
+
 /** Hours ahead that the answer at the top and the list of windows look at. */
 private const val AHEAD_H = 120
 
 /** What the chosen forecast says about riding here, worked out once so that the answer and the list below it cannot disagree. */
-private class Rides(val now: Int, val model: com.darcooper.kite.data.ModelSeries, val outlook: Brief, val windows: List<com.darcooper.kite.domain.RideWindow>, val answer: RideAnswer)
+private class Rides(
+    val now: Int, val model: com.darcooper.kite.data.ModelSeries, val outlook: Brief, val range: com.darcooper.kite.domain.RideRange,
+    val windows: List<com.darcooper.kite.domain.RideWindow>, val answer: RideAnswer,
+)
 
 @Composable
 private fun rides(vm: MainViewModel, spot: Spot, data: SpotConditions): Rides? {
@@ -271,14 +288,14 @@ private fun rides(vm: MainViewModel, spot: Spot, data: SpotConditions): Rides? {
     val model = f.models.firstOrNull { it.model == vm.primaryModel } ?: f.models.firstOrNull() ?: return null
     val now = indexForEpoch(f.times, f.utcOffsetSec, vm.nowMs)
     if (now < 0) return null
-    val range = vm.rideRange; val kites = vm.kites; val sessions = vm.sessions; val unit = Units.speed; val minHours = vm.settings.minHours
+    val range = vm.rangeAt(spot.id); val kites = vm.kites; val sessions = vm.sessions; val unit = Units.speed; val minHours = vm.settings.minHours
     val nowMs = vm.nowMs
     return remember(data, spot, model, nowMs, range, kites, sessions, unit, minHours) {
         // Sea level by forecast hour. The marine forecast is shorter, so later hours have none and are not ruled out.
         val levels = data.marine?.let { m -> val byTime = m.times.zip(m.seaLevelM).toMap(); f.times.map { byTime[it] } } ?: emptyList()
         val b = Brief(f.times, f.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, seaLevelM = levels)
         val wins = rideWindows(spot, b, range, firstHour(spot, b, nowMs), now + AHEAD_H, minHours)
-        Rides(now, model, b, wins, rideAnswer(spot, b, nowMs, wins, range, unit, minHours, AHEAD_H) { kn, peak ->
+        Rides(now, model, b, range, wins, rideAnswer(spot, b, nowMs, wins, range, unit, minHours, AHEAD_H) { kn, peak ->
             kiteFor(kites, sessions, kn, peak, spot.id)?.name
         })
     }
@@ -289,7 +306,7 @@ private fun measuredOtherwise(vm: MainViewModel, spot: Spot, r: Rides): String? 
     val obs = vm.observations[spot.id] ?: return null
     val riding = r.answer.state == RideState.NOW
     // Storms and the tide come from the forecast, so they only count against a reading that would otherwise say go.
-    val v = com.darcooper.kite.domain.onNowVerdict(spot, obs, vm.rideRange, vm.sessions, vm.nowMs / 1000, if (riding) null else r.outlook, Units.speed)
+    val v = com.darcooper.kite.domain.onNowVerdict(spot, obs, r.range, vm.sessions, vm.nowMs / 1000, if (riding) null else r.outlook, Units.speed)
     return when {
         riding && v.kind == com.darcooper.kite.domain.NowKind.OFF -> "But measured: ${v.finding}."
         !riding && v.kind == com.darcooper.kite.domain.NowKind.ON -> "But measured: ${v.finding}. That is in your range."
@@ -371,9 +388,9 @@ private fun Hero(vm: MainViewModel, spot: Spot, state: LoadState.Ready, rides: R
             StatTile("Water", fmtTemp(m?.seaTempC?.getOrNull(mi)), "°${Units.temp}", Modifier.weight(1f))
             StatTile("Waves", fmtOne(m?.waveHeightM?.getOrNull(mi)), "m", Modifier.weight(1f))
         }
-        if (state.seaLoading && m == null) {
+        if (state.seaLoading && mi < 0) {
             Text("Water, waves and tide are loading.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else if (data.seaFailed && m == null) {
+        } else if (data.seaFailed && mi < 0) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Water, waves and tide did not load.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 androidx.compose.material3.TextButton(onClick = { vm.loadConditions(spot) }) { Text("Try again") }
@@ -446,9 +463,9 @@ fun Measured(vm: MainViewModel, spot: Spot, data: SpotConditions) {
         val diff = if (forecastKn != null && near.windKn != null) near.windKn - forecastKn else null
         Text(
             (diff?.let {
-                val d = knTo(kotlin.math.abs(it), Units.speed).roundToInt()
-                if (d <= 2) "The nearest station matches the forecast. "
-                else "The nearest station reads $d ${Units.speed} ${if (it > 0) "above" else "below"} the forecast. "
+                // Decided in knots: two metres a second is four knots.
+                if (kotlin.math.abs(it) < 2.5) "The nearest station matches the forecast. "
+                else "The nearest station reads ${fmtKn(kotlin.math.abs(it))} ${Units.speed} ${if (it > 0) "above" else "below"} the forecast. "
             } ?: "") + stationCaveat(near.stationId) +
                 (com.darcooper.kite.domain.spotOffset(vm.sessions, spot.id, com.darcooper.kite.domain.stationRef(near.stationId))?.let {
                     " Your own readings here have run ${fmtOne(kotlin.math.abs(it.offsetKn))} kn ${if (it.offsetKn >= 0) "above" else "below"} the station over ${it.sessions} sessions" +
@@ -487,7 +504,7 @@ fun ActualVsForecastCard(vm: MainViewModel, spot: Spot, data: SpotConditions, no
     val marks = remember(line, actual, startSec, endSec, nowSec) { directionMarks(line, actual, startSec, endSec, nowSec, f.utcOffsetSec) }
     var selected by remember(spot.id, days, model.model) { mutableStateOf<Long?>(null) }
     val readout = selected?.let { readoutAt(line, actual, it) }
-    val range = vm.rideRange
+    val range = vm.rangeAt(spot.id)
     SectionCard("Wind: forecast and actual", trailing = model.model.label) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(1 to "1-Day", 3 to "3-Day", 5 to "5-Day").forEach { (d, label) -> FilterChip(days == d, { days = d }, { Text(label) }) }
@@ -609,30 +626,29 @@ fun ModelCheckCard(vm: MainViewModel, spot: Spot) {
 private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: Rides) {
     val f = data.forecast
     val model = rides.model
-    val range = vm.rideRange
-    val tideChecked = spot.minTideM != null && rides.outlook.seaLevelM.any { it != null }
+    val range = rides.range
+    val tideChecked = spot.minTideM != null && rides.outlook.seaLevelM.drop(rides.now).any { it != null }
     val wins = rides.windows.take(4)
     val list = spot.dirMask?.takeIf { it and ALL_SECTORS != 0 }
     SectionCard("When to ride", trailing = "${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed}") {
         if (wins.isEmpty()) {
-            Text("No rideable window in the next 5 days on ${model.model.label}.")
+            Text("No rideable window in ${aheadWords(hoursKnown(rides.outlook, rides.now, AHEAD_H))} on ${model.model.label}.")
         }
         wins.forEach { w ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 WindBadge(w.avgKn, w.avgDir, 40.dp)
                 Column(Modifier.weight(1f)) {
-                    Text("${dayLabel(f.times[w.start])}, %02d:00 to %02d:00".format(hourOf(f.times[w.start]), (hourOf(f.times[w.end]) + 1) % 24),
-                        fontWeight = FontWeight.SemiBold)
-                    val kite = rankKites(vm.kites, vm.sessions, w.avgKn, spotId = spot.id).firstOrNull { (it.score ?: 0) >= 50 }
-                    Text(listOfNotNull("${w.hours} h", w.avgDir?.let { compass(it) }, w.rainNote, w.stormNote, kite?.let { "take the ${it.kite.name}" }).joinToString(" · "),
+                    Text("${dayLabel(f.times[w.start])}, ${w.clock(f.times)}", fontWeight = FontWeight.SemiBold)
+                    val kite = kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)
+                    Text(listOfNotNull(w.windText(Units.speed), w.rainNote, w.stormNote, kite?.let { "take the ${it.name}" }).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 ScoreBar(w.score, Modifier.width(56.dp))
             }
         }
         Text(
-            (if (range.learned) "Range learned from your kites. " else "Range from Settings until a kite has $MIN_FIT_SESSIONS sessions across 3 kn or more of wind. ") +
-                "Daylight only, no thunderstorms, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) 
+            (if (range.learned) "Range learned from your sessions. " else "Range from Settings until a kite has $MIN_FIT_SESSIONS sessions across 3 kn or more of wind. ") +
+                "Daylight only, none within $STORM_CLEAR_H h before a thunderstorm, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) 
                 else if (spot.minTideM != null) (if (data.seaFailed) ", tide not checked (the sea data did not load)" else ", tide not checked (no sea level forecast here)") else "") + when {
                     list != null -> ", wind from ${maskText(list)} only."
                     spot.seaBearing != null -> ", no wind blowing out to sea."
@@ -640,6 +656,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
                 },
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        ClockNote(f, vm.nowMs, AHEAD_H)
     }
 }
 
@@ -769,13 +786,16 @@ private fun EditSpotDialog(
 
                 OutlinedTextField(notes, { notes = it }, label = { Text("Notes (hazards, rules, tide)") }, modifier = Modifier.fillMaxWidth())
                 if (vm.isUserEdited(spot.id)) {
-                    // There is no way back, so one tap is not enough.
-                    var sure by remember { mutableStateOf(false) }
                     val own = spot.id.startsWith("user-")
-                    TextButton(onClick = { if (sure) { vm.deleteSpot(spot.id); onDeleted() } else sure = true }) {
-                        Text(if (own) (if (sure) "Tap again to delete this spot" else "Delete spot") else if (sure) "Tap again to discard them" else "Discard my edits",
-                            color = MaterialTheme.colorScheme.error)
-                    }
+                    var asking by rememberSaveable { mutableStateOf(false) }
+                    TextButton(onClick = { asking = true }) { Text(if (own) "Delete spot" else "Discard my edits", color = MaterialTheme.colorScheme.error) }
+                    if (asking) ConfirmDialog(
+                        if (own) "Delete this spot?" else "Discard your edits?",
+                        if (own) "Its place, beach direction, wind directions, tide limit and notes go. Sessions logged here stay in the list."
+                        else "The spot goes back to the way it came: its name, place, beach direction, wind directions, tide limit and notes.",
+                        yes = if (own) "Delete it" else "Discard them", no = if (own) "Keep it" else "Keep them",
+                        onYes = { vm.deleteSpot(spot.id); onDeleted() }, onNo = { asking = false },
+                    )
                 }
             }
         },

@@ -42,10 +42,10 @@ class SpotPageTest {
     @get:Rule val rule = createComposeRule()
     private val app: Application = ApplicationProvider.getApplicationContext()
     private val zone = ZoneOffset.ofHours(11)
-    private val day = LocalDate.of(2026, 12, 22)
+    private var day = LocalDate.of(2026, 12, 22)
     private val beach = Spot("s1", "Beach", -38.0, 145.0, seaBearing = 225)
-    private val times = List(240) { day.atStartOfDay().plusHours(it.toLong()).toString().take(16) }
-    private val marine = Marine(times, List(240) { 19.0 }, List(240) { 0.2 }, List(240) { 0.5 })
+    private val times get() = List(240) { day.atStartOfDay().plusHours(it.toLong()).toString().take(16) }
+    private val marine get() = Marine(times, List(240) { 19.0 }, List(240) { 0.2 }, List(240) { 0.5 })
     private var now = 0L
 
     @Before fun clean() { app.filesDir.listFiles()?.forEach { it.delete() } }
@@ -54,15 +54,15 @@ class SpotPageTest {
     private fun show(
         hour: Int = 14, kn: Double = 20.0, dir: Double = 225.0, stormAt: Int? = null, spot: Spot = beach, sea: Marine? = marine,
         seaFailed: Boolean = false, seaFor: suspend (Spot) -> Marine = { throw IOException("timeout") }, station: Observation? = null,
-        sessions: List<Session> = emptyList(),
+        sessions: List<Session> = emptyList(), winds: List<Double?> = List(240) { kn }, loadedHoursAgo: Int = 0, refreshing: Boolean = false, zoneName: String = "",
     ): MainViewModel {
         now = day.atTime(hour, 10).toInstant(zone).toEpochMilli()
         Store(app.filesDir).run { saveKites(listOf(Kite("k9", "9 m", 9.0))); saveSessions(sessions) }
         val vm = MainViewModel(app, windFor = { throw IOException("offline") }, seaFor = seaFor, clock = { now })
         vm.conditions[spot.id] = LoadState.Ready(SpotConditions(
-            Forecast(times, zone.totalSeconds, List(240) { 20.0 }, listOf(ModelSeries(WindModel.BEST, List(240) { kn }, List(240) { kn * 1.2 }, List(240) { dir })),
-                isDay = List(240) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(240) { if (it == stormAt) 95 else 0 }),
-            sea, now, seaFailed))
+            Forecast(times, zone.totalSeconds, List(240) { 20.0 }, listOf(ModelSeries(WindModel.BEST, winds, winds.map { it?.times(1.2) }, List(240) { dir })),
+                isDay = List(240) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(240) { if (it == stormAt) 95 else 0 }, zone = zoneName),
+            sea, now - loadedHoursAgo * 3_600_000L, seaFailed), offline = if (refreshing) "Refreshing…" else null)
         vm.setObservationsForTest(spot.id, listOfNotNull(station))
         rule.setContent { SpotScreen(vm, spot, {}, {}) }
         rule.waitForIdle()
@@ -131,6 +131,68 @@ class SpotPageTest {
     @Test fun `a station that agrees is not mentioned up there`() {
         show(station = station(20.0))
         assertEquals(0, count("But measured"))
+    }
+
+    private fun session(spot: String, kn: Double, power: Int) = Session("$spot-$kn", (kn * 1000).toLong(), spot, spot, "k9", kn, null, 225, power)
+
+    @Test fun `the page goes by the wind that has worked here, not by what works elsewhere`() {
+        // Here this kite works from 12 to 18 kn, at another spot from 20 to 28.
+        show(kn = 23.0, sessions = listOf(session("s1", 12.0, -1), session("s1", 15.0, 0), session("s1", 18.0, 1),
+            session("x", 20.0, -1), session("x", 24.0, 0), session("x", 28.0, 1)))
+        rule.onNodeWithText("Now 23 kn, over your 12 to 18 kn.").assertIsDisplayed()
+        assertEquals("the list of windows", 1, count("When to ride")); assertEquals("its heading, the chart's band and the answer", 3, count("12 to 18 kn"))
+    }
+
+    @Test fun `a station is judged by the wind that has worked here too`() {
+        show(kn = 8.0, station = station(23.0), sessions = listOf(session("s1", 12.0, -1), session("s1", 15.0, 0), session("s1", 18.0, 1),
+            session("x", 20.0, -1), session("x", 24.0, 0), session("x", 28.0, 1)))
+        assertEquals("23 kn is too much here", 0, count("But measured"))
+    }
+
+    @Test fun `the list of windows ends at sunset and says the strongest wind`() {
+        show(winds = List(240) { if (it == 18) 27.0 else if (it < 24) 18.0 else 5.0 })
+        assertEquals(1, count("Tue 22 Dec, 14:00 to 20:43"))
+        assertEquals(1, count("19 kn SW, up to 27 kn"))
+    }
+
+    @Test fun `the list looks no further than the forecast does`() {
+        show(winds = List(240) { if (it < 24) 8.0 else null })
+        assertEquals(1, count("No rideable window in the next 10 h on"))
+    }
+
+    @Test fun `an old forecast on show while a new one loads says how old it is`() {
+        show(loadedHoursAgo = 20, refreshing = true)
+        rule.onNodeWithText("This forecast was loaded 20 h ago. A newer one is loading.").assertIsDisplayed()
+    }
+
+    @Test fun `one that is an hour old needs no such word`() {
+        show(loadedHoursAgo = 1, refreshing = true)
+        assertEquals(0, count("A newer one is loading"))
+    }
+
+    @Test fun `last week's tide is not drawn as the tide to come`() {
+        val old = List(216) { day.minusDays(10).atStartOfDay().plusHours(it.toLong()).toString().take(16) }
+        show(sea = Marine(old, List(216) { 19.0 }, List(216) { 0.2 }, List(216) { 0.5 }), seaFailed = true)
+        assertEquals(0, count("Tide, next 48 h"))
+        rule.onNodeWithText("Water, waves and tide did not load.").assertIsDisplayed()
+        rule.onNodeWithText("Try again").assertIsDisplayed()
+    }
+
+    @Test fun `a change of the clocks in the days ahead is said with each list of times it touches`() {
+        day = LocalDate.of(2027, 4, 1)
+        show(zoneName = "Australia/Melbourne")
+        assertEquals("the windows and the table", 2, count("The clocks go back 1 h on Sun 4 Apr. From then on, take 1 h off the times shown here."))
+    }
+
+    @Test fun `one that is a week away touches only the table`() {
+        day = LocalDate.of(2027, 3, 27)
+        show(zoneName = "Australia/Melbourne")
+        assertEquals(1, count("The clocks go back"))
+    }
+
+    @Test fun `with none ahead nothing is said about clocks`() {
+        show(zoneName = "Australia/Melbourne")
+        assertEquals(0, count("The clocks go"))
     }
 
     @Test fun `a tide limit that could not be checked is said`() {

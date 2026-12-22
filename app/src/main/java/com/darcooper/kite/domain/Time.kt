@@ -5,8 +5,10 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import kotlin.math.abs
 
 private val HOUR_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:00")
+private val DAY_FMT = DateTimeFormatter.ofPattern("EEE d MMM")
 
 /**
  * The clock to tell a time at a spot on, given how far the spot is from Greenwich. The phone's own
@@ -17,6 +19,16 @@ fun spotZone(utcOffsetSec: Int?, atMs: Long, phone: ZoneId = ZoneId.systemDefaul
     if (utcOffsetSec == null || phone.rules.getOffset(Instant.ofEpochMilli(atMs)).totalSeconds == utcOffsetSec) phone
     else ZoneOffset.ofTotalSeconds(utcOffsetSec)
 
+/** What to know when the clocks at [zone] change between two moments, or null when they do not. The forecast is told on one clock throughout. */
+fun clockChange(zone: String, fromMs: Long, toMs: Long): String? {
+    val next = runCatching { ZoneId.of(zone).rules }.getOrNull()?.nextTransition(Instant.ofEpochMilli(fromMs)) ?: return null
+    val min = next.duration.toMinutes()
+    if (min == 0L || next.instant.toEpochMilli() > toMs) return null
+    val by = if (min % 60 == 0L) "${abs(min) / 60} h" else "${abs(min)} min"
+    return "The clocks go ${if (min > 0) "forward" else "back"} $by on ${next.dateTimeBefore.format(DAY_FMT)}. " +
+        "From then on, ${if (min > 0) "add $by to" else "take $by off"} the times shown here."
+}
+
 /** Index of the hourly slot containing [epochMs] in a series of ISO local [times], or -1. */
 fun indexForEpoch(times: List<String>, utcOffsetSec: Int, epochMs: Long): Int {
     val local = LocalDateTime.ofEpochSecond(Math.floorDiv(epochMs, 1000L), 0, ZoneOffset.ofTotalSeconds(utcOffsetSec))
@@ -25,7 +37,7 @@ fun indexForEpoch(times: List<String>, utcOffsetSec: Int, epochMs: Long): Int {
 
 /** "Sat 5 Dec" from an ISO local time such as 2026-12-05T14:00. */
 fun dayLabel(isoLocal: String): String =
-    LocalDateTime.parse(isoLocal).format(DateTimeFormatter.ofPattern("EEE d MMM"))
+    LocalDateTime.parse(isoLocal).format(DAY_FMT)
 
 fun hourOf(isoLocal: String): Int = LocalDateTime.parse(isoLocal).hour
 

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -131,6 +132,7 @@ object OpenMeteo {
             rainMm = best(hourly, "precipitation"),
             weatherCode = best(hourly, "weather_code").map { it?.toInt() },
             isDay = best(hourly, "is_day").map { it?.toInt() },
+            zone = root["timezone"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         )
     }
 

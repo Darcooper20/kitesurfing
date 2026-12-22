@@ -178,6 +178,15 @@ class DomainTest {
         assertEquals(Spot.SOURCE_OSM, spots[1].source)
     }
 
+    @Test fun overpassRunningOutOfTimeIsAFailureNotAnEmptyBeach() {
+        // Overpass answers "200 OK" when a query times out and says so in a remark, with whatever it had found by then.
+        val late = """{"elements":[{"type":"node","id":1,"lat":-37.86,"lon":144.96}],"remark":"runtime error: Query timed out in \"query\" at line 1 after 26 seconds."}"""
+        val e = runCatching { Overpass.parse(late) }.exceptionOrNull()
+        assertTrue("$e", e != null && e.message!!.contains("ran out of time"))
+        assertTrue(runCatching { Overpass.parse("""{"elements":[],"remark":"runtime error: Query run out of memory using about 2048 MB of RAM."}""") }.isFailure)
+        assertEquals("a remark that is no error is let through", 0, Overpass.parse("""{"elements":[],"remark":"a note"}""").size)
+    }
+
     @Test fun userEditOverridesSeedSpot() {
         val seed = SeedSpots.all.first()
         val edited = seed.copy(lat = 1.0, approx = false, source = Spot.SOURCE_USER)

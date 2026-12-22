@@ -165,11 +165,13 @@ fun ActiveSessionCard(
 
 /** Asks before something is thrown away for good. */
 @Composable
-fun ConfirmDialog(title: String, text: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) {
+fun ConfirmDialog(title: String, text: String, yes: String, onYes: () -> Unit, onNo: () -> Unit, no: String = "Keep it") {
+    // A second tap can come before the dialog has closed.
+    var done by remember { mutableStateOf(false) }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onNo, title = { Text(title) }, text = { Text(text) },
-        confirmButton = { TextButton(onClick = onYes) { Text(yes, color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onClick = onNo) { Text("Keep it") } },
+        confirmButton = { TextButton(onClick = { if (!done) { done = true; onYes() } }) { Text(yes, color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = onNo) { Text(no) } },
     )
 }
 
@@ -237,7 +239,7 @@ private fun Summary(vm: MainViewModel) {
         ?.let { e -> vm.kites.firstOrNull { it.id == e.key }?.name }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         StatTile("Sessions", s.size.toString(), "", Modifier.weight(1f))
-        StatTile("Avg wind", fmtKn(s.map { it.windKn }.average()), "kn", Modifier.weight(1f))
+        StatTile("Avg wind", s.map { it.windKn }.average().roundToInt().toString(), "kn", Modifier.weight(1f))
         StatTile("Most used", topKite ?: "–", "", Modifier.weight(1f))
     }
 }

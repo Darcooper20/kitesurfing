@@ -74,6 +74,7 @@ class MainViewModel @JvmOverloads constructor(
     private val currentFor: suspend (List<Pair<Double, Double>>) -> List<NowWind> = { OpenMeteo.fetchCurrent(it) },
     private val wavesFor: suspend (List<Pair<Double, Double>>) -> List<WaveSeries> = { OpenMeteo.fetchWaveGrid(it) },
     private val gridOf: suspend (List<Pair<Double, Double>>) -> List<NodeSeries> = { OpenMeteo.fetchGrid(it) },
+    private val historyFor: suspend (String, Int) -> List<com.darcooper.kite.domain.WindSample> = { id, hours -> Stations.historyOf(id, hours) },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AndroidViewModel(app) {
     private val store = Store(app.filesDir)
@@ -127,6 +128,34 @@ class MainViewModel @JvmOverloads constructor(
     /** The wind range used for ranking and alerts: learned from the kites when possible. */
     val rideRange: RideRange get() = rideRange(kites, sessions, settings)
 
+    /** The same at one spot, where a kite with enough sessions there counts by those alone. */
+    fun rangeAt(spotId: String): RideRange = rideRange(kites, sessions, settings, spotId)
+
+    /** Whether what was loaded at [atMs] is no older than [maxMs]. Not when it is from the future: after the phone's clock was set back it would count as new until that time came round again. */
+    private fun fresh(atMs: Long?, maxMs: Long, now: Long = clock()) = atMs != null && now - atMs in -CLOCK_SLACK_MS..maxMs
+
+    private fun NowWind.isCurrent() = fresh(fetchedAtMs, NOW_SHOWN_MS, nowMs)
+
+    /** The current wind at [spot], or null when none is known or what is known is no longer current. */
+    fun windNow(spot: Spot): NowWind? = nowWind[spot.id]?.takeIf { it.isCurrent() }
+
+    /** [windNow] for every spot that has one, by spot id, for the badges on the map. */
+    fun windsNow(): Map<String, NowWind> = nowWind.filterValues { it.isCurrent() }
+
+    /** Why the current wind did not load the last time it was asked for, or null when it did. */
+    var nowFailed by mutableStateOf<String?>(null); private set
+
+    /** Whether the spot has been moved since [spot] was handed out. What is then still on its way is for the old place. */
+    private fun moved(spot: Spot) = spots.any { it.id == spot.id && (it.lat != spot.lat || it.lon != spot.lon) }
+
+    /** Drops everything kept about a spot, because all of it belongs to the place it was at. */
+    private fun forget(id: String) {
+        listOf(conditions, keptForecasts, nowWind, observations, tides, stationHistory, modelChecks, modelCheckStatus, briefs).forEach { it.remove(id) }
+        listOf(obsAt, tidesAt, historyAt).forEach { it.remove(id) }
+        store.dropConditions(id); store.dropKept(id)
+        runCatching { store.saveNow(nowWind.toMap()) }
+    }
+
     // ---- Measured wind, official tides, ranking -------------------------------------------
 
     /** Nearby station readings per spot id. An empty list means none were found. */
@@ -135,12 +164,12 @@ class MainViewModel @JvmOverloads constructor(
 
     fun loadObservations(spot: Spot, force: Boolean = false) {
         val t = clock()
-        if (!force && t - (obsAt[spot.id] ?: 0) < OBS_CACHE_MS) return
+        if (!force && fresh(obsAt[spot.id], OBS_CACHE_MS)) return
         obsAt[spot.id] = t
         viewModelScope.launch {
-            runCatching { Stations.near(spot.lat, spot.lon) { early -> observations[spot.id] = early } }
-                .onSuccess { observations[spot.id] = it }
-                .onFailure { obsAt.remove(spot.id) }
+            runCatching { Stations.near(spot.lat, spot.lon) { early -> if (!moved(spot)) observations[spot.id] = early } }
+                .onSuccess { if (!moved(spot)) observations[spot.id] = it }
+                .onFailure { if (!moved(spot)) obsAt.remove(spot.id) }
             if (Bom.covers(spot.lat, spot.lon)) bureauNote = Bom.feed.status?.takeIf { !it.ok }?.text
         }
     }
@@ -161,30 +190,39 @@ class MainViewModel @JvmOverloads constructor(
     fun loadTides(spot: Spot) {
         // The table covers the days ahead of its download, so one from yesterday is running out.
         val t = clock()
-        if (tides[spot.id] != null && t - (tidesAt[spot.id] ?: 0) < TIDE_CACHE_MS) return
+        if (tides[spot.id] != null && fresh(tidesAt[spot.id], TIDE_CACHE_MS)) return
         viewModelScope.launch {
             val near = withContext(Dispatchers.Default) { NoaaTides.nearest(noaaStations, spot.lat, spot.lon) } ?: return@launch
-            runCatching { NoaaTides.fetch(near.first, near.second) }.onSuccess { if (it.points.size >= 2) { tides[spot.id] = it; tidesAt[spot.id] = t } }
+            runCatching { NoaaTides.fetch(near.first, near.second) }.onSuccess { if (it.points.size >= 2 && !moved(spot)) { tides[spot.id] = it; tidesAt[spot.id] = t } }
         }
     }
 
     /** The nearest station and its reports over the last 3 days, per spot id, for the actual vs forecast chart. */
     class StationHistory(val station: Observation, val samples: List<com.darcooper.kite.domain.WindSample>)
     val stationHistory = mutableStateMapOf<String, StationHistory>()
-    private val historyAt = HashMap<String, Long>()
+    /** The station last asked for its readings, per spot id, and when. */
+    private class Asked(val stationId: String?, val atMs: Long)
+    private val historyAt = HashMap<String, Asked>()
 
     fun loadStationHistory(spot: Spot, force: Boolean = false) {
-        val t = clock()
-        if (!force && t - (historyAt[spot.id] ?: 0) < OBS_CACHE_MS) return
-        historyAt[spot.id] = t
+        // The Bureau's stations load after the airports and are often nearer: then the chart moves to that one.
+        val nearest = observations[spot.id]?.firstOrNull()?.stationId
+        val before = historyAt[spot.id]
+        if (!force && before?.stationId == nearest && fresh(before?.atMs, OBS_CACHE_MS)) return
+        val asked = Asked(nearest, clock())
+        historyAt[spot.id] = asked
         viewModelScope.launch {
             runCatching {
                 val station = (observations[spot.id]?.firstOrNull() ?: Stations.near(spot.lat, spot.lon).firstOrNull()) ?: return@runCatching null
-                StationHistory(station, Stations.historyOf(station.stationId, 74))
-            }.onSuccess { if (it != null) stationHistory[spot.id] = it }.onFailure { historyAt.remove(spot.id) }
+                StationHistory(station, historyFor(station.stationId, 74))
+            }.also { r ->
+                // Another station has been asked since, or the spot has moved.
+                if (historyAt[spot.id] !== asked) return@launch
+                r.onSuccess { if (it != null) stationHistory[spot.id] = it }.onFailure { historyAt.remove(spot.id) }
+            }
         }
     }
-    fun setStationHistoryForTest(spotId: String, h: StationHistory) { stationHistory[spotId] = h; historyAt[spotId] = clock() }
+    fun setStationHistoryForTest(spotId: String, h: StationHistory) { stationHistory[spotId] = h; historyAt[spotId] = Asked(h.station.stationId, clock()) }
 
     /** How the models did against the nearest station over the last week, per spot id. */
     class ModelCheckResult(val station: Observation, val checks: List<com.darcooper.kite.domain.ModelCheck>, val obsHours: Int)
@@ -202,13 +240,15 @@ class MainViewModel @JvmOverloads constructor(
             runCatching {
                 val station = (observations[spot.id]?.firstOrNull() ?: Stations.near(spot.lat, spot.lon).firstOrNull())
                     ?: error("no station is reporting near this spot")
-                val obs = Stations.historyOf(station.stationId, minOf(OpenMeteo.CHECK_DAYS * 24, Stations.historyHours(station.stationId)))
+                val obs = historyFor(station.stationId, minOf(OpenMeteo.CHECK_DAYS * 24, Stations.historyHours(station.stationId)))
                 val models = OpenMeteo.fetchCheck(station.lat, station.lon)
                 val checks = withContext(Dispatchers.Default) { com.darcooper.kite.domain.modelChecks(obs, models) }
                 if (checks.isEmpty()) error("the station has too few readings to compare")
                 ModelCheckResult(station, checks, com.darcooper.kite.domain.hourlyObs(obs).size)
-            }.onSuccess { modelChecks[spot.id] = it; modelCheckStatus.remove(spot.id) }
-                .onFailure { modelCheckStatus[spot.id] = "Could not check: ${Net.words(it)}" }
+            }.also { r ->
+                if (moved(spot)) return@launch
+                r.onSuccess { modelChecks[spot.id] = it; modelCheckStatus.remove(spot.id) }.onFailure { modelCheckStatus[spot.id] = "Could not check: ${Net.words(it)}" }
+            }
         }
     }
     fun setModelCheckForTest(spotId: String, r: ModelCheckResult) { modelChecks[spotId] = r }
@@ -220,14 +260,13 @@ class MainViewModel @JvmOverloads constructor(
 
     fun loadBriefs(wanted: List<Spot>) {
         if (briefLoading) return
-        val t = clock()
-        val need = wanted.filter { s -> briefs[s.id]?.let { t - it.fetchedAtMs > BRIEF_CACHE_MS } ?: true }.take(OpenMeteo.MAX_BATCH)
+        val need = wanted.filter { s -> !fresh(briefs[s.id]?.fetchedAtMs, BRIEF_CACHE_MS) }.take(OpenMeteo.MAX_BATCH)
         if (need.isEmpty()) return
         briefLoading = true
         rankStatus = "Loading forecasts for ${need.size} spots…"
         viewModelScope.launch {
             runCatching { OpenMeteo.fetchBriefWithTide(need) }
-                .onSuccess { r -> need.zip(r).forEach { (s, b) -> briefs[s.id] = b }; rankStatus = null }
+                .onSuccess { r -> need.zip(r).forEach { (s, b) -> if (!moved(s)) briefs[s.id] = b }; rankStatus = null }
                 .onFailure { rankStatus = "Could not load forecasts: ${Net.words(it)}" }
             briefLoading = false
         }
@@ -280,8 +319,10 @@ class MainViewModel @JvmOverloads constructor(
     /** Merges a backup file in. Returns a line describing what happened. */
     fun importBackup(text: String): String = runCatching {
         val b: Backup = store.parseBackup(text)
+        val before = spots
         store.importBackup(b)
         userSpots = store.loadUserSpots(); osmSpots = store.loadOsmSpots(); kites = store.loadKites()
+        before.filter(::moved).forEach { forget(it.id) }
         sessions = store.loadSessions(); favourites = store.loadFavourites(); markers = store.loadMarkers()
         updateSettings(store.loadSettings())
         "Imported ${b.sessions.size} sessions, ${b.kites.size} kites and ${b.userSpots.size} spots."
@@ -328,7 +369,7 @@ class MainViewModel @JvmOverloads constructor(
         set(v) { radarState = v; if (v) loadRadar() else radarStatus = null }
 
     fun loadRadar() {
-        if (!radarState || clock() - radarFetchedMs < 5 * 60_000 && radarFrame != null) return
+        if (!radarState || fresh(radarFetchedMs, 5 * 60_000) && radarFrame != null) return
         radarStatus = "Loading radar…"
         viewModelScope.launch {
             runCatching { com.darcooper.kite.data.RainViewer.latest() }
@@ -377,7 +418,9 @@ class MainViewModel @JvmOverloads constructor(
     var markers by mutableStateOf(store.loadMarkers()); private set
 
     fun addMarker(lat: Double, lon: Double, type: String, note: String) {
-        markers = markers + MapMarker("m-${UUID.randomUUID()}", lat, lon, type, note.trim())
+        val m = MapMarker("m-${UUID.randomUUID()}", lat, lon, type, note.trim())
+        if (markers.any { it.copy(id = m.id) == m }) return
+        markers = markers + m
         keep { store.saveMarkers(markers) }
     }
 
@@ -446,14 +489,13 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         gridSpec = g
-        val t = clock()
         val missing = ArrayList<Pair<NodeKey, Pair<Double, Double>>>()
         var absent = 0
         for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
             val k = g.key(ix, iy)
             val have = gridNodes[k]
             if (have == null) absent++
-            if (have == null || t - have.fetchedAtMs > GRID_CACHE_MS) missing += k to (g.lat(iy) to g.lon(ix))
+            if (!fresh(have?.fetchedAtMs, GRID_CACHE_MS)) missing += k to (g.lat(iy) to g.lon(ix))
         }
         if (absent == 0) lastCompleteGrid = g
         rebuildField()
@@ -492,11 +534,10 @@ class MainViewModel @JvmOverloads constructor(
     /** Loads wave height for the grid's nodes that are missing it. Land nodes come back empty. */
     private fun loadWaves(g: GridSpec) {
         if (waveLoading) return
-        val t = clock()
         val missing = ArrayList<Pair<NodeKey, Pair<Double, Double>>>()
         for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
             val k = g.key(ix, iy)
-            if (waveNodes[k]?.let { t - it.fetchedAtMs < GRID_CACHE_MS } != true) missing += k to (g.lat(iy) to g.lon(ix))
+            if (!fresh(waveNodes[k]?.fetchedAtMs, GRID_CACHE_MS)) missing += k to (g.lat(iy) to g.lon(ix))
         }
         if (missing.isEmpty()) return
         waveLoading = true
@@ -543,14 +584,17 @@ class MainViewModel @JvmOverloads constructor(
     fun refreshNow(wanted: List<Spot>) {
         // Not dropped: the map has moved on while the last request was running.
         if (nowLoading) { pendingNow = wanted; return }
-        val t = clock()
-        val need = wanted.filter { s -> nowWind[s.id]?.let { t - it.fetchedAtMs > NOW_CACHE_MS } ?: true }
-            .take(OpenMeteo.MAX_BATCH)
+        val need = wanted.filter { s -> !fresh(nowWind[s.id]?.fetchedAtMs, NOW_CACHE_MS) }.take(OpenMeteo.MAX_BATCH)
         if (need.isEmpty()) return
         nowLoading = true
         viewModelScope.launch {
             runCatching { currentFor(need.map { it.lat to it.lon }) }
-                .onSuccess { r -> need.zip(r).forEach { (s, w) -> nowWind[s.id] = w }; runCatching { store.saveNow(nowWind.toMap()) } }
+                .onSuccess { r ->
+                    nowFailed = null
+                    need.zip(r).forEach { (s, w) -> if (!moved(s)) nowWind[s.id] = w }
+                    runCatching { store.saveNow(nowWind.toMap()) }
+                }
+                .onFailure { nowFailed = Net.words(it) }
             nowLoading = false
             pendingNow?.let { pendingNow = null; refreshNow(it) }
         }
@@ -570,10 +614,10 @@ class MainViewModel @JvmOverloads constructor(
         store.loadKept(spot.id)?.let { keptForecasts[spot.id] = it }
         val current = conditions[spot.id]
         if (current is LoadState.Loading || (current as? LoadState.Ready)?.offline == "Refreshing…") return
-        if (!force && current is LoadState.Ready && clock() - current.data.fetchedAtMs < CACHE_MS) return loadSeaAgain(spot)
+        if (!force && current is LoadState.Ready && fresh(current.data.fetchedAtMs, CACHE_MS)) return loadSeaAgain(spot)
         // Show the copy kept on the phone straight away; it is replaced when the download lands.
         val kept = (current as? LoadState.Ready)?.data ?: store.loadConditions(spot.id)
-        if (kept != null && !force && clock() - kept.fetchedAtMs < CACHE_MS) {
+        if (kept != null && !force && fresh(kept.fetchedAtMs, CACHE_MS)) {
             conditions[spot.id] = LoadState.Ready(kept)
             return loadSeaAgain(spot)
         }
@@ -581,14 +625,14 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             // Asked for together, but the wind is shown the moment it is in: a slow sea server must not hold it back.
             val sea = async { runCatching { seaFor(spot) } }
-            val forecast = runCatching { windFor(spot) }.getOrElse { e ->
+            val loaded = runCatching { windFor(spot) }
+            if (moved(spot)) { sea.cancel(); return@launch }
+            val forecast = loaded.getOrElse { e ->
                 sea.cancel()
                 val why = Net.words(e)
                 conditions[spot.id] = if (kept != null) LoadState.Ready(kept, offline = why) else LoadState.Failed(why)
                 return@launch
             }
-            // Moved while this was loading: the forecast is for the old place.
-            if (spots.any { it.id == spot.id && (it.lat != spot.lat || it.lon != spot.lon) }) return@launch
             // Until the sea data lands it counts as missing, so a visit after the app was closed asks for it again.
             val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true)
             conditions[spot.id] = LoadState.Ready(wind, seaLoading = true)
@@ -610,6 +654,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private suspend fun putSea(spot: Spot, marine: com.darcooper.kite.data.Marine?) {
+        if (moved(spot)) return
         val now = conditions[spot.id] as? LoadState.Ready ?: return
         val data = if (marine != null) now.data.copy(marine = marine, seaFailed = false) else now.data
         conditions[spot.id] = now.copy(data = data, seaLoading = false)
@@ -617,30 +662,22 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun saveSpot(spot: Spot) {
-        // Moving a spot makes its cached forecast wrong.
-        val old = spots.firstOrNull { it.id == spot.id }
-        if (old != null && (old.lat != spot.lat || old.lon != spot.lon)) {
-            conditions.remove(spot.id)
-            nowWind.remove(spot.id)
-            store.dropConditions(spot.id)
-            store.dropKept(spot.id); keptForecasts.remove(spot.id)
-            observations.remove(spot.id); obsAt.remove(spot.id); tides.remove(spot.id); briefs.remove(spot.id)
-        }
+        if (moved(spot)) forget(spot.id)
         userSpots = userSpots.filter { it.id != spot.id } + spot
         keep { store.saveUserSpots(userSpots) }
     }
 
+    /** Adds a spot. The same name at the same place again, from a second tap on Add, gives the one that is there. */
     fun newSpot(name: String, lat: Double, lon: Double): Spot =
-        Spot("user-${UUID.randomUUID()}", name, lat, lon, source = Spot.SOURCE_USER).also(::saveSpot)
+        userSpots.firstOrNull { it.name == name && it.lat == lat && it.lon == lon }
+            ?: Spot("user-${UUID.randomUUID()}", name, lat, lon, source = Spot.SOURCE_USER).also(::saveSpot)
 
     /** Removes a user spot, or discards the user's edits to a seed or OSM spot. */
     fun deleteSpot(id: String) {
         userSpots = userSpots.filter { it.id != id }
         keep { store.saveUserSpots(userSpots) }
-        conditions.remove(id)
         // A seed or OSM spot may spring back to where it was: what was kept for the edited place no longer fits.
-        store.dropConditions(id)
-        store.dropKept(id); keptForecasts.remove(id)
+        forget(id)
     }
 
     fun isUserEdited(id: String) = userSpots.any { it.id == id }
@@ -694,7 +731,8 @@ class MainViewModel @JvmOverloads constructor(
         updateBusy = true
         viewModelScope.launch {
             runCatching {
-                val f = com.darcooper.kite.data.Updater.download(ctx, info) { updateStatus = "Downloading… $it%" }
+                val (newest, f) = com.darcooper.kite.data.Updater.fetchNewest(ctx, info) { updateStatus = "Downloading… $it%" }
+                update = newest
                 updateStatus = "Downloaded. Confirm the update in the prompt Android shows."
                 com.darcooper.kite.data.Updater.install(ctx, f)
             }.onFailure { updateStatus = "Update failed: ${Net.words(it)}" }
@@ -772,7 +810,8 @@ class MainViewModel @JvmOverloads constructor(
         return com.darcooper.kite.data.SpotImport.parseShared(full)?.copy(name = com.darcooper.kite.data.SpotImport.sharedName(text))
     }
 
-    fun addKite(name: String, sizeM2: Double): Kite = Kite(UUID.randomUUID().toString(), name, sizeM2).also(::putKite)
+    fun addKite(name: String, sizeM2: Double): Kite =
+        kites.firstOrNull { it.name == name && it.sizeM2 == sizeM2 } ?: Kite(UUID.randomUUID().toString(), name, sizeM2).also(::putKite)
 
     /** Adds a kite, or replaces the one with its id. */
     fun putKite(k: Kite) {
@@ -886,6 +925,10 @@ class MainViewModel @JvmOverloads constructor(
         const val REFRESH_MS = 5 * 60 * 1000L
         const val TIDE_CACHE_MS = 12 * 60 * 60 * 1000L
         const val NOW_CACHE_MS = 20 * 60 * 1000L
+        /** How old the current wind may be and still be shown as the wind now. */
+        const val NOW_SHOWN_MS = 60 * 60 * 1000L
+        /** How far ahead of the clock the screens go by something may be stamped: that clock moves once a minute. */
+        const val CLOCK_SLACK_MS = 5 * 60 * 1000L
         const val GRID_CACHE_MS = 60 * 60 * 1000L
         const val GRID_CHUNK = 10
         const val OBS_CACHE_MS = 10 * 60 * 1000L

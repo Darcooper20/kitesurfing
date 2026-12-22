@@ -22,9 +22,12 @@ const val MIN_CHECK_HOURS = 24
 const val MIN_WINDY_HOURS = 12
 const val MIN_QUARTER_HOURS = 8
 
-/** Station reports averaged into whole hours (nearest hour), as epoch hour to (kn, direction). */
-fun hourlyObs(obs: List<WindSample>): Map<Long, Pair<Double, Double?>> =
-    obs.groupBy { (it.epochSec + 1800) / 3600 }.mapValues { (_, v) -> v.map { it.kn }.average() to meanDirection(v.mapNotNull { it.dirDeg }) }
+/**
+ * Station reports averaged into whole hours (nearest hour), as epoch hour to (kn, direction).
+ * [offsetSec] is where a place's whole hours fall within those of Greenwich: 1800 in Adelaide.
+ */
+fun hourlyObs(obs: List<WindSample>, offsetSec: Long = 0): Map<Long, Pair<Double, Double?>> =
+    obs.groupBy { Math.floorDiv(it.epochSec - offsetSec + 1800, 3600L) }.mapValues { (_, v) -> v.map { it.kn }.average() to meanDirection(v.mapNotNull { it.dirDeg }) }
 
 fun quarterOf(dirDeg: Double): String = listOf("N", "E", "S", "W")[(((dirDeg % 360 + 360) % 360 + 45) / 90).toInt() % 4]
 

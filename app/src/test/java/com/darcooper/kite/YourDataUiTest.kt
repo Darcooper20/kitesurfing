@@ -110,6 +110,22 @@ class YourDataUiTest {
         assertEquals(2, store.parseBackup(held.decodeToString()).sessions.size)
     }
 
+    @Test fun `a double tap on Add adds the spots of a file once`() {
+        held = "name,lat,lon\nMade-up bay,-38.5,145.5\nMade-up point,-38.6,145.6".toByteArray()
+        val vm = settings()
+        val before = vm.userSpots.size
+        rule.onNodeWithText("Import spots from a file").performScrollTo().performClick()
+        val asked = shadowOf(rule.activity).nextStartedActivityForResult
+        rule.runOnUiThread { shadowOf(rule.activity).receiveResult(asked.intent, android.app.Activity.RESULT_OK, Intent().setData(uri)) }
+        rule.waitUntil(8_000) { rule.onAllNodesWithTextCount("Add 2 spots?") > 0 }
+        val add = rule.onNodeWithText("Add").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+        // Both taps land before the screen has drawn itself again.
+        rule.runOnUiThread { add(); add() }
+        rule.waitForIdle()
+        assertEquals(before + 2, vm.userSpots.size)
+        assertEquals("Imported 2 spots.", vm.importStatus)
+    }
+
     @Test fun `a file is not read on the screen's own thread`() {
         var on: Thread? = null
         shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { on = Thread.currentThread(); ByteArrayInputStream(store.exportBackup(1).toByteArray()) }

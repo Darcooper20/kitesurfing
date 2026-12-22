@@ -169,9 +169,9 @@ data class LineSummary(
  * least 2 of them; otherwise every passed hour is, marked as not honest. Null with fewer than 2.
  */
 fun lineSummary(line: List<ForecastPoint>, actual: List<WindSample>, startSec: Long, nowSec: Long): LineSummary? {
-    val o = hourlyObs(actual)
+    val o = hourlyObs(actual, line.firstOrNull()?.sample?.epochSec?.mod(3600L) ?: 0)
     val pairs = line.filter { it.kind != ForecastKind.LATEST && it.sample.epochSec in startSec..nowSec }
-        .mapNotNull { p -> o[p.sample.epochSec / 3600]?.let { p to it.first } }
+        .mapNotNull { p -> o[Math.floorDiv(p.sample.epochSec, 3600L)]?.let { p to it.first } }
     val earlier = pairs.filter { it.first.kind == ForecastKind.EARLIER }
     val honest = earlier.size >= 2
     val used = if (honest) earlier else pairs

@@ -25,7 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.darcooper.kite.data.NowWind
 import com.darcooper.kite.domain.compass
-import com.darcooper.kite.domain.rankKites
+import com.darcooper.kite.domain.kiteFor
 import com.darcooper.kite.domain.shoreRating
 import com.darcooper.kite.domain.stationKind
 import com.darcooper.kite.domain.stationSource
@@ -186,7 +186,7 @@ fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange
     val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution &&
         com.darcooper.kite.domain.directionWorks(w.dirDeg, spot.seaBearing, spot.dirMask) != true
     if (offshore && kn >= range.lowKn * 0.6) return TINT_DANGER
-    val isDay = atSec?.let { if (com.darcooper.kite.domain.daylightLeftSec(spot.lat, spot.lon, it) > 0) 1 else 0 }
+    val isDay = atSec?.let { if (com.darcooper.kite.domain.daylightLeftSec(spot.lat, spot.lon, it) >= com.darcooper.kite.domain.MIN_LIGHT_MIN * 60) 1 else 0 }
     val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, isDay, null, range, spot.dirMask)
     return when {
         score >= 70 -> TINT_GO
@@ -449,14 +449,14 @@ fun MapScreen(
     // the forecast for that hour, read from the layer's grid. Otherwise the current wind.
     val badgeField = vm.windField
     val hoursAhead = vm.windHoursAhead
-    val nowSnapshot = remember(vm.nowWind.toMap(), badgeField, hoursAhead, vm.windLayerOn, spots) {
-        badgeWinds(vm.nowWind.toMap(), spots, if (vm.windLayerOn && hoursAhead > 0) vm::probe else null)
+    val current = vm.windsNow()
+    val nowSnapshot = remember(current, badgeField, hoursAhead, vm.windLayerOn, spots) {
+        badgeWinds(current, spots, if (vm.windLayerOn && hoursAhead > 0) vm::probe else null)
     }
     val byRideable = vm.badgesByRideable
-    val range = vm.rideRange
     val shownSec = vm.windEpochHour * 3600 + if (hoursAhead == 0) vm.nowMs / 1000 % 3600 else 0
-    LaunchedEffect(style, spots, nowSnapshot, byRideable, range, Units.speed, vm.refreshKey, hoursAhead) {
-        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, range, shownSec) } else null
+    LaunchedEffect(style, spots, nowSnapshot, byRideable, vm.rideRange, vm.kites, vm.sessions, Units.speed, vm.refreshKey, hoursAhead) {
+        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, vm.rangeAt(s.id), shownSec) } else null
         style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(ctx, style, spots, nowSnapshot, tint))
     }
     val stations = if (vm.stationsOn && !picking) vm.stations else emptyList()
@@ -672,7 +672,7 @@ fun MapScreen(
             stationPeek != null -> StationPeek(stationPeek!!, onClose = { stationPeek = null }, modifier = bottom)
             markerPeek != null -> MarkerPeek(
                 markerPeek!!, onClose = { markerPeek = null },
-                onDelete = { vm.deleteMarker(markerPeek!!.id); markerPeek = null }, modifier = bottom,
+                onDelete = { markerPeek?.let { vm.deleteMarker(it.id) }; markerPeek = null }, modifier = bottom,
             )
             layersOpen -> LayersPanel(
                 vm, status = listOfNotNull(vm.osmStatus, offlineStatus).lastOrNull(),
@@ -907,7 +907,8 @@ fun SpotPeek(
     chooseLabel: String? = null,
 ) {
     val future = hoursAhead > 0
-    val w = if (future) forecast else vm.nowWind[spot.id]
+    val w = if (future) forecast else vm.windNow(spot)
+    val at = vm.nowMs + hoursAhead * 3_600_000L
     Surface(
         modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -923,12 +924,11 @@ fun SpotPeek(
                     Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (future) {
-                        val at = vm.nowMs + hoursAhead * 3_600_000L
                         Text(peekTimeLabel(hoursAhead, vm.nowMs, com.darcooper.kite.domain.spotZone(vm.nowWind[spot.id]?.utcOffsetSec, at)), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     Text(
-                        if (w?.speedKn == null) (if (future) "No forecast here for this hour yet" else "Loading wind…")
+                        if (w?.speedKn == null) (if (future) "No forecast here for this hour yet" else if (vm.nowFailed != null) "The current wind did not load." else "Loading wind…")
                         else "${fmtKn(w.speedKn)} ${Units.speed}, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { " · ${compass(it)}" } ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -936,10 +936,9 @@ fun SpotPeek(
                     val bits = listOfNotNull(
                         vm.distanceTo(spot)?.let(::fmtKm),
                         rating?.text,
-                        w?.speedKn?.let { kn ->
-                            rankKites(vm.kites, vm.sessions, kn, spotId = spot.id).firstOrNull { it.score != null && it.score >= 50 }
-                                ?.let { "Take the ${it.kite.name}" }
-                        },
+                        // Not "take": storms and the tide are only looked at on the spot's own page.
+                        w?.speedKn?.takeIf { rideTint(w, spot, vm.rangeAt(spot.id), at / 1000).let { it == TINT_GO || it == TINT_MAYBE } }
+                            ?.let { kiteFor(vm.kites, vm.sessions, it, spotId = spot.id) }?.let { "Suits your ${it.name}" },
                     )
                     if (bits.isNotEmpty()) {
                         Text(bits.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
@@ -1073,6 +1072,8 @@ fun StationPeek(o: com.darcooper.kite.data.Observation, onClose: () -> Unit, mod
 /** One of the user's own markers. */
 @Composable
 fun MarkerPeek(k: MapMarker, onClose: () -> Unit, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+    var asking by rememberSaveable(k.id) { mutableStateOf(false) }
+    if (asking) ConfirmDialog("Delete this marker?", "Its note goes with it.", yes = "Delete it", onYes = onDelete, onNo = { asking = false })
     Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 8.dp) {
         Row(Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1081,7 +1082,7 @@ fun MarkerPeek(k: MapMarker, onClose: () -> Unit, onDelete: () -> Unit, modifier
                 Text(k.note.ifBlank { "No note" }, style = MaterialTheme.typography.bodyMedium)
                 Text("Your own marker", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            TextButton(onClick = { asking = true }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
         }
     }
@@ -1120,7 +1121,10 @@ fun LayersPanel(
                 OutlinedButton(onClick = onFindOsm, modifier = Modifier.weight(1f)) { Text("Find OSM spots", maxLines = 1) }
                 OutlinedButton(onClick = onSaveOffline, modifier = Modifier.weight(1f)) { Text("Save area offline", maxLines = 1) }
             }
-            TextButton(onClick = onClearOffline) { Text("Delete saved offline areas") }
+            var clearing by rememberSaveable { mutableStateOf(false) }
+            TextButton(onClick = { clearing = true }) { Text("Delete saved offline areas") }
+            if (clearing) ConfirmDialog("Delete all saved areas?", "They have to be downloaded again before the map works without a signal.",
+                yes = "Delete them", no = "Keep them", onYes = { clearing = false; onClearOffline() }, onNo = { clearing = false })
             status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
         }
     }

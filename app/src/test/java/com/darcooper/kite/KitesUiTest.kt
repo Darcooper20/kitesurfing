@@ -50,10 +50,13 @@ class KitesUiTest {
 
     @Test fun `deleting a kite asks first and says what goes with it`() {
         val vm = open("9 m Rebel")
-        rule.onNodeWithText("Delete kite").performClick()
+        // A double tap, both before the screen has drawn itself again.
+        val delete = rule.onNodeWithText("Delete kite").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+        rule.runOnUiThread { delete(); delete() }
+        rule.onNodeWithText("Delete this kite?").assertIsDisplayed()
         assertEquals("not yet", 2, vm.kites.size)
         rule.onNodeWithText("Its 3 sessions stay in the list, but the wind range learned from them goes. Adding the kite again does not bring it back.").assertIsDisplayed()
-        rule.onNodeWithText("Tap again to delete this kite").performClick()
+        rule.onNodeWithText("Delete it").performClick()
         assertEquals(listOf("old"), vm.kites.map { it.id })
         assertEquals(3, vm.sessions.size)
     }

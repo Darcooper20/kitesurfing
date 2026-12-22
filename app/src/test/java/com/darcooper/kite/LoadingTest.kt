@@ -3,13 +3,20 @@ package com.darcooper.kite
 import android.app.Application
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Forecast
+import com.darcooper.kite.data.KeptForecasts
 import com.darcooper.kite.data.Marine
 import com.darcooper.kite.data.ModelSeries
+import com.darcooper.kite.data.NowWind
+import com.darcooper.kite.data.Observation
+import com.darcooper.kite.data.SeedSpots
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.Store
+import com.darcooper.kite.data.TideTable
 import com.darcooper.kite.data.WindModel
+import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.ui.LoadState
 import com.darcooper.kite.ui.MainViewModel
 import kotlinx.coroutines.CompletableDeferred
@@ -123,6 +130,137 @@ class LoadingTest {
         repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
         assertNull(state)
         assertNull(Store(app.filesDir).loadConditions(spot.id))
+    }
+
+    /** A spot that is asked for again at a new place while the old place is still loading. The first call is for the old place, the second for the new one. */
+    private val winds = ArrayList<CompletableDeferred<Forecast>>()
+    private val seas = ArrayList<CompletableDeferred<Marine>>()
+    private val moved by lazy {
+        MainViewModel(app, windFor = { CompletableDeferred<Forecast>().also { winds += it }.await() }, seaFor = { CompletableDeferred<Marine>().also { seas += it }.await() }).also {
+            it.saveSpot(spot); it.loadConditions(spot)
+            settle { winds.size == 1 && seas.size == 1 }
+            it.saveSpot(spot.copy(lat = -39.0)); it.loadConditions(spot.copy(lat = -39.0))
+            settle { winds.size == 2 && seas.size == 2 }
+        }
+    }
+    /** Waits for [ok], then lets whatever else is under way finish. */
+    private fun settle(ok: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5_000
+        while (!ok() && System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        quiet()
+    }
+    private fun quiet() = repeat(30) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(3) }
+
+    @Test fun `a request for the old place that fails late does not touch the new place's forecast`() {
+        val vm = moved
+        winds[1].complete(forecast(25.0)); seas[1].complete(marine(21.0))
+        settle { (vm.conditions[spot.id] as? LoadState.Ready)?.data?.marine != null }
+        winds[0].completeExceptionally(IOException("timeout"))
+        quiet()
+        val now = vm.conditions[spot.id] as LoadState.Ready
+        assertNull(now.offline)
+        assertEquals(25.0, now.data.forecast.models[0].speedKn[0]!!, 1e-9)
+    }
+
+    @Test fun `the sea at the old place is not put with the wind at the new one`() {
+        // The old place's wind is in and its sea data is still coming when the spot is moved.
+        val vm = MainViewModel(app, windFor = { CompletableDeferred<Forecast>().also { winds += it }.await() }, seaFor = { CompletableDeferred<Marine>().also { seas += it }.await() })
+        vm.saveSpot(spot); vm.loadConditions(spot)
+        settle { winds.size == 1 && seas.size == 1 }
+        winds[0].complete(forecast(10.0))
+        settle { vm.conditions[spot.id] is LoadState.Ready }
+        vm.saveSpot(spot.copy(lat = -39.0)); vm.loadConditions(spot.copy(lat = -39.0))
+        settle { winds.size == 2 && seas.size == 2 }
+        winds[1].complete(forecast(25.0))
+        settle { vm.conditions[spot.id] is LoadState.Ready }
+        seas[0].complete(marine(5.0))
+        quiet()
+        assertNull((vm.conditions[spot.id] as LoadState.Ready).data.marine)
+        seas[1].complete(marine(21.0))
+        settle { (vm.conditions[spot.id] as? LoadState.Ready)?.data?.marine != null }
+        assertEquals(21.0, (vm.conditions[spot.id] as LoadState.Ready).data.marine!!.seaTempC[0]!!, 1e-9)
+    }
+
+    @Test fun `a forecast stamped in the future, after the phone's clock was set back, is loaded again`() {
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(10.0), marine(), System.currentTimeMillis() + 5 * 3_600_000L))
+        vm.loadConditions(spot)
+        until("asked") { seaAsked == 1 }
+        wind.complete(forecast(22.0)); sea.complete(marine())
+        until("new wind") { ready?.data?.forecast?.models?.get(0)?.speedKn?.get(0) == 22.0 }
+    }
+
+    private val airport = Observation("YMMB", "Moorabbin", -37.98, 145.1, 0, 12.0, null, 225.0, null, 20.0)
+    private val pier = Observation("BOM:086371", "Made-up pier", -38.0, 145.01, 0, 18.0, null, 225.0, null, 2.0)
+    private fun reading(kn: Double) = listOf(WindSample(0, kn, null, null))
+
+    @Test fun `the chart moves to a nearer station once that one has loaded`() {
+        val asked = ArrayList<String>()
+        val vm = MainViewModel(app, historyFor = { id, _ -> asked += id; reading(if (id == "YMMB") 12.0 else 18.0) })
+        vm.setObservationsForTest(spot.id, listOf(airport))
+        vm.loadStationHistory(spot)
+        settle { vm.stationHistory[spot.id] != null }
+        vm.setObservationsForTest(spot.id, listOf(pier, airport))
+        vm.loadStationHistory(spot)
+        settle { asked.size == 2 }
+        assertEquals("BOM:086371", vm.stationHistory[spot.id]!!.station.stationId)
+        vm.loadStationHistory(spot); vm.loadStationHistory(spot)
+        quiet()
+        assertEquals("and stays there without asking again", listOf("YMMB", "BOM:086371"), asked)
+    }
+
+    @Test fun `the airport's readings coming in late do not replace the nearer station's`() {
+        val slow = CompletableDeferred<List<WindSample>>()
+        val vm = MainViewModel(app, historyFor = { id, _ -> if (id == "YMMB") slow.await() else reading(18.0) })
+        vm.setObservationsForTest(spot.id, listOf(airport))
+        vm.loadStationHistory(spot)
+        vm.setObservationsForTest(spot.id, listOf(pier, airport))
+        vm.loadStationHistory(spot)
+        settle { vm.stationHistory[spot.id] != null }
+        slow.complete(reading(12.0))
+        quiet()
+        assertEquals("BOM:086371", vm.stationHistory[spot.id]!!.station.stationId)
+    }
+
+    /** Everything kept about a spot belongs to its place. */
+    private fun MainViewModel.fillFor(id: String) {
+        conditions[id] = LoadState.Ready(SpotConditions(forecast(), marine(), 0)); nowWind[id] = NowWind(20.0, 24.0, 225.0, 0)
+        setObservationsForTest(id, listOf(airport)); setStationHistoryForTest(id, MainViewModel.StationHistory(airport, reading(12.0)))
+        setModelCheckForTest(id, MainViewModel.ModelCheckResult(airport, emptyList(), 0)); setKeptForTest(id, KeptForecasts())
+        tides[id] = TideTable("x", "Made-up harbour", 1.0, emptyList())
+        briefs[id] = Brief(times, 39_600, List(48) { 20.0 }, List(48) { 24.0 }, List(48) { 225.0 }, List(48) { 1 }, List(48) { 1 })
+        Store(app.filesDir).saveConditions(id, SpotConditions(forecast(), marine(), 0))
+    }
+    private fun MainViewModel.leftOf(id: String) = listOfNotNull(
+        conditions[id]?.let { "conditions" }, nowWind[id]?.let { "nowWind" }, observations[id]?.let { "observations" }, stationHistory[id]?.let { "stationHistory" },
+        modelChecks[id]?.let { "modelChecks" }, keptForecasts[id]?.let { "keptForecasts" }, tides[id]?.let { "tides" }, briefs[id]?.let { "briefs" },
+        Store(app.filesDir).loadConditions(id)?.let { "saved forecast" })
+
+    @Test fun `nothing about the old place is left when a spot is moved`() {
+        val vm = MainViewModel(app)
+        vm.saveSpot(spot); vm.fillFor(spot.id)
+        vm.saveSpot(spot.copy(name = "Renamed"))
+        assertEquals("a new name changes nothing", 9, vm.leftOf(spot.id).size)
+        vm.saveSpot(spot.copy(lat = -39.0))
+        assertEquals(emptyList<String>(), vm.leftOf(spot.id))
+    }
+
+    @Test fun `nor when a built-in spot goes back to where it was`() {
+        val built = SeedSpots.all.first()
+        val vm = MainViewModel(app)
+        vm.saveSpot(built.copy(lat = built.lat + 1)); vm.fillFor(built.id)
+        vm.deleteSpot(built.id)
+        assertEquals(emptyList<String>(), vm.leftOf(built.id))
+    }
+
+    @Test fun `nor when a backup puts a spot somewhere else`() {
+        val elsewhere = Store(java.io.File(app.filesDir, "other").apply { mkdirs() }).run { saveUserSpots(listOf(spot.copy(lat = -39.0))); exportBackup(1) }
+        val vm = MainViewModel(app)
+        vm.saveSpot(spot); vm.fillFor(spot.id)
+        val still = Spot("s2", "Other beach", -37.0, 144.0); vm.saveSpot(still); vm.fillFor(still.id)
+        vm.importBackup(elsewhere)
+        assertEquals(-39.0, vm.spots.first { it.id == spot.id }.lat, 1e-9)
+        assertEquals(emptyList<String>(), vm.leftOf(spot.id))
+        assertEquals("the others keep theirs", 9, vm.leftOf(still.id).size)
     }
 
     @Test fun `the wind is saved before the sea data arrives`() {

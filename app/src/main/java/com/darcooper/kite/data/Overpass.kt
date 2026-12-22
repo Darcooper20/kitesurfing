@@ -3,6 +3,7 @@ package com.darcooper.kite.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -43,7 +44,12 @@ object Overpass {
         }
 
     fun parse(body: String): List<Spot> {
-        val elements = Json.parseToJsonElement(body).jsonObject["elements"]?.jsonArray ?: return emptyList()
+        val root = Json.parseToJsonElement(body).jsonObject
+        // A query that runs out of time or memory still answers "200 OK", with what it had found by then and the error in a remark.
+        root["remark"]?.jsonPrimitive?.contentOrNull?.takeIf { "error" in it }?.let {
+            error("the map server " + if ("timed out" in it) "ran out of time" else "gave up")
+        }
+        val elements = root["elements"]?.jsonArray ?: return emptyList()
         return elements.mapNotNull { e ->
             val o = e.jsonObject
             val center = o["center"]?.jsonObject

@@ -39,10 +39,10 @@ import androidx.compose.material3.FilterChip
 import com.darcooper.kite.data.Brief
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.RideWindow
+import com.darcooper.kite.domain.firstHour
 import com.darcooper.kite.domain.goScore
-import com.darcooper.kite.domain.hourOf
 import com.darcooper.kite.domain.indexForEpoch
-import com.darcooper.kite.domain.rankKites
+import com.darcooper.kite.domain.kiteFor
 import com.darcooper.kite.domain.rideWindows
 import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.shoreRating
@@ -67,7 +67,7 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
     val now = vm.nowMs
     val ranked: Map<String, Ranked> = if (mode == 0) emptyMap() else candidates.mapNotNull { s ->
         val b = vm.briefs[s.id] ?: return@mapNotNull null
-        bestWindow(s, b, range, now, dayOffset = mode - 1, minHours = vm.settings.minHours)
+        bestWindow(s, b, vm.rangeAt(s.id), now, dayOffset = mode - 1, minHours = vm.settings.minHours)
             ?.let { w -> s.id to Ranked(w, b, goScore(w, vm.distanceTo(s))) }
     }.toMap()
     val sorted = if (mode == 0) byDistance else
@@ -110,6 +110,11 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
                 Modifier.padding(top = 8.dp, start = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        vm.nowFailed?.takeIf { mode == 0 && sorted.any { vm.windNow(it) == null } }?.let {
+            Text("The current wind did not load: $it. Kite tries again in a few minutes.",
+                Modifier.padding(top = 8.dp, start = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Spacer(Modifier.height(4.dp)) }
             items(sorted, key = { it.id }) { s -> SpotRow(vm, s, onOpenSpot, ranked[s.id], ranking = mode != 0) }
@@ -124,7 +129,7 @@ private fun SpotRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, ran
         RankedRow(vm, spot, onOpen, rank)
         return
     }
-    val w = vm.nowWind[spot.id]
+    val w = vm.windNow(spot)
     val fav = spot.id in vm.favourites
     Surface(
         Modifier.fillMaxWidth().clickable { onOpen(spot.id) },
@@ -167,13 +172,12 @@ class Ranked(val window: RideWindow, val brief: Brief, val score: Int)
 
 /** The highest scoring window on the day [dayOffset] days after today, in the spot's own time. */
 fun bestWindow(spot: Spot, b: Brief, range: RideRange, nowMs: Long, dayOffset: Int, minHours: Int): RideWindow? {
-    val nowIdx = indexForEpoch(b.times, b.utcOffsetSec, nowMs).coerceAtLeast(0)
-    val today = b.times.getOrNull(nowIdx)?.take(10) ?: return null
+    val today = b.times.getOrNull(indexForEpoch(b.times, b.utcOffsetSec, nowMs))?.take(10) ?: return null
     val day = java.time.LocalDate.parse(today).plusDays(dayOffset.toLong()).toString()
     val first = b.times.indexOfFirst { it.startsWith(day) }
     if (first < 0) return null
     val last = b.times.indexOfLast { it.startsWith(day) }
-    return rideWindows(spot, b, range, maxOf(first, nowIdx), last + 1, minHours).maxByOrNull { goScore(it, null) }
+    return rideWindows(spot, b, range, maxOf(first, firstHour(spot, b, nowMs)), last + 1, minHours).maxByOrNull { goScore(it, null) }
 }
 
 @Composable
@@ -196,15 +200,14 @@ private fun RankedRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, r
                         vm.briefs[spot.id] == null -> "Loading…"
                         w == null -> "No rideable window"
                         else -> listOfNotNull(
-                            "%02d:00 to %02d:00".format(hourOf(rank.brief.times[w.start]), (hourOf(rank.brief.times[w.end]) + 1) % 24),
-                            "${fmtKn(w.avgKn)} ${Units.speed}" + (w.avgDir?.let { " ${compass(it)}" } ?: ""),
-                            w.rainNote, w.stormNote,
-                            rankKites(vm.kites, vm.sessions, w.avgKn, spotId = spot.id).firstOrNull { (it.score ?: 0) >= 50 }?.kite?.name,
+                            w.clock(rank.brief.times), w.windText(Units.speed), w.rainNote, w.stormNote,
+                            kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)?.name,
                             vm.distanceTo(spot)?.let(::fmtKm),
                         ).joinToString(" · ")
                     },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    // Room for all of it: a thunderstorm near the window must not be cut off.
+                    maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
             }
             if (rank != null) {
