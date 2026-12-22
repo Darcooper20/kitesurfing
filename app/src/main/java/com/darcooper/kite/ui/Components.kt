@@ -3,6 +3,9 @@ package com.darcooper.kite.ui
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +38,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.darcooper.kite.domain.windColor
 import kotlin.math.roundToInt
+
+/** For dialogs with something to type or choose: a tap beside one does not throw that away. Back and Cancel still close it. */
+val FORM_DIALOG = androidx.compose.ui.window.DialogProperties(dismissOnClickOutside = false)
+
+/** A switch with its name and what it does. The whole row can be tapped, and a screen reader reads it as one thing. */
+@Composable
+fun SwitchRow(title: String, sub: String, on: Boolean, modifier: Modifier = Modifier, set: (Boolean) -> Unit) {
+    Row(modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = set).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(on, null)
+    }
+}
 
 fun textPaint(color: Int, sizePx: Float, bold: Boolean = false, align: Paint.Align = Paint.Align.CENTER) =
     Paint(Paint.ANTI_ALIAS_FLAG).apply {

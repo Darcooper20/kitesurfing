@@ -13,7 +13,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -22,11 +23,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.darcooper.kite.data.Kite
 import com.darcooper.kite.domain.KiteRange
 import com.darcooper.kite.domain.KiteSuitability
 import com.darcooper.kite.domain.rankKites
@@ -106,14 +108,16 @@ private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float, board: 
     // The same sessions the range was learned from, so the dots match the bar.
     val mine = com.darcooper.kite.domain.rangeSessions(k.kite.id, vm.sessions, board, spotId).first
     val here = spotId?.let { id -> all.count { it.spotId == id } }
+    var editing by rememberSaveable(k.kite.id) { mutableStateOf(false) }
+    if (editing) EditKiteDialog(vm, k.kite) { editing = false }
     SectionCard(null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(k.kite.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             if (k.predictedPower != null) {
                 Pill(k.label, powerColor(k.predictedPower.roundToInt().coerceIn(-2, 2)), Color.Black)
             }
-            IconButton(onClick = { vm.deleteKite(k.kite.id) }) {
-                Icon(Icons.Filled.Delete, "Delete kite", tint = MaterialTheme.colorScheme.outline)
+            IconButton(onClick = { editing = true }) {
+                Icon(Icons.Filled.Edit, "Edit ${k.kite.name}", tint = MaterialTheme.colorScheme.outline)
             }
         }
         RangeBar(r, mine, markerKn = wind)
@@ -148,19 +152,64 @@ private fun KiteCard(vm: MainViewModel, k: KiteSuitability, wind: Float, board: 
     }
 }
 
+/** Corrects a kite's size or name. It keeps its id, and with it the sessions its range is learned from. Deleting it is here too. */
+@Composable
+private fun EditKiteDialog(vm: MainViewModel, kite: Kite, onClose: () -> Unit) {
+    // Names are made as "9 m Rebel", the size and then the name. One that is not is shown and kept as it is.
+    val label = kiteLabel(kite.sizeM2)
+    val made = kite.name == label || kite.name.startsWith("$label ")
+    var size by rememberSaveable { mutableStateOf(label.removeSuffix(" m")) }
+    var name by rememberSaveable { mutableStateOf(if (made) kite.name.removePrefix(label).trim() else kite.name) }
+    var sure by rememberSaveable { mutableStateOf(false) }
+    val v = kiteSize(size)
+    AlertDialog(
+        onDismissRequest = onClose, properties = FORM_DIALOG,
+        title = { Text("Edit kite") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                KiteFields(size, { size = it }, name, { name = it })
+                // There is no way back, so one tap is not enough.
+                TextButton(onClick = { if (sure) { vm.deleteKite(kite.id); onClose() } else sure = true }) {
+                    Text(if (sure) "Tap again to delete this kite" else "Delete kite", color = MaterialTheme.colorScheme.error)
+                }
+                if (sure) Text(
+                    when (val n = vm.sessions.count { it.kiteId == kite.id }) {
+                        0 -> "It has no sessions."
+                        1 -> "Its session stays in the list, but what the app learned from it goes. Adding the kite again does not bring it back."
+                        else -> "Its $n sessions stay in the list, but the wind range learned from them goes. Adding the kite again does not bring it back."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = v != null, onClick = {
+                val named = if (made) "${kiteLabel(v!!)} ${name.trim()}".trim() else name.trim().ifBlank { kiteLabel(v!!) }
+                vm.putKite(kite.copy(name = named, sizeM2 = v!!)); onClose()
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun KiteFields(size: String, onSize: (String) -> Unit, name: String, onName: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            size, onSize, label = { Text("m²") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
+        )
+        OutlinedTextField(name, onName, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.weight(2f))
+    }
+}
+
 @Composable
 private fun AddKite(vm: MainViewModel) {
-    var size by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    val v = size.toDoubleOrNull()?.takeIf { it in 1.0..25.0 }
+    var size by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    val v = kiteSize(size)
     SectionCard("Add a kite") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                size, { size = it }, label = { Text("m²") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.weight(2f))
-        }
+        KiteFields(size, { size = it }, name, { name = it })
         Button(
             enabled = v != null,
             modifier = Modifier.fillMaxWidth(),

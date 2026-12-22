@@ -21,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -140,20 +139,10 @@ fun SettingsScreen(
         SectionCard("Alerts") {
             val small = MaterialTheme.typography.bodySmall
             val dim = MaterialTheme.colorScheme.onSurfaceVariant
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Tell me when a favourite is rideable", fontWeight = FontWeight.SemiBold)
-                    Text("About every 3 hours, looks for a window in the forecast of your starred spots, up to 48 hours ahead.", style = small, color = dim)
-                }
-                Switch(s.alertsOn, { setAlert(forNow = false, on = it) }, Modifier.testTag(ALERTS_SWITCH_TAG))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Tell me when it is on now", fontWeight = FontWeight.SemiBold)
-                    Text("Every ${Alerts.NOW_EVERY_MIN} minutes in daylight, reads the weather stations within ${ON_NOW_MAX_KM.roundToInt()} km of your starred spots.", style = small, color = dim)
-                }
-                Switch(s.onNowOn, { setAlert(forNow = true, on = it) }, Modifier.testTag(ON_NOW_SWITCH_TAG))
-            }
+            SwitchRow("Tell me when a favourite is rideable", "About every 3 hours, looks for a window in the forecast of your starred spots, up to 48 hours ahead.",
+                s.alertsOn, Modifier.testTag(ALERTS_SWITCH_TAG)) { setAlert(forNow = false, on = it) }
+            SwitchRow("Tell me when it is on now", "Every ${Alerts.NOW_EVERY_MIN} minutes in daylight, reads the weather stations within ${ON_NOW_MAX_KM.roundToInt()} km of your starred spots.",
+                s.onNowOn, Modifier.testTag(ON_NOW_SWITCH_TAG)) { setAlert(forNow = true, on = it) }
             // Looked at again each minute and on every return: it can be changed in Android's settings, and a restored backup brings the switches but not the permission.
             val blocked = remember(vm.nowMs, s.alertsOn, s.onNowOn, message) { (s.alertsOn || s.onNowOn) && !Alerts.canNotify(ctx) }
             if (blocked) Banner("Android blocks notifications from Kite, so no alert can appear.", action = "Allow", onAction = {

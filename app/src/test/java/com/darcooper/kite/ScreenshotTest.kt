@@ -333,7 +333,10 @@ class ScreenshotTest {
         }
         val particles = com.darcooper.kite.ui.Particles()
         repeat(90) { particles.step(sf, 0.016f, 411f, 900f) }
-        val wash = com.darcooper.kite.ui.windFieldBitmap(field)
+        // The same picture the map gets.
+        val wash = com.darcooper.kite.ui.washBitmap(
+            com.darcooper.kite.domain.ScalarField(g, DoubleArray(g.nx * g.ny) { field.speed(g.lat(it / g.nx), g.lon(it % g.nx)) ?: Double.NaN }),
+            com.darcooper.kite.domain.Wash.WIND)
         shot("wind_layer") {
             Box(Modifier.fillMaxSize()) {
                 androidx.compose.foundation.Image(

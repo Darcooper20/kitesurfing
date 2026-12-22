@@ -41,17 +41,6 @@ fun rainPenalty(code: Int?): Int = when {
     else -> 0
 }
 
-/** Short text for the WMO weather codes that matter on the water, or null. */
-fun weatherWarning(code: Int?): String? = when {
-    code == null -> null
-    code >= 95 -> "Thunderstorm"
-    code in 80..82 || code in 61..67 -> "Rain"
-    code in 51..57 -> "Drizzle"
-    code in 71..77 || code in 85..86 -> "Snow"
-    code in 45..48 -> "Fog"
-    else -> null
-}
-
 /**
  * How good one hour is, 0 to 100. Zero means do not go: wind outside the range, from a direction
  * that does not work at the spot (off its own list, [dirMask], or with no list blowing out to

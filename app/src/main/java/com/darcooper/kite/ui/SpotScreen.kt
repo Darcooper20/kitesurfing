@@ -41,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,7 +101,7 @@ fun SpotScreen(
     vm: MainViewModel, spot: Spot, onBack: () -> Unit, onLog: () -> Unit, onStart: () -> Unit = {},
     onMove: () -> Unit = {}, onSetBearing: () -> Unit = {},
 ) {
-    var editing by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(spot.id, spot.lat, spot.lon, vm.refreshKey) {
         vm.loadConditions(spot)
         vm.loadObservations(spot)
@@ -681,18 +682,19 @@ private fun KiteSuggestions(vm: MainViewModel, data: SpotConditions, spot: Spot?
 private fun EditSpotDialog(
     vm: MainViewModel, spot: Spot, onClose: () -> Unit, onDeleted: () -> Unit, onMove: () -> Unit, onSetBearing: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(spot.name) }
-    var bearing by remember { mutableStateOf(spot.seaBearing) }
-    var notes by remember { mutableStateOf(spot.notes) }
-    var minTide by remember { mutableStateOf(spot.minTideM) }
+    // Kept across a turn of the phone.
+    var name by rememberSaveable { mutableStateOf(spot.name) }
+    var bearing by rememberSaveable { mutableStateOf(spot.seaBearing) }
+    var notes by rememberSaveable { mutableStateOf(spot.notes) }
+    var minTide by rememberSaveable { mutableStateOf(spot.minTideM) }
     // The ticked wind directions, one bit per compass sector. Nothing ticked means the spot has no list.
-    var dirMask by remember { mutableStateOf((spot.dirMask ?: 0) and ALL_SECTORS) }
+    var dirMask by rememberSaveable { mutableStateOf((spot.dirMask ?: 0) and ALL_SECTORS) }
     val ridden = remember(vm.sessions, spot.id) { riddenSectors(vm.sessions, spot.id) }
     fun save() = vm.saveSpot(spot.copy(name = name.trim().ifBlank { spot.name }, seaBearing = bearing, notes = notes.trim(), minTideM = minTide,
         dirMask = dirMask.takeIf { it != 0 }))
 
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = onClose, properties = FORM_DIALOG,
         title = { Text("Edit spot") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -11,7 +11,6 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.Collections
 import kotlin.concurrent.thread
 
 /**
@@ -22,7 +21,8 @@ import kotlin.concurrent.thread
 class FakeFtp(private val files: Map<String, ByteArray>, private val epsv: Boolean = true) : AutoCloseable {
     private val server = ServerSocket(0, 5, InetAddress.getLoopbackAddress())
     val port: Int get() = server.localPort
-    val commands: MutableList<String> = Collections.synchronizedList(ArrayList())
+    // Read while the server is still writing to it.
+    val commands: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
     @Volatile var sessions = 0
 
     private val worker = thread(isDaemon = true) {

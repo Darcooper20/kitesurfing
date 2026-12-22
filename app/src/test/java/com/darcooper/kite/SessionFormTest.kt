@@ -35,6 +35,7 @@ import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.ui.LogSessionScreen
 import com.darcooper.kite.ui.MainViewModel
 import com.darcooper.kite.ui.SessionsScreen
+import com.darcooper.kite.ui.likelyStart
 import com.darcooper.kite.ui.stillToDo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -100,6 +101,20 @@ class SessionFormTest {
         rule.onNodeWithText("Still to do: choose a kite, set the wind, say how the kite felt.").performScrollTo().assertIsDisplayed()
         tap("9 m")
         rule.onNodeWithText("Still to do: set the wind, say how the kite felt.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun `whatever the time of day, the start it offers is one that can be saved`() {
+        val day = LocalDateTime.of(2026, 12, 23, 0, 0)
+        for (minute in 0 until 24 * 60 step 7) {
+            val now = day.plusMinutes(minute.toLong())
+            val start = likelyStart(now)
+            assertTrue("$now offers $start", start.plusMinutes(90) <= now)
+            assertTrue("$now offers $start, outside the slider", start.hour in 5..21)
+            assertTrue("$now offers $start, too long ago", start.plusHours(16) > now)
+        }
+        assertEquals("two hours ago, on the hour", LocalDateTime.of(2026, 12, 23, 14, 0), likelyStart(day.withHour(16).withMinute(40)))
+        assertEquals("just after midnight it is the evening before", LocalDateTime.of(2026, 12, 22, 21, 0), likelyStart(day.withMinute(10)))
+        assertEquals("early in the morning, the afternoon before", LocalDateTime.of(2026, 12, 22, 17, 0), likelyStart(day.withHour(6)))
     }
 
     @Test fun `what is missing, in words`() {

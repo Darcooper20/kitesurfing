@@ -2,26 +2,26 @@ package com.darcooper.kite.domain
 
 import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 private val HOUR_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:00")
+
+/**
+ * The clock to tell a time at a spot on, given how far the spot is from Greenwich. The phone's own
+ * zone when both read the same at [atMs], because that one knows about daylight saving and an
+ * offset does not. Without an offset, as in sessions saved by older versions, the phone's too.
+ */
+fun spotZone(utcOffsetSec: Int?, atMs: Long, phone: ZoneId = ZoneId.systemDefault()): ZoneId =
+    if (utcOffsetSec == null || phone.rules.getOffset(Instant.ofEpochMilli(atMs)).totalSeconds == utcOffsetSec) phone
+    else ZoneOffset.ofTotalSeconds(utcOffsetSec)
 
 /** Index of the hourly slot containing [epochMs] in a series of ISO local [times], or -1. */
 fun indexForEpoch(times: List<String>, utcOffsetSec: Int, epochMs: Long): Int {
     val local = LocalDateTime.ofEpochSecond(Math.floorDiv(epochMs, 1000L), 0, ZoneOffset.ofTotalSeconds(utcOffsetSec))
     return times.indexOf(local.format(HOUR_FMT))
 }
-
-/** Epoch millis for a local wall-clock hour, [daysAgo] days before [nowMs], at the given offset. */
-fun epochForLocalHour(nowMs: Long, utcOffsetSec: Int, daysAgo: Int, hour: Int): Long {
-    val zone = ZoneOffset.ofTotalSeconds(utcOffsetSec)
-    val date = Instant.ofEpochMilli(nowMs).atOffset(zone).toLocalDate().minusDays(daysAgo.toLong())
-    return date.atTime(hour, 0).toInstant(zone).toEpochMilli()
-}
-
-fun localHourOf(epochMs: Long, utcOffsetSec: Int): Int =
-    Instant.ofEpochMilli(epochMs).atOffset(ZoneOffset.ofTotalSeconds(utcOffsetSec)).hour
 
 /** "Sat 5 Dec" from an ISO local time such as 2026-12-05T14:00. */
 fun dayLabel(isoLocal: String): String =

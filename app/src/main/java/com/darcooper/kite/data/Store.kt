@@ -216,12 +216,14 @@ fun mergeSpots(seed: List<Spot>, osm: List<Spot>, user: List<Spot>): List<Spot> 
 fun sessionsCsv(sessions: List<Session>, kites: List<Kite>): String {
     fun q(v: String) = "\"" + v.replace("\"", "\"\"") + "\""
     val names = kites.associate { it.id to it.name }
-    val head = "time_utc,spot,kite,board,wind_kn,gust_kn,direction_deg,power,wind_source,notes,minutes,sea_level_m"
+    val local = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.ROOT)
+    val head = "time_utc,spot,kite,board,wind_kn,gust_kn,direction_deg,power,wind_source,notes,minutes,sea_level_m,local_time"
     return (listOf(head) + sessions.map { s ->
         listOf(
             java.time.Instant.ofEpochMilli(s.epochMs).toString(), q(s.spotName), q(names[s.kiteId] ?: "Deleted kite"), q(s.board),
             s.windKn.toString(), s.gustKn?.toString() ?: "", s.dirDeg?.toString() ?: "", s.power.toString(), s.windSource, q(s.notes),
             s.endMs?.let { ((it - s.epochMs) / 60_000).toString() } ?: "", s.seaLevelM?.let { "%.2f".format(java.util.Locale.ROOT, it) } ?: "",
+            local.format(java.time.Instant.ofEpochMilli(s.epochMs).atZone(com.darcooper.kite.domain.spotZone(s.utcOffsetSec, s.epochMs))),
         ).joinToString(",")
     }).joinToString("\n")
 }

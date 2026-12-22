@@ -75,7 +75,7 @@ class RiddenTideTest {
     @Test fun `the spreadsheet has the length and the sea level`() {
         val s = session("a", -0.18).copy(epochMs = ms(0.0), endMs = ms(1.5))
         val (head, row, old) = sessionsCsv(listOf(s, session("b", null)), emptyList()).lines()
-        assertTrue(head, head.endsWith(",notes,minutes,sea_level_m"))
-        assertTrue(row, row.endsWith(",90,-0.18")); assertTrue(old, old.endsWith(",,"))
+        assertTrue(head, ",notes,minutes,sea_level_m," in head)
+        assertTrue(row, ",90,-0.18," in row); assertTrue(old, ",\"\",,," in old)
     }
 }

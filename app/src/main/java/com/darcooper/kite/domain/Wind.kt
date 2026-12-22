@@ -14,12 +14,6 @@ fun compassToDeg(name: String): Int? = COMPASS.indexOf(name).takeIf { it >= 0 }?
 
 val compassNames: List<String> get() = COMPASS
 
-/** Arrow showing where the wind is blowing TO, given the direction it comes FROM. */
-fun windArrow(fromDeg: Double): String {
-    val arrows = listOf("↓", "↙", "←", "↖", "↑", "↗", "→", "↘")
-    return arrows[(((fromDeg % 360 + 360) % 360) / 45).roundToInt() % 8]
-}
-
 /** Smallest angle between two bearings, 0..180. */
 fun angleBetween(a: Double, b: Double): Double {
     val d = abs(a - b) % 360

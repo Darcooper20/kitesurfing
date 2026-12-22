@@ -17,7 +17,6 @@ import com.darcooper.kite.domain.predictedPower
 import com.darcooper.kite.domain.rankKites
 import com.darcooper.kite.domain.shoreRating
 import com.darcooper.kite.domain.tideEvents
-import com.darcooper.kite.domain.windArrow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -31,13 +30,11 @@ class DomainTest {
     private fun session(kite: String, wind: Double, power: Int) =
         Session(id = "$kite-$wind-$power", epochMs = 0, kiteId = kite, windKn = wind, power = power)
 
-    @Test fun compassAndArrows() {
+    @Test fun compassPoints() {
         assertEquals("N", compass(0.0))
         assertEquals("N", compass(359.0))
         assertEquals("SW", compass(225.0))
         assertEquals("NNE", compass(22.5))
-        assertEquals("↓", windArrow(0.0))   // northerly blows south
-        assertEquals("→", windArrow(270.0)) // westerly blows east
     }
 
     @Test fun shoreRatingAgainstWestFacingBeach() {
@@ -548,8 +545,6 @@ class V5Test {
         org.junit.Assert.assertEquals(10.29, com.darcooper.kite.domain.knTo(20.0, "m/s"), 0.01)
         org.junit.Assert.assertEquals(68.0, com.darcooper.kite.domain.celsiusTo(20.0, "F"), 1e-9)
         org.junit.Assert.assertEquals("4/3 mm full suit", com.darcooper.kite.domain.wetsuitFor(15.0))
-        org.junit.Assert.assertEquals("Thunderstorm", com.darcooper.kite.domain.weatherWarning(96))
-        org.junit.Assert.assertNull(com.darcooper.kite.domain.weatherWarning(2))
     }
 
     @org.junit.Test fun backupRoundTripAndOfflineCache() {
@@ -850,7 +845,7 @@ class BadgeForecastTest {
     @org.junit.Test fun cardNamesTheForecastHour() {
         // 2026-12-09 00:30 UTC plus 26 h is Thursday 02:30 UTC.
         val now = java.time.Instant.parse("2026-12-09T00:30:00Z").toEpochMilli()
-        org.junit.Assert.assertEquals("Forecast · Thu 02:00 (+26 h)", com.darcooper.kite.ui.peekTimeLabel(26, now, java.time.ZoneOffset.UTC))
+        org.junit.Assert.assertEquals("Forecast · Thu 02:00 (+26 h)", com.darcooper.kite.ui.peekTimeLabel(26, now, java.time.ZoneOffset.UTC, java.time.ZoneOffset.UTC))
     }
 }
 

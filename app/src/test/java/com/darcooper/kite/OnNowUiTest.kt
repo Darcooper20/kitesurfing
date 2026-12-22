@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -83,7 +85,7 @@ class OnNowUiTest {
         allowNotifications()
         val vm = show()
         rule.onNodeWithTag(ON_NOW_SWITCH_TAG).performScrollTo().assertIsOff().performClick()
-        rule.onNodeWithTag(ON_NOW_SWITCH_TAG).assertIsOn()
+        rule.onNodeWithTag(ON_NOW_SWITCH_TAG).assertIsOn().assert(hasText("Tell me when it is on now"))
         rule.runOnIdle {
             assertTrue(vm.settings.onNowOn)
             assertFalse(vm.settings.alertsOn)

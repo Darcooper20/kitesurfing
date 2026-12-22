@@ -275,7 +275,6 @@ class MainViewModel @JvmOverloads constructor(
 
     // ---- Backup ---------------------------------------------------------------------------
 
-    fun backupJson(): String = store.exportBackup(clock())
     fun sessionsCsvText(): String = sessionsCsv(sessions, kites)
 
     /** Merges a backup file in. Returns a line describing what happened. */
@@ -337,8 +336,6 @@ class MainViewModel @JvmOverloads constructor(
                 .onFailure { radarStatus = "Radar unavailable: ${Net.words(it)}" }
         }
     }
-
-    fun setRadarForTest(f: com.darcooper.kite.data.RainViewer.Frame) { radarState = true; radarFrame = f }
 
     /** Wind, gust and rain at a point for the chosen hour, from the loaded grid. */
     fun probe(lat: Double, lon: Double): Probe? {
@@ -775,11 +772,12 @@ class MainViewModel @JvmOverloads constructor(
         return com.darcooper.kite.data.SpotImport.parseShared(full)?.copy(name = com.darcooper.kite.data.SpotImport.sharedName(text))
     }
 
-    fun addKite(name: String, sizeM2: Double): Kite {
-        val k = Kite(UUID.randomUUID().toString(), name, sizeM2)
-        kites = (kites + k).sortedByDescending { it.sizeM2 }
+    fun addKite(name: String, sizeM2: Double): Kite = Kite(UUID.randomUUID().toString(), name, sizeM2).also(::putKite)
+
+    /** Adds a kite, or replaces the one with its id. */
+    fun putKite(k: Kite) {
+        kites = (kites.filter { it.id != k.id } + k).sortedByDescending { it.sizeM2 }
         keep { store.saveKites(kites) }
-        return k
     }
 
     /** Deletes a kite. Its sessions are kept so the history is not lost. */

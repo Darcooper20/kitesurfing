@@ -41,7 +41,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Switch
 import com.darcooper.kite.data.MapMarker
 import com.darcooper.kite.domain.Wash
 import org.maplibre.android.style.layers.CircleLayer
@@ -80,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -135,6 +135,8 @@ private const val MARK_SRC = "marks"
 private const val MARK_LAYER = "marks-icon"
 private const val PROBE_SRC = "probe"
 private const val PROBE_LAYER = "probe-ring"
+/** The first of the app's own markers to be drawn. The colour layers go under it, or they would dull the markers. */
+private const val LOWEST_MARKERS = STATION_LAYER
 
 /**
  * Satellite imagery: Esri World Imagery. Esri asks for attribution, which the map shows while
@@ -249,7 +251,7 @@ fun MapScreen(
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
     var granted by remember { mutableStateOf(hasLocationPermission(ctx)) }
-    var newSpotAt by remember { mutableStateOf<LatLng?>(null) }
+    var newSpotAt by rememberSaveable { mutableStateOf<LatLng?>(null) }
     var peekId by remember { mutableStateOf<String?>(null) }
     // True while a new spot is being placed under the crosshair.
     var adding by remember { mutableStateOf(false) }
@@ -541,7 +543,7 @@ fun MapScreen(
         val src = st.getSourceAs<ImageSource>(SHADOW_SRC)
         if (src == null) {
             st.addSource(ImageSource(SHADOW_SRC, quad, bmp))
-            st.addLayerBelow(RasterLayer(SHADOW_LAYER, SHADOW_SRC), LAYER_CIRCLE)
+            st.addLayerBelow(RasterLayer(SHADOW_LAYER, SHADOW_SRC), LOWEST_MARKERS)
         } else {
             src.setImage(bmp)
             src.setCoordinates(quad)
@@ -571,7 +573,7 @@ fun MapScreen(
         val src = st.getSourceAs<ImageSource>(WIND_SRC)
         if (src == null) {
             st.addSource(ImageSource(WIND_SRC, quad, bmp))
-            st.addLayerBelow(RasterLayer(WIND_LAYER, WIND_SRC), LAYER_CIRCLE)
+            st.addLayerBelow(RasterLayer(WIND_LAYER, WIND_SRC), LOWEST_MARKERS)
         } else {
             src.setImage(bmp)
             src.setCoordinates(quad)
@@ -720,17 +722,18 @@ fun MapScreen(
                 probe?.let { ProbeCard(it, vm.windHoursAhead, onClose = { probe = null }) }
                 if (vm.shadowOn) ShadowBar(vm)
                 if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { playing = false; vm.windHoursAhead = it }, vm.windLayerStatus,
-                    playing = playing, onPlay = { playing = !playing }, nowMs = vm.nowMs)
+                    playing = playing, onPlay = { playing = !playing }, nowMs = vm.nowMs,
+                    far = remember(map, idleTick) { map?.cameraPosition?.target?.let { farFromPhone(it.longitude, vm.nowMs) } == true })
             }
         }
     }
 
     newSpotAt?.let { at ->
-        var name by remember(at) { mutableStateOf("") }
+        var name by rememberSaveable(at) { mutableStateOf("") }
         // "spot" or one of the marker types.
-        var kind by remember(at) { mutableStateOf("spot") }
+        var kind by rememberSaveable(at) { mutableStateOf("spot") }
         AlertDialog(
-            onDismissRequest = { newSpotAt = null },
+            onDismissRequest = { newSpotAt = null }, properties = FORM_DIALOG,
             title = { Text("Add to the map") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -920,7 +923,8 @@ fun SpotPeek(
                     Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (future) {
-                        Text(peekTimeLabel(hoursAhead, vm.nowMs), style = MaterialTheme.typography.labelMedium,
+                        val at = vm.nowMs + hoursAhead * 3_600_000L
+                        Text(peekTimeLabel(hoursAhead, vm.nowMs, com.darcooper.kite.domain.spotZone(vm.nowWind[spot.id]?.utcOffsetSec, at)), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     Text(
@@ -962,9 +966,8 @@ fun shadowBitmap(mask: com.darcooper.kite.domain.ShadowMask): android.graphics.B
     val px = IntArray(mask.w * mask.h) { i ->
         val s = mask.strength[i]
         if (s <= 0f) 0 else {
-            val a = (40 + 150 * s).toInt().coerceIn(0, 255)
-            // Premultiplied purple, readable over blue water and over the wind colours.
-            (a shl 24) or ((0x5A * a / 255) shl 16) or ((0x1E * a / 255) shl 8) or (0x82 * a / 255)
+            // Purple, readable over blue water and over the wind colours. Android multiplies it by the opacity itself.
+            ((40 + 150 * s).toInt().coerceIn(0, 255) shl 24) or 0x5A1E82
         }
     }
     return android.graphics.Bitmap.createBitmap(px, mask.w, mask.h, android.graphics.Bitmap.Config.ARGB_8888)
@@ -1107,15 +1110,7 @@ fun LayersPanel(
             Text("Streaks always show average wind. Waves cover 7 days; the rest 13.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             @Composable
-            fun row(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) {
-                Row(Modifier.padding(end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(title, fontWeight = FontWeight.SemiBold)
-                        Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Switch(on, set)
-                }
-            }
+            fun row(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) = SwitchRow(title, sub, on, Modifier.padding(end = 8.dp), set)
             row("Rain radar", "Measured rain from the last few minutes, where radar exists. Not a forecast. Needs signal.", vm.radarOn) { vm.radarOn = it }
             row("Satellite", "Aerial imagery instead of the street map. Needs signal.", vm.satelliteOn) { vm.satelliteOn = it }
             row("Rideable badges", "Green, amber or grey for your wind range, grey in the dark, red when it blows out to sea. Storms are not checked here.", vm.badgesByRideable) { vm.badgesByRideable = it }
@@ -1169,10 +1164,17 @@ fun ChooseBanner(text: String, onCancel: () -> Unit, modifier: Modifier = Modifi
     }
 }
 
-/** "Forecast · Sat 14:00 (+26 h)": tells the reader the card is not showing the current wind. */
-fun peekTimeLabel(hoursAhead: Int, nowMs: Long = System.currentTimeMillis(), zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
-    val t = java.time.Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L).atZone(zone)
-    return "Forecast · ${java.time.format.DateTimeFormatter.ofPattern("EEE HH:00", java.util.Locale.ENGLISH).format(t)} (+$hoursAhead h)"
+/**
+ * "Forecast · Sat 14:00 (+26 h)": tells the reader the card is not showing the current wind. The hour is
+ * the spot's own ([zone]), and "there" is added where that is not the hour on the phone.
+ */
+fun peekTimeLabel(
+    hoursAhead: Int, nowMs: Long = System.currentTimeMillis(),
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(), phone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): String {
+    val at = java.time.Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L)
+    val there = if (zone.rules.getOffset(at) != phone.rules.getOffset(at)) " there" else ""
+    return "Forecast · ${java.time.format.DateTimeFormatter.ofPattern("EEE HH:00", java.util.Locale.ENGLISH).format(at.atZone(zone))}$there (+$hoursAhead h)"
 }
 
 /**

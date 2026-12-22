@@ -1,5 +1,12 @@
 package com.darcooper.kite
 
+import android.view.MotionEvent
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.performTextReplacement
+import org.robolectric.shadows.ShadowDialog
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -93,7 +100,8 @@ class DirectionsUiTest {
         )
     }
 
-    private fun show(dirMask: Int? = null, windFrom: Double = 225.0, sessionDirs: List<Int> = emptyList(), seaBearing: Int? = 225, storm: Boolean = false): MainViewModel {
+    private fun show(dirMask: Int? = null, windFrom: Double = 225.0, sessionDirs: List<Int> = emptyList(), seaBearing: Int? = 225, storm: Boolean = false,
+                     put: (@Composable () -> Unit) -> Unit = { rule.setContent(it) }): MainViewModel {
         val app = ApplicationProvider.getApplicationContext<Application>()
         app.filesDir.listFiles()?.forEach { it.delete() }
         val vm = MainViewModel(app)
@@ -105,7 +113,7 @@ class DirectionsUiTest {
             val kite = vm.kites.first().id
             sessionDirs.forEachIndexed { i, d -> vm.putSession(Session("s$i", 1_000L * i, base.id, base.name, kite, 20.0, null, d, 0)) }
         }
-        rule.setContent { KiteTheme { Surface { vm.spots.firstOrNull { it.id == page }?.let { SpotScreen(vm, it, {}, {}) } } } }
+        put { KiteTheme { Surface { vm.spots.firstOrNull { it.id == page }?.let { SpotScreen(vm, it, {}, {}) } } } }
         return vm
     }
     /** Which spot's page is open. */
@@ -120,6 +128,32 @@ class DirectionsUiTest {
     }
 
     private fun dirMask(vm: MainViewModel) = vm.spots.first { it.id == base.id }.dirMask
+
+    @Config(sdk = [34], qualifiers = NARROW)
+    @Test fun turningThePhoneKeepsTheEditorAndWhatIsInIt() {
+        val turn = StateRestorationTester(rule)
+        show(put = { turn.setContent(it) })
+        openEditor()
+        tapRose(225.0)
+        rule.onNode(hasSetTextAction() and hasText("Name")).performScrollTo().performTextReplacement("The far end")
+        turn.emulateSavedInstanceStateRestore()
+        rule.onNodeWithText("The far end").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Works in: SW").performScrollTo().assertIsDisplayed()
+    }
+
+    @Config(sdk = [34], qualifiers = NARROW)
+    @Test fun aTapBesideTheEditorDoesNotThrowTheEditsAway() {
+        show()
+        openEditor()
+        tapRose(225.0)
+        rule.runOnUiThread {
+            listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP).forEach { a ->
+                ShadowDialog.getLatestDialog().onTouchEvent(MotionEvent.obtain(0, 0, a, -40f, -40f, 0))
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Works in: SW").performScrollTo().assertIsDisplayed()
+    }
 
     @Config(sdk = [34], qualifiers = NARROW)
     @Test fun tappingTheRoseTicksADirectionAndSavingKeepsIt() {

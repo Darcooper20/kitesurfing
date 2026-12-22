@@ -93,6 +93,8 @@ data class Session(
     val stationId: String? = null,
     /** The lowest sea level during the session by the same model as the forecast, in metres from mean sea level. Filled in later by the app. */
     val seaLevelM: Double? = null,
+    /** How far the clock the session was entered on is from Greenwich, so it reads the same from anywhere. Null for sessions of older versions. */
+    val utcOffsetSec: Int? = null,
 ) {
     val endOrGuessMs: Long get() = endMs ?: (epochMs + GUESS_MS)
 
@@ -162,7 +164,11 @@ data class Marine(
 
 /** Current wind at a spot, for map badges and lists. */
 @Serializable
-data class NowWind(val speedKn: Double?, val gustKn: Double?, val dirDeg: Double?, val fetchedAtMs: Long)
+data class NowWind(
+    val speedKn: Double?, val gustKn: Double?, val dirDeg: Double?, val fetchedAtMs: Long,
+    /** How far the clock of that place is from Greenwich. */
+    val utcOffsetSec: Int? = null,
+)
 
 @Serializable
 data class SpotConditions(

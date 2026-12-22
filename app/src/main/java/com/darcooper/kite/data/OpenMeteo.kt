@@ -46,7 +46,7 @@ object OpenMeteo {
     fun currentUrl(points: List<Pair<Double, Double>>): String =
         "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
-            "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn"
+            "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn&timezone=auto"
 
     /** Current best-match wind for several points in one request, in the order given. */
     suspend fun fetchCurrent(points: List<Pair<Double, Double>>): List<NowWind> = withContext(Dispatchers.IO) {
@@ -61,7 +61,8 @@ object OpenMeteo {
             o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
             val c = o["current"]?.jsonObject
             fun d(k: String) = c?.get(k)?.takeIf { it !is JsonNull }?.jsonPrimitive?.doubleOrNull
-            NowWind(d("wind_speed_10m"), d("wind_gusts_10m"), d("wind_direction_10m"), nowMs)
+            NowWind(d("wind_speed_10m"), d("wind_gusts_10m"), d("wind_direction_10m"), nowMs,
+                o["utc_offset_seconds"]?.jsonPrimitive?.doubleOrNull?.toInt())
         }
     }
 

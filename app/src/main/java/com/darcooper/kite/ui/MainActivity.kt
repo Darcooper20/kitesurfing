@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(bars, bars)
         MapLibre.getInstance(this)
         // Only on a real launch: after a turn of the phone Android hands over the same intent again.
-        if (savedInstanceState == null) take(intent)
+        if (savedInstanceState == null) take(intent) else shared = savedInstanceState.getString("shared")
         setContent { KiteTheme { Surface(Modifier.fillMaxSize()) { App(wanted, { wanted = null }, shared) { shared = null } } } }
     }
 
@@ -49,6 +49,11 @@ class MainActivity : ComponentActivity() {
 
     /** Text another app shared to Kite: a map link, a geo: address or coordinates. */
     private var shared by mutableStateOf<String?>(null)
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("shared", shared)
+    }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
@@ -255,10 +260,10 @@ fun SharedSpotDialog(vm: MainViewModel, shared: String, onDone: (String?) -> Uni
     // Null while looking; a failed lookup leaves found null with looking false.
     var looking by androidx.compose.runtime.remember(shared) { mutableStateOf(true) }
     var found by androidx.compose.runtime.remember(shared) { mutableStateOf<com.darcooper.kite.data.ImportedPoint?>(null) }
-    var name by androidx.compose.runtime.remember(shared) { mutableStateOf("") }
+    var name by rememberSaveable(shared) { mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(shared) {
         found = vm.resolveShared(shared)
-        name = found?.name.orEmpty()
+        if (name.isBlank()) name = found?.name.orEmpty()
         looking = false
     }
     SharedSpotContent(looking, found, name, { name = it },
@@ -272,7 +277,7 @@ fun SharedSpotContent(
     nearby: String?, onAdd: () -> Unit, onCancel: () -> Unit,
 ) {
     androidx.compose.material3.AlertDialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = onCancel, properties = FORM_DIALOG,
         title = { Text(if (looking) "Reading the shared place…" else if (found == null) "No position found" else "Add this spot?") },
         text = {
             androidx.compose.foundation.layout.Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {

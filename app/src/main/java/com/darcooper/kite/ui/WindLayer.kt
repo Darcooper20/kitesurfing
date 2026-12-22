@@ -48,26 +48,6 @@ import kotlin.random.Random
 /** Opacity of the colour wash, 0..255. Low enough to keep the map readable underneath. */
 private const val WASH_ALPHA = 0x8C
 
-/**
- * Colour image of a wind field: one pixel block per grid cell, bilinearly smoothed.
- * Row 0 is the northern edge, so it maps straight onto a map image source.
- */
-fun windFieldBitmap(field: WindField, scale: Int = 12): Bitmap {
-    val g = field.grid
-    val w = (g.nx - 1) * scale
-    val h = (g.ny - 1) * scale
-    val px = IntArray(w * h)
-    for (y in 0 until h) {
-        val lat = g.north - (y + 0.5) / h * (g.north - g.south)
-        for (x in 0 until w) {
-            val lon = g.west + (x + 0.5) / w * (g.east - g.west)
-            val c = windColor(field.speed(lat, lon))
-            px[y * w + x] = ((WASH_ALPHA shl 24) or (c.toInt() and 0xFFFFFF))
-        }
-    }
-    return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-}
-
 /** Colour image of one quantity for the map. Cells with no value, and dry cells for rain, stay clear. */
 fun washBitmap(field: com.darcooper.kite.domain.ScalarField, mode: com.darcooper.kite.domain.Wash, scale: Int = 12): Bitmap {
     val g = field.grid
@@ -84,10 +64,8 @@ fun washBitmap(field: com.darcooper.kite.domain.ScalarField, mode: com.darcooper
                 com.darcooper.kite.domain.Wash.WAVE -> com.darcooper.kite.domain.waveColor(v)
                 else -> windColor(v)
             }
-            // Premultiplied, as Android bitmaps expect.
-            val a = WASH_ALPHA
-            val rgb = c.toInt()
-            px[y * w + x] = (a shl 24) or (((rgb shr 16 and 0xFF) * a / 255) shl 16) or (((rgb shr 8 and 0xFF) * a / 255) shl 8) or ((rgb and 0xFF) * a / 255)
+            // The plain colour. Android multiplies it by the opacity itself; doing it here as well would darken it twice.
+            px[y * w + x] = (WASH_ALPHA shl 24) or (c.toInt() and 0xFFFFFF)
         }
     }
     return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
@@ -258,11 +236,23 @@ fun WindLegend(modifier: Modifier = Modifier, mode: com.darcooper.kite.domain.Wa
 
 private val SLIDER_FMT = DateTimeFormatter.ofPattern("EEE d MMM HH:00")
 
+/**
+ * True when the map at [lon] is so far east or west of the phone's zone that its clocks must read
+ * something else. Judged by the sun, with two and a half hours to spare for borders and daylight saving.
+ */
+fun farFromPhone(lon: Double, nowMs: Long, phone: ZoneId = ZoneId.systemDefault()): Boolean {
+    val day = 24 * 60L
+    val apart = Math.floorMod(Math.round(lon * 4) - phone.rules.getOffset(Instant.ofEpochMilli(nowMs)).totalSeconds / 60, day)
+    return minOf(apart, day - apart) > 150
+}
+
 /** Scrubs the wind layer forward in time. */
 @Composable
 fun WindTimeBar(
     hoursAhead: Int, onChange: (Int) -> Unit, status: String?, modifier: Modifier = Modifier,
     playing: Boolean = false, onPlay: (() -> Unit)? = null, nowMs: Long = System.currentTimeMillis(),
+    /** The map shows a place with other clocks, so the bar says that the time is the phone's. */
+    far: Boolean = false,
 ) {
     Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
@@ -285,8 +275,8 @@ fun WindTimeBar(
                     hoursAhead == 0 -> "Current wind"
                     hoursAhead < 48 -> "+$hoursAhead h"
                     hoursAhead <= 120 -> "+${hoursAhead / 24} d ${hoursAhead % 24} h"
-                    else -> "+${hoursAhead / 24} d, trend only"
-                }, style = MaterialTheme.typography.labelSmall,
+                    else -> "+${hoursAhead / 24} d" + if (far) " trend" else ", trend only"
+                } + if (far && hoursAhead > 0) ", your time" else "", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
             val pos = WIND_STEPS.indexOfLast { it <= hoursAhead }.coerceAtLeast(0)

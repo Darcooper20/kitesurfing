@@ -3,6 +3,11 @@ package com.darcooper.kite
 import android.app.Application
 import androidx.compose.material3.Surface
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -46,6 +51,33 @@ class MapLookTest {
         assertEquals(36f, dpOnScreen(mapIcon(app, 36) { stationBadgeBitmap(18, 200, it) }), 0.5f)
         // Whatever density a picture was made with, it is the screen's that counts.
         assertEquals(40f, dpOnScreen(mapIcon(app, 40) { px -> android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888).apply { density = 160 } }), 0.5f)
+    }
+
+    @Test fun `the colours on the map are those of the legend`() {
+        val g = com.darcooper.kite.domain.GridSpec(0.5, 0, 0, 3, 3)
+        // A picture keeps its colours multiplied by their opacity, so reading one back can be off by a step or two.
+        fun same(what: String, want: Long, got: Int) = listOf(16, 8, 0).forEach { s ->
+            assertEquals("$what, bits $s", (want shr s and 0xFF).toFloat(), (got shr s and 0xFF).toFloat(), 2f)
+        }
+        listOf(6.0, 14.0, 20.0, 33.0).forEach { kn ->
+            val b = com.darcooper.kite.ui.washBitmap(com.darcooper.kite.domain.ScalarField(g, DoubleArray(9) { kn }), com.darcooper.kite.domain.Wash.WIND)
+            same("$kn kn", com.darcooper.kite.domain.windColor(kn), b.getPixel(5, 5))
+        }
+        val shade = com.darcooper.kite.ui.shadowBitmap(com.darcooper.kite.domain.ShadowMask(2, 1, floatArrayOf(1f, 0f), 1))
+        same("wind shadow", 0x5A1E82, shade.getPixel(0, 0))
+        assertEquals("open water stays clear", 0, shade.getPixel(1, 0))
+    }
+
+    @Test fun `a switch is one thing with its name, and a tap anywhere on its row turns it`() {
+        val vm = com.darcooper.kite.ui.MainViewModel(app)
+        rule.setContent { KiteTheme { Surface { com.darcooper.kite.ui.LayersPanel(vm, null, {}, {}, {}, {}, {}) } } }
+        listOf("Rain radar", "Satellite", "Rideable badges", "Weather stations", "Wind shadow").forEach {
+            rule.onNode(isToggleable() and hasText(it)).assertExists()
+        }
+        assertFalse(vm.badgesByRideable)
+        rule.onNodeWithText("Rideable badges").performScrollTo().performTouchInput { click(androidx.compose.ui.geometry.Offset(4f, 4f)) }
+        rule.waitForIdle()
+        assertTrue(vm.badgesByRideable)
     }
 
     private fun bar(hours: Int, status: String?) =

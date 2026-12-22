@@ -66,9 +66,9 @@ import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.powerChoices
+import com.darcooper.kite.domain.spotZone
 import com.darcooper.kite.domain.windColor
 import java.time.LocalDate
-import java.time.ZoneOffset
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -266,7 +266,7 @@ private fun SessionRow(vm: MainViewModel, s: Session, onEdit: () -> Unit) {
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Text(
-                    listOf(s.spotName, WHEN_FMT.format(Instant.ofEpochMilli(s.epochMs).atZone(ZoneId.systemDefault())),
+                    listOf(s.spotName, WHEN_FMT.format(Instant.ofEpochMilli(s.epochMs).atZone(spotZone(s.utcOffsetSec, s.epochMs))),
                         s.endMs?.let { com.darcooper.kite.domain.fmtDuration(it - s.epochMs) }.orEmpty())
                         .filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -293,6 +293,11 @@ fun stillToDo(hasKites: Boolean, kite: Boolean, wind: Boolean, power: Boolean, e
         if (endsInFuture) "move the time, it ends in the future" else null,
     ).takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "Still to do: ", postfix = ".")
 
+/** When a session that is being logged began, as a first guess: two hours ago, or the afternoon before when that was in the night. */
+fun likelyStart(now: java.time.LocalDateTime): java.time.LocalDateTime = now.minusHours(2).let { t ->
+    if (t.hour < 5) t.toLocalDate().minusDays(1).atTime(17, 0) else t.toLocalDate().atTime(t.hour.coerceAtMost(21), 0)
+}
+
 /** The form for a new session, for the timed one that has just been stopped ([window]), or for changing one ([edit]). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -312,8 +317,8 @@ fun LogSessionScreen(
     LaunchedEffect(spot?.id) { spot?.let { vm.loadConditions(it); vm.loadObservations(it) } }
     val forecast = (spot?.let { vm.conditions[it.id] } as? LoadState.Ready)?.data?.forecast
     val now = remember { System.currentTimeMillis() }
-    // A new session is entered in the spot's own time. A logged one is shown in the phone's, as the list shows it.
-    val zone: ZoneId = if (edit == null && forecast != null) ZoneOffset.ofTotalSeconds(forecast.utcOffsetSec) else ZoneId.systemDefault()
+    // A new session is entered on the spot's own clock, and keeps it, so the list and this form always show the same hour.
+    val zone: ZoneId = if (edit != null) spotZone(edit.utcOffsetSec, edit.epochMs) else spotZone(forecast?.utcOffsetSec, now)
 
     // Everything typed or picked is kept across a turn of the phone and a trip to the map.
     var spotName by rememberSaveable { mutableStateOf(edit?.spotName ?: windowSpotName) }
@@ -347,8 +352,9 @@ fun LogSessionScreen(
     // ---- When ----
     val was = edit?.let { Instant.ofEpochMilli(it.epochMs).atZone(zone) }
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-    val day = pickedDay?.let(LocalDate::ofEpochDay) ?: was?.toLocalDate() ?: today
-    val startMin = pickedStart ?: was?.let { it.hour * 60 + it.minute } ?: ((Instant.ofEpochMilli(now).atZone(zone).hour - 2).coerceIn(5, 21) * 60)
+    val first = was?.toLocalDateTime() ?: likelyStart(Instant.ofEpochMilli(now).atZone(zone).toLocalDateTime())
+    val day = pickedDay?.let(LocalDate::ofEpochDay) ?: first.toLocalDate()
+    val startMin = pickedStart ?: (first.hour * 60 + first.minute)
     val lengthMin = pickedLength ?: edit?.endMs?.let { ((it - edit.epochMs) / 60_000).toInt() }
     val sameTime = edit != null && pickedDay == null && pickedStart == null && pickedLength == null
     val start = window?.first ?: if (sameTime) edit!!.epochMs else day.atTime(startMin / 60, startMin % 60).atZone(zone).toInstant().toEpochMilli()
@@ -425,6 +431,7 @@ fun LogSessionScreen(
                 stationKn = if (same) edit?.stationKn else stationWin?.wind?.kn,
                 stationId = if (same) edit?.stationId else stationWin?.station?.stationId,
                 modelKn = if (same) edit?.modelKn else modelWin?.kn,
+                utcOffsetSec = if (edit != null) edit.utcOffsetSec else zone.rules.getOffset(Instant.ofEpochMilli(start)).totalSeconds,
             )
         )
         if (window != null) vm.discardSession()
@@ -464,7 +471,7 @@ fun LogSessionScreen(
                     OutlinedTextField(spot.name, {}, label = { Text("Spot") }, singleLine = true, readOnly = true, modifier = Modifier.fillMaxWidth())
                 }
                 if (window != null) {
-                    fun at(ms: Long) = CLOCK.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
+                    fun at(ms: Long) = CLOCK.format(Instant.ofEpochMilli(ms).atZone(zone))
                     Text("${at(window.first)} to ${at(window.second)} · ${com.darcooper.kite.domain.fmtDuration(window.second - window.first)} on the water",
                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 } else {
@@ -643,7 +650,7 @@ private fun PowerPicker(selected: Int?, onPick: (Int) -> Unit) {
 @Composable
 private fun QuickAddKite(vm: MainViewModel, onAdded: (String) -> Unit) {
     var size by remember { mutableStateOf("") }
-    val v = size.toDoubleOrNull()?.takeIf { it in 1.0..25.0 }
+    val v = kiteSize(size)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             size, { size = it }, label = { Text("Kite size m²") }, singleLine = true,
@@ -655,3 +662,6 @@ private fun QuickAddKite(vm: MainViewModel, onAdded: (String) -> Unit) {
 
 fun kiteLabel(size: Double): String =
     (if (size == size.toInt().toDouble()) size.toInt().toString() else size.toString()) + " m"
+
+/** A kite size in square metres as typed, or null when it is not one. Some keyboards offer a comma. */
+fun kiteSize(typed: String): Double? = typed.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it in 1.0..25.0 }
