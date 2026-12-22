@@ -64,7 +64,7 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
     // Ranking looks at favourites and at spots within reach; without a GPS fix, favourites only.
     val candidates = byDistance.filter { s -> s.id in favs || (vm.distanceTo(s)?.let { it <= vm.settings.rankRadiusKm } ?: false) }
     val range = vm.rideRange
-    val now = System.currentTimeMillis()
+    val now = vm.nowMs
     val ranked: Map<String, Ranked> = if (mode == 0) emptyMap() else candidates.mapNotNull { s ->
         val b = vm.briefs[s.id] ?: return@mapNotNull null
         bestWindow(s, b, range, now, dayOffset = mode - 1, minHours = vm.settings.minHours)
@@ -72,9 +72,9 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
     }.toMap()
     val sorted = if (mode == 0) byDistance else
         candidates.sortedWith(compareByDescending<Spot> { ranked[it.id]?.score ?: -1 }.thenBy { vm.distanceTo(it) ?: Double.MAX_VALUE })
-    LaunchedEffect(mode, candidates.map { it.id }) { if (mode != 0) vm.loadBriefs(candidates) }
+    LaunchedEffect(mode, candidates.map { it.id }, vm.refreshKey) { if (mode != 0) vm.loadBriefs(candidates) }
     // Wind for the top of the list; more loads as the cache fills on later visits.
-    LaunchedEffect(sorted.take(40).map { it.id }) { vm.refreshNow(sorted) }
+    LaunchedEffect(sorted.take(40).map { it.id }, vm.refreshKey) { vm.refreshNow(sorted) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Spacer(Modifier.height(8.dp))

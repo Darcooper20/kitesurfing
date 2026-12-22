@@ -158,7 +158,7 @@ class OnNowUiTest {
 
     @Test fun checkNowShowsWhatTheStationsSayForEachStarredSpot() {
         val line = "not on: Pound Creek (Bureau of Meteorology station, 35 km away) read 9 kn SW, 12 min ago, outside your 15 to 30 kn"
-        val vm = show(onNow = { listOf(NowVerdict(beach, null, line)) })
+        val vm = show(onNow = { listOf(NowVerdict(beach, null, line, com.darcooper.kite.domain.NowKind.OFF)) })
         rule.runOnIdle { vm.saveSpot(beach); vm.toggleFavourite(beach.id) }
         rule.onNodeWithText("Check now").performScrollTo().performClick()
         rule.onNodeWithText("Sandy Point: $line", substring = true).performScrollTo().assertIsDisplayed()

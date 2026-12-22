@@ -112,6 +112,10 @@ import org.maplibre.geojson.Point
 
 /** Free vector tiles from OpenFreeMap (OpenStreetMap data). No API key needed. */
 private const val STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+
+/** Used when the street map cannot be reached, so that spots, badges and wind still show. It has no lettering: that comes from the same server. */
+private const val PLAIN_STYLE =
+    """{"version":8,"sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#1B3A4B"}}]}"""
 private const val SRC = "spots"
 private const val LAYER_CIRCLE = "spots-circle"
 private const val LAYER_LABEL = "spots-label"
@@ -164,14 +168,15 @@ const val TINT_MAYBE = 0xFFF6C445.toInt()
 const val TINT_NO = 0xFF7A8690.toInt()
 const val TINT_DANGER = 0xFFE8453C.toInt()
 
-/** Colour for a spot's badge from the rider's own wind range and the directions that work at the spot. */
-fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange): Int? {
+/** Colour for a spot's badge from the rider's own wind range and the directions that work at the spot, and, when [atSec] is given, whether it is light there then. */
+fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange, atSec: Long? = null): Int? {
     val kn = w?.speedKn ?: return null
     // Red for wind that blows out to sea, unless the spot's own list says that direction works here.
     val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution &&
         com.darcooper.kite.domain.directionWorks(w.dirDeg, spot.seaBearing, spot.dirMask) != true
     if (offshore && kn >= range.lowKn * 0.6) return TINT_DANGER
-    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, null, null, range, spot.dirMask)
+    val isDay = atSec?.let { if (com.darcooper.kite.domain.daylightLeftSec(spot.lat, spot.lon, it) > 0) 1 else 0 }
+    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, isDay, null, range, spot.dirMask)
     return when {
         score >= 70 -> TINT_GO
         score > 0 -> TINT_MAYBE
@@ -251,29 +256,37 @@ fun MapScreen(
     var moving by remember { mutableStateOf(false) }
     var screenField by remember { mutableStateOf<ScreenField?>(null) }
 
+    // True when the street map could not be loaded and the plain background stands in for it.
+    var plain by remember { mutableStateOf(false) }
+    var askedByButton by remember { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
         granted = r.values.any { it }
+        // After two refusals Android answers no without asking, and the button would seem broken.
+        if (!granted && askedByButton) android.widget.Toast.makeText(ctx, "Location is off for Kite. You can allow it in Android's app settings.", android.widget.Toast.LENGTH_LONG).show()
+        askedByButton = false
     }
     LaunchedEffect(Unit) {
-        if (!granted && !picking) {
+        if (!granted && !picking && !vm.settings.askedLocation) {
+            vm.updateSettings(vm.settings.copy(askedLocation = true))
             permission.launch(
                 arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
             )
         }
     }
 
+    var retryStreets by remember { mutableStateOf({}) }
     val mapView = remember {
         MapView(ctx).apply {
             onCreate(null)
             getMapAsync { m ->
-                val (lat, lon, zoom) = pick?.let { Triple(it.lat, it.lon, 14.0) } ?: vm.camera ?: DEFAULT_CENTRE
+                val (lat, lon, zoom) = pick?.let { Triple(it.lat, it.lon, 14.0) } ?: vm.mapStart ?: DEFAULT_CENTRE
                 m.cameraPosition = CameraPosition.Builder().target(LatLng(lat, lon)).zoom(zoom).build()
                 if (pickBearing) {
                     // The arrow is turned by dragging, so the map itself must hold still, north up.
                     m.uiSettings.setAllGesturesEnabled(false)
                     m.uiSettings.isCompassEnabled = false
                 }
-                m.setStyle(Style.Builder().fromUri(STYLE_URL)) { st ->
+                fun install(st: Style, lettering: Boolean) {
                     // Satellite goes in first so everything else draws over it.
                     st.addSource(RasterSource(SAT_SRC, TileSet("2.1.0", SAT_TILES).apply { maxZoom = 19f }, 256))
                     st.addLayer(RasterLayer(SAT_LAYER, SAT_SRC).withProperties(PropertyFactory.visibility(Property.NONE)))
@@ -322,7 +335,8 @@ fun MapScreen(
                             PropertyFactory.circleStrokeWidth(2.5f),
                         ).apply { setFilter(Expression.has("point_count")) }
                     )
-                    st.addLayer(
+                    // A missing font would hold back the badges of the same source, so without the server there is no text at all.
+                    if (lettering) st.addLayer(
                         SymbolLayer(CLUSTER_COUNT, SRC).withProperties(
                             PropertyFactory.textField(Expression.toString(Expression.get("point_count"))),
                             PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
@@ -340,7 +354,7 @@ fun MapScreen(
                             PropertyFactory.iconIgnorePlacement(true),
                         ).apply { setFilter(Expression.not(Expression.has("point_count"))) }
                     )
-                    st.addLayer(
+                    if (lettering) st.addLayer(
                         SymbolLayer(LAYER_LABEL, SRC).withProperties(
                             PropertyFactory.textField(Expression.get("name")),
                             PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
@@ -354,6 +368,12 @@ fun MapScreen(
                     )
                     style = st
                 }
+                m.setStyle(Style.Builder().fromUri(STYLE_URL)) { install(it, lettering = true) }
+                addOnDidFailLoadingMapListener {
+                    // Handed on, because the map library is still in the middle of reporting this.
+                    post { if (style == null && !isDestroyed) { plain = true; m.setStyle(Style.Builder().fromJson(PLAIN_STYLE)) { install(it, lettering = false) } } }
+                }
+                retryStreets = { style = null; plain = false; m.setStyle(Style.Builder().fromUri(STYLE_URL)) { install(it, lettering = true) } }
                 m.addOnMapClickListener { p ->
                     if (picking) return@addOnMapClickListener false
                     val pt: PointF = m.projection.toScreenLocation(p)
@@ -389,21 +409,23 @@ fun MapScreen(
     }
 
     DisposableEffect(lifecycle) {
+        fun keepCamera() {
+            if (!picking) map?.cameraPosition?.let { c -> c.target?.let { t -> vm.camera = Triple(t.latitude, t.longitude, c.zoom) } }
+        }
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
                 Lifecycle.Event.ON_START -> mapView.onStart()
                 Lifecycle.Event.ON_RESUME -> mapView.onResume()
                 Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                // Android may end the app any time from here on.
+                Lifecycle.Event.ON_STOP -> { keepCamera(); mapView.onStop() }
                 else -> {}
             }
         }
         lifecycle.addObserver(obs)
         onDispose {
             lifecycle.removeObserver(obs)
-            if (!picking) map?.cameraPosition?.let { c ->
-                c.target?.let { t -> vm.camera = Triple(t.latitude, t.longitude, c.zoom) }
-            }
+            keepCamera()
             // Leaving the tab while resumed: wind the view down in order before destroying it.
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
@@ -420,8 +442,9 @@ fun MapScreen(
     }
     val byRideable = vm.badgesByRideable
     val range = vm.rideRange
-    LaunchedEffect(style, spots, nowSnapshot, byRideable, range, Units.speed) {
-        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, range) } else null
+    val shownSec = vm.windEpochHour * 3600 + if (hoursAhead == 0) vm.nowMs / 1000 % 3600 else 0
+    LaunchedEffect(style, spots, nowSnapshot, byRideable, range, Units.speed, vm.refreshKey, hoursAhead) {
+        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, range, shownSec) } else null
         style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(style, spots, nowSnapshot, tint))
     }
     val stations = if (vm.stationsOn && !picking) vm.stations else emptyList()
@@ -448,8 +471,10 @@ fun MapScreen(
     }
     // The reading follows the time slider.
     LaunchedEffect(vm.windField) { probe = probe?.let { vm.probe(it.lat, it.lon) } }
-    LaunchedEffect(style, vm.satelliteOn) {
-        style?.getLayer(SAT_LAYER)?.setProperties(PropertyFactory.visibility(if (vm.satelliteOn) Property.VISIBLE else Property.NONE))
+    // The imagery comes from another server, so it also stands in for a street map that did not load.
+    val imagery = vm.satelliteOn || plain
+    LaunchedEffect(style, imagery) {
+        style?.getLayer(SAT_LAYER)?.setProperties(PropertyFactory.visibility(if (imagery) Property.VISIBLE else Property.NONE))
     }
     // Rain radar: the tile address changes with every picture, so the source is rebuilt.
     val radar = if (vm.radarOn) vm.radarFrame else null
@@ -462,7 +487,7 @@ fun MapScreen(
             st.addLayerAbove(RasterLayer(RADAR_LAYER, RADAR_SRC).withProperties(PropertyFactory.rasterOpacity(0.7f)), SAT_LAYER)
         }
     }
-    LaunchedEffect(idleTick, vm.radarOn) { vm.loadRadar() }
+    LaunchedEffect(idleTick, vm.radarOn, vm.refreshKey) { vm.loadRadar() }
     // Play: step the forecast forward until the end, then stop.
     LaunchedEffect(playing) {
         while (playing) {
@@ -471,7 +496,7 @@ fun MapScreen(
             if (i >= WIND_STEPS.lastIndex) { playing = false; vm.windHoursAhead = 0 } else vm.windHoursAhead = WIND_STEPS[i + 1]
         }
     }
-    LaunchedEffect(map, spots, idleTick, vm.windLayerOn, vm.washMode, vm.stationsOn) {
+    LaunchedEffect(map, spots, idleTick, vm.windLayerOn, vm.washMode, vm.stationsOn, vm.refreshKey) {
         val m = map ?: return@LaunchedEffect
         val b = m.projection.visibleRegion.latLngBounds
         val centre = b.center
@@ -601,9 +626,15 @@ fun MapScreen(
 
         Column(Modifier.align(Alignment.TopStart).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.windLayerOn) WindLegend(mode = vm.washMode)
-            if (vm.radarOn) RadarNote(vm.radarFrame?.epochSec, vm.radarStatus)
+            if (vm.radarOn) RadarNote(vm.radarFrame?.epochSec, vm.radarStatus, nowMs = vm.nowMs)
             if (vm.badgesByRideable) RideLegend()
-            if (vm.satelliteOn) {
+            if (plain) Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
+                Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("The street map did not load. Spots and wind still work.", Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = retryStreets) { Text("Try again") }
+                }
+            }
+            if (imagery) {
                 Text("Imagery: Powered by Esri. Sources: Esri, Maxar, Earthstar Geographics",
                     Modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
                     style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White)
@@ -670,6 +701,7 @@ fun MapScreen(
                         val m = map
                         val st = style
                         if (!granted) {
+                            askedByButton = true
                             permission.launch(
                                 arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
                             )
@@ -684,7 +716,7 @@ fun MapScreen(
                 probe?.let { ProbeCard(it, vm.windHoursAhead, onClose = { probe = null }) }
                 if (vm.shadowOn) ShadowBar(vm)
                 if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { playing = false; vm.windHoursAhead = it }, vm.windLayerStatus,
-                    playing = playing, onPlay = { playing = !playing })
+                    playing = playing, onPlay = { playing = !playing }, nowMs = vm.nowMs)
             }
         }
     }
@@ -1082,8 +1114,8 @@ fun LayersPanel(
             }
             row("Rain radar", "Measured rain from the last few minutes, where radar exists. Not a forecast. Needs signal.", vm.radarOn) { vm.radarOn = it }
             row("Satellite", "Aerial imagery instead of the street map. Needs signal.", vm.satelliteOn) { vm.satelliteOn = it }
-            row("Rideable badges", "Colour spots green, amber or grey for your wind range; red when it blows out to sea.", vm.badgesByRideable) { vm.badgesByRideable = it }
-            row("Weather stations", "Measured wind at airports, as square badges.", vm.stationsOn) { vm.stationsOn = it; onRedraw() }
+            row("Rideable badges", "Green, amber or grey for your wind range, grey in the dark, red when it blows out to sea. Storms are not checked here.", vm.badgesByRideable) { vm.badgesByRideable = it }
+            row("Weather stations", "Measured wind at airports and coastal stations, as square badges.", vm.stationsOn) { vm.stationsOn = it; onRedraw() }
             row("Wind shadow", "Water sheltered by high ground upwind. Experimental.", vm.shadowOn) { vm.shadowOn = it }
             Row(Modifier.padding(end = 8.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onFindOsm, modifier = Modifier.weight(1f)) { Text("Find OSM spots", maxLines = 1) }
@@ -1110,11 +1142,6 @@ fun RadarNote(epochSec: Long?, status: String?, modifier: Modifier = Modifier, n
         style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White)
 }
 
-/**
- * The wind each spot's badge shows. With [probe] (the wind layer at a future hour) spots inside
- * the loaded area take the forecast for that hour; spots outside it keep no value rather than
- * showing the current wind against a future time.
- */
 /** Shown across the map while it is being used to choose a spot. */
 @Composable
 fun ChooseBanner(text: String, onCancel: () -> Unit, modifier: Modifier = Modifier) {
@@ -1133,6 +1160,11 @@ fun peekTimeLabel(hoursAhead: Int, nowMs: Long = System.currentTimeMillis(), zon
     return "Forecast · ${java.time.format.DateTimeFormatter.ofPattern("EEE HH:00", java.util.Locale.ENGLISH).format(t)} (+$hoursAhead h)"
 }
 
+/**
+ * The wind each spot's badge shows. With [probe] (the wind layer at a future hour) spots inside
+ * the loaded area take the forecast for that hour; spots outside it keep no value rather than
+ * showing the current wind against a future time.
+ */
 fun badgeWinds(now: Map<String, NowWind>, spots: List<Spot>, probe: ((Double, Double) -> MainViewModel.Probe?)?): Map<String, NowWind> {
     if (probe == null) return now
     return spots.mapNotNull { s -> probe(s.lat, s.lon)?.let { s.id to NowWind(it.speedKn, it.gustKn, it.dirDeg, 0) } }.toMap()

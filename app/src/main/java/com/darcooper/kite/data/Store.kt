@@ -106,8 +106,9 @@ class Store(private val dir: File) {
     }
 
     /** Lines shown by the home screen widget. */
-    fun loadWidget(): List<String> = read("widget.json", String.serializer())
-    fun saveWidget(v: List<String>) = write("widget.json", String.serializer(), v)
+    fun loadWidget(): WidgetData? = readOne("widget.json", WidgetData.serializer())
+    fun saveWidget(v: WidgetData) = writeOne("widget.json", WidgetData.serializer(), v)
+    fun dropWidget() { File(dir, "widget.json").delete() }
 
     // ---- Backup ---------------------------------------------------------------------------
 

@@ -200,6 +200,10 @@ data class Brief(
     val seaLevelM: List<Double?> = emptyList(),
 )
 
+/** What the home screen widget is drawn from: the first starred spot's outlook, and the next rideable window at any starred spot. */
+@Serializable
+data class WidgetData(val spot: String, val brief: Brief, val next: String = "", val nextEndMs: Long = 0, val unit: String = "kn")
+
 @Serializable
 data class Settings(
     val speedUnit: String = "kn",
@@ -214,6 +218,16 @@ data class Settings(
     val rankRadiusKm: Int = 150,
     /** Tell me when a station near a starred spot reads rideable wind right now. */
     val onNowOn: Boolean = false,
+    /** The forecast model chosen for the headline numbers, by [WindModel] name. */
+    val model: String = "BEST",
+    /** What was switched on or off on the map. */
+    val rideableBadges: Boolean = false,
+    val satellite: Boolean = false,
+    val stations: Boolean = true,
+    /** The map has asked for the phone's location once. After that only its button asks. */
+    val askedLocation: Boolean = false,
+    /** Where the map was left: latitude, longitude, zoom. Empty until it has been moved. */
+    val mapAt: List<Double> = emptyList(),
 )
 
 /** Everything the user has entered, as one file for backup and restore. */

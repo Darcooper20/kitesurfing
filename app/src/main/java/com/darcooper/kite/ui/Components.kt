@@ -169,7 +169,7 @@ fun SectionCard(title: String?, modifier: Modifier = Modifier, trailing: String?
 }
 
 @Composable
-fun Banner(text: String, modifier: Modifier = Modifier, action: String? = null, onAction: () -> Unit = {}) {
+fun Banner(text: String, modifier: Modifier = Modifier, action: String? = null, onAction: () -> Unit = {}, action2: String? = null, onAction2: () -> Unit = {}) {
     Row(
         modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.tertiaryContainer)
             .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -178,7 +178,10 @@ fun Banner(text: String, modifier: Modifier = Modifier, action: String? = null, 
         Text(text, Modifier.weight(1f).padding(vertical = 6.dp), color = MaterialTheme.colorScheme.onTertiaryContainer,
             style = MaterialTheme.typography.bodyMedium)
         if (action != null) {
-            androidx.compose.material3.TextButton(onClick = onAction) { Text(action, color = MaterialTheme.colorScheme.tertiary) }
+            Column(horizontalAlignment = Alignment.End) {
+                androidx.compose.material3.TextButton(onClick = onAction) { Text(action, color = MaterialTheme.colorScheme.tertiary) }
+                if (action2 != null) androidx.compose.material3.TextButton(onClick = onAction2) { Text(action2, color = MaterialTheme.colorScheme.tertiary) }
+            }
         }
     }
 }

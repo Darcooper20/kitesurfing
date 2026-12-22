@@ -273,7 +273,8 @@ fun rideAnswer(
     // A green light on a beach whose direction is unknown could be an offshore wind.
     val unknown = if (seaBearing == null && (dirMask == null || dirMask and ALL_SECTORS == 0)) " Beach direction not set: check it does not blow out to sea." else ""
     val until = clock(hourOf(times[w.end]) + 1)
-    if (w.start == now) return RideAnswer(RideState.NOW, "Rideable now, until $until", "About $wind$kite$unknown")
+    val tide = if (minLevelM != null && levelM.getOrNull(w.start) == null) " Tide not checked: no sea level for that time." else ""
+    if (w.start == now) return RideAnswer(RideState.NOW, "Rideable now, until $until", "About $wind$kite$unknown$tide")
     val today = java.time.LocalDate.parse(times[now].take(10))
     val day = when (times[w.start].take(10)) {
         today.toString() -> "today"
@@ -281,7 +282,7 @@ fun rideAnswer(
         else -> dayLabel(times[w.start])
     }
     return RideAnswer(RideState.LATER, "Not now. Next: $day, ${clock(hourOf(times[w.start]))} to $until",
-        "${why ?: "Under $minHours h of it left today."} Then about $wind$kite$unknown")
+        "${why ?: "Under $minHours h of it left today."} Then about $wind$kite$unknown$tide")
 }
 
 /** Looks 12 hours ahead for a thunderstorm. The line to show, and whether it is for today. */

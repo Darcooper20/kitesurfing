@@ -69,8 +69,22 @@ class MainViewModel @JvmOverloads constructor(
     private val seaFor: suspend (Spot) -> com.darcooper.kite.data.Marine = { OpenMeteo.fetchSea(it.lat, it.lon) },
     private val pastWindFor: suspend (Spot, Long, Long) -> List<com.darcooper.kite.domain.WindSample> =
         { s, from, to -> OpenMeteo.fetchPastWind(s.lat, s.lon, from, to) },
+    private val currentFor: suspend (List<Pair<Double, Double>>) -> List<NowWind> = { OpenMeteo.fetchCurrent(it) },
+    private val wavesFor: suspend (List<Pair<Double, Double>>) -> List<WaveSeries> = { OpenMeteo.fetchWaveGrid(it) },
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : AndroidViewModel(app) {
     private val store = Store(app.filesDir)
+
+    /** The time the screens go by. [tick] moves it every minute while the app is in view, and at once when it is opened again. */
+    var nowMs by androidx.compose.runtime.mutableLongStateOf(clock()); private set
+
+    /** Changes every few minutes of [nowMs]. Screens ask for their data again when it does; what is still fresh is not downloaded. */
+    val refreshKey: Long get() = nowMs / REFRESH_MS
+
+    fun tick() {
+        nowMs = clock()
+        rebuildField()
+    }
 
     var userSpots by mutableStateOf(store.loadUserSpots()); private set
     var osmSpots by mutableStateOf(store.loadOsmSpots()); private set
@@ -112,7 +126,7 @@ class MainViewModel @JvmOverloads constructor(
     private val obsAt = HashMap<String, Long>()
 
     fun loadObservations(spot: Spot, force: Boolean = false) {
-        val t = System.currentTimeMillis()
+        val t = clock()
         if (!force && t - (obsAt[spot.id] ?: 0) < OBS_CACHE_MS) return
         obsAt[spot.id] = t
         viewModelScope.launch {
@@ -128,6 +142,7 @@ class MainViewModel @JvmOverloads constructor(
     fun setBureauNoteForTest(v: String?) { bureauNote = v }
 
     val tides = mutableStateMapOf<String, TideTable>()
+    private val tidesAt = HashMap<String, Long>()
     private val noaaStations by lazy {
         runCatching {
             NoaaTides.parseStations(getApplication<Application>().assets.open("noaa_stations.txt").bufferedReader().use { it.readText() })
@@ -136,10 +151,12 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Loads official tide predictions when a NOAA station is close enough. USA only. */
     fun loadTides(spot: Spot) {
-        if (tides[spot.id] != null) return
+        // The table covers the days ahead of its download, so one from yesterday is running out.
+        val t = clock()
+        if (tides[spot.id] != null && t - (tidesAt[spot.id] ?: 0) < TIDE_CACHE_MS) return
         viewModelScope.launch {
             val near = withContext(Dispatchers.Default) { NoaaTides.nearest(noaaStations, spot.lat, spot.lon) } ?: return@launch
-            runCatching { NoaaTides.fetch(near.first, near.second) }.onSuccess { if (it.points.size >= 2) tides[spot.id] = it }
+            runCatching { NoaaTides.fetch(near.first, near.second) }.onSuccess { if (it.points.size >= 2) { tides[spot.id] = it; tidesAt[spot.id] = t } }
         }
     }
 
@@ -149,7 +166,7 @@ class MainViewModel @JvmOverloads constructor(
     private val historyAt = HashMap<String, Long>()
 
     fun loadStationHistory(spot: Spot, force: Boolean = false) {
-        val t = System.currentTimeMillis()
+        val t = clock()
         if (!force && t - (historyAt[spot.id] ?: 0) < OBS_CACHE_MS) return
         historyAt[spot.id] = t
         viewModelScope.launch {
@@ -159,7 +176,7 @@ class MainViewModel @JvmOverloads constructor(
             }.onSuccess { if (it != null) stationHistory[spot.id] = it }.onFailure { historyAt.remove(spot.id) }
         }
     }
-    fun setStationHistoryForTest(spotId: String, h: StationHistory) { stationHistory[spotId] = h; historyAt[spotId] = System.currentTimeMillis() }
+    fun setStationHistoryForTest(spotId: String, h: StationHistory) { stationHistory[spotId] = h; historyAt[spotId] = clock() }
 
     /** How the models did against the nearest station over the last week, per spot id. */
     class ModelCheckResult(val station: Observation, val checks: List<com.darcooper.kite.domain.ModelCheck>, val obsHours: Int)
@@ -195,7 +212,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun loadBriefs(wanted: List<Spot>) {
         if (briefLoading) return
-        val t = System.currentTimeMillis()
+        val t = clock()
         val need = wanted.filter { s -> briefs[s.id]?.let { t - it.fetchedAtMs > BRIEF_CACHE_MS } ?: true }.take(OpenMeteo.MAX_BATCH)
         if (need.isEmpty()) return
         briefLoading = true
@@ -250,7 +267,7 @@ class MainViewModel @JvmOverloads constructor(
 
     // ---- Backup ---------------------------------------------------------------------------
 
-    fun backupJson(): String = store.exportBackup(System.currentTimeMillis())
+    fun backupJson(): String = store.exportBackup(clock())
     fun sessionsCsvText(): String = sessionsCsv(sessions, kites)
 
     /** Merges a backup file in. Returns a line describing what happened. */
@@ -263,6 +280,7 @@ class MainViewModel @JvmOverloads constructor(
         "Imported ${b.sessions.size} sessions, ${b.kites.size} kites and ${b.userSpots.size} spots."
     }.getOrElse { it.message ?: "Import failed." }
     private var nowLoading = false
+    private var pendingNow: List<Spot>? = null
 
     // ---- Map wind layer -------------------------------------------------------------------
 
@@ -291,7 +309,7 @@ class MainViewModel @JvmOverloads constructor(
     var wash by mutableStateOf<ScalarField?>(null); private set
 
     /** The hour the wind layer shows, as hours since the Unix epoch. */
-    val windEpochHour: Long get() = System.currentTimeMillis() / 3_600_000 + hoursAheadState
+    val windEpochHour: Long get() = nowMs / 3_600_000 + hoursAheadState
 
     /** Live rain radar: the newest picture, refreshed when older than five minutes. */
     var radarFrame by mutableStateOf<com.darcooper.kite.data.RainViewer.Frame?>(null); private set
@@ -303,11 +321,11 @@ class MainViewModel @JvmOverloads constructor(
         set(v) { radarState = v; if (v) loadRadar() else radarStatus = null }
 
     fun loadRadar() {
-        if (!radarState || System.currentTimeMillis() - radarFetchedMs < 5 * 60_000 && radarFrame != null) return
+        if (!radarState || clock() - radarFetchedMs < 5 * 60_000 && radarFrame != null) return
         radarStatus = "Loading radar…"
         viewModelScope.launch {
             runCatching { com.darcooper.kite.data.RainViewer.latest() }
-                .onSuccess { radarFrame = it; radarFetchedMs = System.currentTimeMillis(); radarStatus = null }
+                .onSuccess { radarFrame = it; radarFetchedMs = clock(); radarStatus = null }
                 .onFailure { radarStatus = "Radar unavailable: ${it.message ?: it.javaClass.simpleName}" }
         }
     }
@@ -333,7 +351,9 @@ class MainViewModel @JvmOverloads constructor(
 
     // ---- Stations and the user's own map markers ------------------------------------------
 
-    var stationsOn by mutableStateOf(true)
+    var stationsOn: Boolean
+        get() = settings.stations
+        set(v) = updateSettings(settings.copy(stations = v))
     var stations by mutableStateOf<List<Observation>>(emptyList()); private set
     private var stationsKey = ""
 
@@ -341,7 +361,7 @@ class MainViewModel @JvmOverloads constructor(
         if (!stationsOn || zoom < 7.0) { stations = emptyList(); stationsKey = ""; return }
         // Snap the box outwards to whole degrees so small pans do not refetch.
         val s = kotlin.math.floor(south); val w = kotlin.math.floor(west); val n = kotlin.math.ceil(north); val e = kotlin.math.ceil(east)
-        val key = "$s,$w,$n,$e," + System.currentTimeMillis() / OBS_CACHE_MS
+        val key = "$s,$w,$n,$e," + clock() / OBS_CACHE_MS
         if (key == stationsKey) return
         stationsKey = key
         viewModelScope.launch {
@@ -361,10 +381,14 @@ class MainViewModel @JvmOverloads constructor(
         store.saveMarkers(markers)
     }
 
-    var satelliteOn by mutableStateOf(false)
+    var satelliteOn: Boolean
+        get() = settings.satellite
+        set(v) = updateSettings(settings.copy(satellite = v))
 
     /** Colour spot badges by whether the wind suits the rider, not by raw speed. */
-    var badgesByRideable by mutableStateOf(false)
+    var badgesByRideable: Boolean
+        get() = settings.rideableBadges
+        set(v) = updateSettings(settings.copy(rideableBadges = v))
     private var gridSpec by mutableStateOf<GridSpec?>(null)
 
     /** The last grid whose nodes were all loaded. Shown while a newer area is still loading. */
@@ -388,7 +412,7 @@ class MainViewModel @JvmOverloads constructor(
      * falls back to the previous area's field, so the layer never blanks out during a pan.
      */
     private fun rebuildField() {
-        val hour = System.currentTimeMillis() / 3_600_000 + hoursAheadState
+        val hour = windEpochHour
         val key = listOf(gridSpec, gridVersion, hour, washState)
         if (key == fieldKey) return
         val windKey = key.take(3)
@@ -415,7 +439,7 @@ class MainViewModel @JvmOverloads constructor(
             return
         }
         gridSpec = g
-        val t = System.currentTimeMillis()
+        val t = clock()
         val missing = ArrayList<Pair<NodeKey, Pair<Double, Double>>>()
         var absent = 0
         for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
@@ -457,7 +481,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Loads wave height for the grid's nodes that are missing it. Land nodes come back empty. */
     private fun loadWaves(g: GridSpec) {
         if (waveLoading) return
-        val t = System.currentTimeMillis()
+        val t = clock()
         val missing = ArrayList<Pair<NodeKey, Pair<Double, Double>>>()
         for (iy in 0 until g.ny) for (ix in 0 until g.nx) {
             val k = g.key(ix, iy)
@@ -467,21 +491,21 @@ class MainViewModel @JvmOverloads constructor(
         waveLoading = true
         viewModelScope.launch {
             missing.chunked(GRID_CHUNK).map { chunk ->
-                async { chunk to runCatching { OpenMeteo.fetchWaveGrid(chunk.map { it.second }) } }
+                async { chunk to runCatching { wavesFor(chunk.map { it.second }) } }
             }.awaitAll().forEach { (chunk, r) ->
+                // Land comes back as empty values, so a failure is a failed download and is asked for again next time.
                 r.onSuccess { series -> chunk.zip(series).forEach { (m, n) -> waveNodes[m.first] = n } }
-                    // A chunk that is all land can be refused; remember it as empty so it is not retried.
-                    .onFailure { chunk.forEach { m -> waveNodes[m.first] = WaveSeries(0, emptyList(), t) } }
             }
             gridVersion++
             rebuildField()
             waveLoading = false
+            gridSpec?.let { if (it != g && washState == Wash.WAVE) loadWaves(it) }
         }
     }
 
     /** Test hook: installs station readings without a download. */
     fun setObservationsForTest(spotId: String, v: List<Observation>) {
-        observations[spotId] = v; obsAt[spotId] = System.currentTimeMillis()
+        observations[spotId] = v; obsAt[spotId] = clock()
     }
 
     /** Test hook: installs grid data directly. */
@@ -490,7 +514,9 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** Model shown in the headline numbers and the main forecast rows. */
-    var primaryModel by mutableStateOf(WindModel.BEST)
+    var primaryModel: WindModel
+        get() = WindModel.entries.firstOrNull { it.name == settings.model } ?: WindModel.BEST
+        set(v) = updateSettings(settings.copy(model = v.name))
 
     /** Last GPS fix (lat, lon), if any. */
     var myLocation by mutableStateOf<Pair<Double, Double>?>(null)
@@ -504,32 +530,39 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Fetches current wind for those of [wanted] that are missing or stale, in one request. */
     fun refreshNow(wanted: List<Spot>) {
-        if (nowLoading) return
-        val t = System.currentTimeMillis()
+        // Not dropped: the map has moved on while the last request was running.
+        if (nowLoading) { pendingNow = wanted; return }
+        val t = clock()
         val need = wanted.filter { s -> nowWind[s.id]?.let { t - it.fetchedAtMs > NOW_CACHE_MS } ?: true }
             .take(OpenMeteo.MAX_BATCH)
         if (need.isEmpty()) return
         nowLoading = true
         viewModelScope.launch {
-            runCatching { OpenMeteo.fetchCurrent(need.map { it.lat to it.lon }) }
+            runCatching { currentFor(need.map { it.lat to it.lon }) }
                 .onSuccess { r -> need.zip(r).forEach { (s, w) -> nowWind[s.id] = w }; store.saveNow(nowWind.toMap()) }
             nowLoading = false
+            pendingNow?.let { pendingNow = null; refreshNow(it) }
         }
     }
     var osmStatus by mutableStateOf<String?>(null)
 
-    /** Last map camera (lat, lon, zoom), kept so the map reopens where it was left. */
+    /** Map camera (lat, lon, zoom) as it was left since the app was started, or null when the map has not been left yet. */
     var camera: Triple<Double, Double, Double>? = null
+        set(v) { field = v; if (v != null) updateSettings(settings.copy(mapAt = v.toList())) }
+
+    /** Where the map opens: where it was left, now or the last time the app was used. */
+    val mapStart: Triple<Double, Double, Double>?
+        get() = camera ?: settings.mapAt.takeIf { it.size == 3 }?.let { (lat, lon, zoom) -> Triple(lat, lon, zoom) }
 
     fun loadConditions(spot: Spot, force: Boolean = false) {
         // Read again each time: the background check may have kept an outlook since.
         store.loadKept(spot.id)?.let { keptForecasts[spot.id] = it }
         val current = conditions[spot.id]
         if (current is LoadState.Loading || (current as? LoadState.Ready)?.offline == "Refreshing…") return
-        if (!force && current is LoadState.Ready && System.currentTimeMillis() - current.data.fetchedAtMs < CACHE_MS) return loadSeaAgain(spot)
+        if (!force && current is LoadState.Ready && clock() - current.data.fetchedAtMs < CACHE_MS) return loadSeaAgain(spot)
         // Show the copy kept on the phone straight away; it is replaced when the download lands.
         val kept = (current as? LoadState.Ready)?.data ?: store.loadConditions(spot.id)
-        if (kept != null && !force && System.currentTimeMillis() - kept.fetchedAtMs < CACHE_MS) {
+        if (kept != null && !force && clock() - kept.fetchedAtMs < CACHE_MS) {
             conditions[spot.id] = LoadState.Ready(kept)
             return loadSeaAgain(spot)
         }
@@ -546,7 +579,7 @@ class MainViewModel @JvmOverloads constructor(
             // Moved while this was loading: the forecast is for the old place.
             if (spots.any { it.id == spot.id && (it.lat != spot.lat || it.lon != spot.lon) }) return@launch
             // Until the sea data lands it counts as missing, so a visit after the app was closed asks for it again.
-            val wind = SpotConditions(forecast, kept?.marine, System.currentTimeMillis(), seaFailed = true)
+            val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true)
             conditions[spot.id] = LoadState.Ready(wind, seaLoading = true)
             withContext(Dispatchers.IO) {
                 runCatching { store.saveConditions(spot.id, wind) }
@@ -747,10 +780,10 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun putActive(v: com.darcooper.kite.data.ActiveSession?) { active = v; store.saveActive(v) }
 
-    fun startSession(spot: Spot?, nowMs: Long = System.currentTimeMillis()) =
+    fun startSession(spot: Spot?, nowMs: Long = clock()) =
         putActive(com.darcooper.kite.data.ActiveSession(nowMs, spot?.id, spot?.name.orEmpty()))
 
-    fun stopSession(nowMs: Long = System.currentTimeMillis()) { active?.let { if (it.endMs == null) putActive(it.copy(endMs = nowMs)) } }
+    fun stopSession(nowMs: Long = clock()) { active?.let { if (it.endMs == null) putActive(it.copy(endMs = nowMs)) } }
 
     /** Back on the water: undo Stop and keep the original start time. */
     fun resumeSession() { active?.let { putActive(it.copy(endMs = null)) } }
@@ -770,14 +803,14 @@ class MainViewModel @JvmOverloads constructor(
     /** Measured wind across a session from the nearest reporting station, or null when there is none. */
     suspend fun stationWindow(spot: Spot, startMs: Long, endMs: Long): StationWindow? = runCatching {
         val station = Stations.near(spot.lat, spot.lon).firstOrNull() ?: return null
-        val hours = ((System.currentTimeMillis() - startMs) / 3_600_000 + 2).toInt()
+        val hours = ((clock() - startMs) / 3_600_000 + 2).toInt()
         val wind = com.darcooper.kite.domain.windowWind(Stations.historyOf(station.stationId, hours), startMs, endMs) ?: return null
         StationWindow(station, wind)
     }.getOrNull()
 
     /** The model's wind across hours the loaded forecast does not reach back to, or null when it cannot be had. */
     suspend fun pastWind(spot: Spot, startMs: Long, endMs: Long): com.darcooper.kite.domain.WindowWind? {
-        if (System.currentTimeMillis() - startMs > OpenMeteo.PAST_LIMIT_DAYS * 86_400_000L) return null
+        if (clock() - startMs > OpenMeteo.PAST_LIMIT_DAYS * 86_400_000L) return null
         return runCatching { com.darcooper.kite.domain.windowWind(pastWindFor(spot, startMs, endMs), startMs, endMs) }.getOrNull()
     }
 
@@ -794,6 +827,8 @@ class MainViewModel @JvmOverloads constructor(
 
     private companion object {
         const val CACHE_MS = 30 * 60 * 1000L
+        const val REFRESH_MS = 5 * 60 * 1000L
+        const val TIDE_CACHE_MS = 12 * 60 * 60 * 1000L
         const val NOW_CACHE_MS = 20 * 60 * 1000L
         const val GRID_CACHE_MS = 60 * 60 * 1000L
         const val GRID_CHUNK = 10

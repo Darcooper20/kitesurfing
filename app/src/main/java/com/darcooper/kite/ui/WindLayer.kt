@@ -262,7 +262,7 @@ private val SLIDER_FMT = DateTimeFormatter.ofPattern("EEE d MMM HH:00")
 @Composable
 fun WindTimeBar(
     hoursAhead: Int, onChange: (Int) -> Unit, status: String?, modifier: Modifier = Modifier,
-    playing: Boolean = false, onPlay: (() -> Unit)? = null,
+    playing: Boolean = false, onPlay: (() -> Unit)? = null, nowMs: Long = System.currentTimeMillis(),
 ) {
     Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = 4.dp) {
@@ -276,10 +276,10 @@ fun WindTimeBar(
                 }
             }
             Column(Modifier.width(124.dp)) {
-                val t = Instant.ofEpochMilli(System.currentTimeMillis() + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
+                val t = Instant.ofEpochMilli(nowMs + hoursAhead * 3_600_000L).atZone(ZoneId.systemDefault())
                 Text(if (hoursAhead == 0) "Now" else SLIDER_FMT.format(t), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(status ?: when {
-                    hoursAhead == 0 -> "Now · spot badges show current wind"
+                    hoursAhead == 0 -> "Badges show the current wind"
                     hoursAhead < 48 -> "+$hoursAhead h · badges show this hour"
                     hoursAhead <= 120 -> "+${hoursAhead / 24} d ${hoursAhead % 24} h · badges show this hour"
                     else -> "+${hoursAhead / 24} d · trend only"

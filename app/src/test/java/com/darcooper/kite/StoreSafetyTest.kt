@@ -104,9 +104,11 @@ class StoreSafetyTest {
         assertNull(Store(dir).loadActive())
     }
 
+    private fun widget(spot: String) = com.darcooper.kite.data.WidgetData(spot, com.darcooper.kite.data.Brief(emptyList(), 0, emptyList(), emptyList(), emptyList(), emptyList(), emptyList()))
+
     @Test fun `downloads that can be fetched again are not copied twice`() {
         val store = Store(dir)
-        store.saveNow(emptyMap()); store.saveNow(emptyMap()); store.saveWidget(listOf("a")); store.saveWidget(listOf("b"))
+        store.saveNow(emptyMap()); store.saveNow(emptyMap()); store.saveWidget(widget("a")); store.saveWidget(widget("b"))
         assertEquals(emptyList<String>(), dir.listFiles()!!.map { it.name }.filter { it.endsWith(".last") })
     }
 
@@ -141,11 +143,11 @@ class StoreSafetyTest {
     @Test fun `many saves at once never leave an unreadable file`() {
         val go = CountDownLatch(1)
         val pool = Executors.newFixedThreadPool(8)
-        repeat(120) { i -> pool.submit { go.await(); Store(dir).saveWidget(List(60) { "line $i $it" }) } }
+        repeat(120) { i -> pool.submit { go.await(); Store(dir).saveWidget(widget("line $i ".repeat(60))) } }
         go.countDown(); pool.shutdown()
         assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS))
-        val w = Store(dir).loadWidget()
+        val w = Store(dir).loadWidget()!!.spot.trim().split("line ").filter { it.isNotBlank() }.map { it.trim() }
         assertEquals(60, w.size)
-        assertEquals("all lines come from the same save", 1, w.map { it.split(" ")[1] }.toSet().size)
+        assertEquals("all of it comes from the same save", 1, w.toSet().size)
     }
 }

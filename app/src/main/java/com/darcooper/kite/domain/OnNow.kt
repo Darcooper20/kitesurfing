@@ -31,10 +31,20 @@ const val ON_NOW_FORECAST_SHARE = 0.5
  * the beach: the station's reading plus [offsetKn], the steady difference your own sessions
  * there showed against that station, when there is one.
  */
-data class OnNow(val spot: Spot, val station: Observation, val estKn: Double, val offsetKn: Double?, val lightLeftSec: Long)
+data class OnNow(
+    val spot: Spot, val station: Observation, val estKn: Double, val offsetKn: Double?, val lightLeftSec: Long,
+    /** The spot has a tide limit and the sea level for now is not known. */
+    val tideUnchecked: Boolean = false,
+)
+
+/** How a check for one spot ended: [OFF] means a station was read and its wind does not suit. */
+enum class NowKind { ON, OFF, NO_READING, DARK, SKIPPED }
 
 /** The outcome of a check for one spot: [on] when it is on, and always a [line] that says what was found. */
-data class NowVerdict(val spot: Spot, val on: OnNow?, val line: String)
+data class NowVerdict(val spot: Spot, val on: OnNow?, val line: String, val kind: NowKind) {
+    /** The finding without "on now:" or "not on:" before it. */
+    val finding: String get() = line.substringAfter(": ")
+}
 
 private fun speedWords(kn: Double, unit: String) = knTo(kn, unit).roundToInt().toString()
 
@@ -62,17 +72,17 @@ fun onNowVerdict(
     spot: Spot, stations: List<Observation>, range: RideRange, sessions: List<Session>, nowSec: Long,
     brief: Brief? = null, unit: String = "kn",
 ): NowVerdict {
-    fun no(line: String) = NowVerdict(spot, null, line)
+    fun no(line: String, kind: NowKind = NowKind.OFF) = NowVerdict(spot, null, line, kind)
     val light = daylightLeftSec(spot.lat, spot.lon, nowSec)
-    if (light <= 0) return no("not checked: it is dark there")
-    if (light < ON_NOW_MIN_LIGHT_SEC) return no("not checked: under ${ON_NOW_MIN_LIGHT_SEC / 60} min of daylight left")
+    if (light <= 0) return no("not checked: it is dark there", NowKind.DARK)
+    if (light < ON_NOW_MIN_LIGHT_SEC) return no("not checked: under ${ON_NOW_MIN_LIGHT_SEC / 60} min of daylight left", NowKind.DARK)
     val fresh = stations
         .filter { it.windKn != null && it.distanceKm <= ON_NOW_MAX_KM && nowSec - it.epochSec <= ON_NOW_MAX_AGE_SEC }
         .sortedBy { it.distanceKm }
     fun learned(o: Observation) = spotOffset(sessions, spot.id, stationRef(o.stationId))?.takeIf { it.usable }?.offsetKn
     val station = fresh.firstOrNull { learned(it) != null } ?: fresh.firstOrNull()
     val read = station?.windKn
-        ?: return no("not on: no station within ${ON_NOW_MAX_KM.roundToInt()} km has a reading from the last ${ON_NOW_MAX_AGE_SEC / 60} min")
+        ?: return no("not on: no station within ${ON_NOW_MAX_KM.roundToInt()} km has a reading from the last ${ON_NOW_MAX_AGE_SEC / 60} min", NowKind.NO_READING)
     val offset = learned(station)
     val est = read + (offset ?: 0.0)
     val reading = readingWords(station, read, unit, nowSec) +
@@ -96,7 +106,8 @@ fun onNowVerdict(
             if (spot.minTideM != null && level != null && level < spot.minTideM) return no("not on: $reading, but the water is below the spot's tide limit")
         }
     }
-    return NowVerdict(spot, OnNow(spot, station, est, offset, light), "on now: $reading")
+    val tide = if (spot.minTideM != null && brief?.seaLevelM?.getOrNull(indexForEpoch(brief.times, brief.utcOffsetSec, nowSec * 1000)) == null) ", tide not checked" else ""
+    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != ""), "on now: $reading$tide", NowKind.ON)
 }
 
 /** The alert for [spot], or null when it is not on now. See [onNowVerdict] for the rules. */
@@ -137,6 +148,7 @@ fun onNowWords(o: OnNow, unit: String, nowSec: Long): Pair<String, String> {
         tens == 0L -> "$hours h of daylight left."
         else -> "$hours h $tens min of daylight left."
     }
+    if (o.tideUnchecked) parts += "The tide was not checked."
     parts += "A station reading, not the beach: check before you go."
     val dir = o.station.dirDeg?.let { " " + compass(it) } ?: ""
     return "${o.spot.name}: on now, about ${speedWords(o.estKn, unit)} $unit$dir" to parts.joinToString(" ")

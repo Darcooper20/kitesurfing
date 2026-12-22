@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.maplibre.android.MapLibre
 
@@ -73,6 +74,17 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** Moves the app's clock on: at once when the app comes back into view, then at every full minute until it leaves again. */
+@Composable
+fun KeepTime(vm: MainViewModel) {
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            while (true) { vm.tick(); kotlinx.coroutines.delay(60_000 - System.currentTimeMillis() % 60_000) }
+        }
+    }
+}
+
 private enum class Tab(val label: String) { MAP("Map"), SPOTS("Spots"), SESSIONS("Sessions"), KITES("Kites"), SETTINGS("More") }
 
 @Composable
@@ -83,11 +95,10 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
     androidx.compose.runtime.LaunchedEffect(wanted) { if (wanted != null) { openSpotId = wanted; onOpened() } }
     if (shared != null) SharedSpotDialog(vm, shared, onDone = { id -> onSharedDone(); if (id != null) openSpotId = id })
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    // Keep the background check and the widget in step with the app each time it opens.
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings) }
-        runCatching { com.darcooper.kite.work.Alerts.check(ctx, notify = false) }
-    }
+    KeepTime(vm)
+    // Keep the background check in step with the app each time it starts, and the widget while it is open.
+    androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings) } }
+    androidx.compose.runtime.LaunchedEffect(vm.refreshKey) { runCatching { com.darcooper.kite.work.Alerts.freshen(ctx) } }
     androidx.compose.runtime.LaunchedEffect(Unit) { vm.checkForUpdate(ctx) }
     // Null: not logging. Empty string: logging without a spot. Otherwise the spot id.
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }

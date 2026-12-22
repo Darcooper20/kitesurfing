@@ -177,9 +177,9 @@ fun OutlookStrip(days: List<DayOutlook>) {
  * Drawn on one canvas so five days of cells scroll smoothly.
  */
 @Composable
-fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
+fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Long = System.currentTimeMillis()) {
     val f: Forecast = data.forecast
-    val now = indexForEpoch(f.times, f.utcOffsetSec, System.currentTimeMillis()).coerceAtLeast(0)
+    val now = indexForEpoch(f.times, f.utcOffsetSec, nowMs).coerceAtLeast(0)
     val cols = remember(f, now) { forecastColumns(f.times, now) }
     if (cols.isEmpty() || f.models.isEmpty()) return
     val main = f.models.firstOrNull { it.model == primary } ?: f.models.first()
@@ -338,9 +338,9 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel) {
 
 /** Tide curve for the next 48 hours with highs and lows labelled. */
 @Composable
-fun TideChart(data: SpotConditions, modifier: Modifier = Modifier) {
+fun TideChart(data: SpotConditions, nowMs: Long = System.currentTimeMillis(), modifier: Modifier = Modifier) {
     val m = data.marine ?: return
-    val start = indexForEpoch(m.times, data.forecast.utcOffsetSec, System.currentTimeMillis()).coerceAtLeast(0)
+    val start = indexForEpoch(m.times, data.forecast.utcOffsetSec, nowMs).coerceAtLeast(0)
     val end = minOf(m.times.size - 1, start + 48)
     val pts = (start..end).mapNotNull { i -> m.seaLevelM.getOrNull(i)?.let { i to it } }
     if (pts.size < 4) return

@@ -29,7 +29,9 @@ import com.darcooper.kite.data.Settings
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.Stations
 import com.darcooper.kite.data.Store
+import com.darcooper.kite.data.WidgetData
 import com.darcooper.kite.data.mergeSpots
+import com.darcooper.kite.domain.NowKind
 import com.darcooper.kite.domain.NowVerdict
 import com.darcooper.kite.domain.OnNow
 import com.darcooper.kite.domain.RideRange
@@ -38,6 +40,7 @@ import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.dayLabel
 import com.darcooper.kite.domain.hourOf
 import com.darcooper.kite.domain.indexForEpoch
+import com.darcooper.kite.domain.knTo
 import com.darcooper.kite.domain.onNowKey
 import com.darcooper.kite.domain.onNowVerdict
 import com.darcooper.kite.domain.onNowWords
@@ -48,13 +51,22 @@ import com.darcooper.kite.ui.MainActivity
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
+/** "18 kn", or the same wind in another unit. */
+fun speedText(kn: Double, unit: String): String = "${knTo(kn, unit).roundToInt()} $unit"
+
 /** A rideable window at a spot, ready to show. */
 data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) {
     /** "Sat 6 Dec 13:00 to 17:00". */
     val whenText: String get() =
         "${dayLabel(brief.times[window.start])} %02d:00 to %02d:00".format(hourOf(brief.times[window.start]), (hourOf(brief.times[window.end]) + 1) % 24)
-    val windText: String get() =
-        "${window.avgKn.roundToInt()} kn" + (window.avgDir?.let { " ${compass(it)}" } ?: "") + (window.rainNote?.let { ", $it" } ?: "") + (window.stormNote?.let { ", $it" } ?: "")
+    /** When hour [i] of the outlook begins. Spots in different time zones can only be put in order by this. */
+    fun hourMs(i: Int): Long = java.time.LocalDateTime.parse(brief.times[i]).toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(brief.utcOffsetSec)) * 1000
+
+    fun windText(unit: String): String =
+        speedText(window.avgKn, unit) + (window.avgDir?.let { " ${compass(it)}" } ?: "") + (window.rainNote?.let { ", $it" } ?: "") + (window.stormNote?.let { ", $it" } ?: "")
+
+    /** The spot has a tide limit and the sea level for the window is not known. */
+    val tideUnchecked: Boolean get() = spot.minTideM != null && brief.seaLevelM.getOrNull(window.start) == null
 
     /** Identifies the window by spot and day, so a shifting forecast does not re-announce it. */
     val key: String get() = spot.id + "@" + brief.times[window.start].take(10)
@@ -83,11 +95,14 @@ object Alerts {
     /** Minutes between "on now" checks. Stations report every 10 to 60 minutes. */
     const val NOW_EVERY_MIN = 30L
 
-    /** Starts or stops the two background checks to match the settings. Both wait for a network. */
-    fun schedule(ctx: Context, settings: Settings) {
+    private fun widgetIds(ctx: Context): IntArray =
+        AppWidgetManager.getInstance(ctx)?.getAppWidgetIds(ComponentName(ctx, KiteWidget::class.java)) ?: IntArray(0)
+
+    /** Starts or stops the two background checks to match the settings. Both wait for a network. A widget on the home screen needs the forecast check too. */
+    fun schedule(ctx: Context, settings: Settings, widget: Boolean = widgetIds(ctx).isNotEmpty()) {
         val wm = WorkManager.getInstance(ctx)
         val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-        if (settings.alertsOn) {
+        if (settings.alertsOn || widget) {
             val req = PeriodicWorkRequestBuilder<RideableWorker>(3, TimeUnit.HOURS).setConstraints(online).build()
             wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, req)
         } else wm.cancelUniqueWork(WORK)
@@ -101,41 +116,40 @@ object Alerts {
      * Checks the favourite spots, refreshes the widget, and notifies about windows not yet
      * announced. Returns what it found. Safe to call from the app as well as the worker.
      */
-    suspend fun check(ctx: Context, notify: Boolean): List<SpotWindow> {
+    suspend fun check(
+        ctx: Context, notify: Boolean, nowMs: Long = System.currentTimeMillis(),
+        briefs: suspend (List<Spot>) -> List<Brief> = { OpenMeteo.fetchBriefWithTide(it) },
+    ): List<SpotWindow> {
         val store = Store(ctx.filesDir)
         val favs = store.loadFavourites()
         val spots = mergeSpots(SeedSpots.all, store.loadOsmSpots(), store.loadUserSpots()).filter { it.id in favs }.take(OpenMeteo.MAX_BATCH)
         if (spots.isEmpty()) {
-            store.saveWidget(listOf("Kite", "Star a spot to see it here", ""))
+            store.dropWidget()
             refreshWidget(ctx)
             return emptyList()
         }
         val settings = store.loadSettings()
         val range = rideRange(store.loadKites(), store.loadSessions(), settings)
-        val briefs = OpenMeteo.fetchBriefWithTide(spots)
+        val outlooks = briefs(spots)
         // Keep the day's first outlook for each starred spot, so its chart can later show the forecast as it stood.
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            spots.zip(briefs).forEach { (s, b) -> runCatching { store.keepBrief(s.id, b) } }
+            spots.zip(outlooks).forEach { (s, b) -> runCatching { store.keepBrief(s.id, b) } }
         }
-        val now = System.currentTimeMillis()
-        val found = spots.zip(briefs).flatMap { (s, b) -> upcomingWindows(s, b, range, now, settings.minHours) }
-            .sortedBy { it.brief.times[it.window.start] }
+        val found = spots.zip(outlooks).flatMap { (s, b) -> upcomingWindows(s, b, range, nowMs, settings.minHours) }
+            .sortedBy { it.hourMs(it.window.start) }
 
-        val first = spots.first()
-        val fb = briefs.first()
-        val i = indexForEpoch(fb.times, fb.utcOffsetSec, now)
-        val nowLine = fb.speedKn.getOrNull(i)?.let { kn ->
-            "${kn.roundToInt()} kn" + (fb.dirDeg.getOrNull(i)?.let { " ${compass(it)}" } ?: "") +
-                (fb.gustKn.getOrNull(i)?.let { " · gusts ${it.roundToInt()}" } ?: "")
-        } ?: "No data"
         val next = found.firstOrNull()
-        store.saveWidget(listOf(first.name, nowLine, next?.let { "Next: ${it.spot.name}, ${it.whenText}, ${it.windText}" } ?: "No rideable window in 48 h"))
+        val unit = settings.speedUnit
+        store.saveWidget(WidgetData(
+            spots.first().name, outlooks.first(), next?.let { "Next: ${it.spot.name}, ${it.whenText}, ${it.windText(unit)}" } ?: "No rideable window in 48 h",
+            next?.let { it.hourMs(it.window.end) + 3_600_000L } ?: (nowMs + 24 * 3_600_000L), unit,
+        ))
         refreshWidget(ctx)
 
         if (notify && settings.alertsOn) {
             val sent = store.loadAlerted()
             val fresh = found.filter { it.key !in sent }
-            fresh.forEach { post(ctx, it) }
+            fresh.forEach { post(ctx, it, settings.speedUnit) }
             if (fresh.isNotEmpty()) store.addAlerted(fresh.map { it.key }.toSet())
         }
         return found
@@ -169,8 +183,8 @@ object Alerts {
         // First what can be told without a download: darkness, and spots already announced today.
         val early = HashMap<Spot, NowVerdict>()
         for (spot in spots) {
-            val dark = onNowVerdict(spot, emptyList(), range, sessions, nowSec).takeIf { it.line.startsWith("not checked") }
-            val verdict = dark ?: if (notify && onNowKey(spot, nowSec) in sent) NowVerdict(spot, null, "not checked: already announced today") else null
+            val dark = onNowVerdict(spot, emptyList(), range, sessions, nowSec).takeIf { it.kind == NowKind.DARK }
+            val verdict = dark ?: if (notify && onNowKey(spot, nowSec) in sent) NowVerdict(spot, null, "not checked: already announced today", NowKind.SKIPPED) else null
             if (verdict != null) early[spot] = verdict
         }
         val open = spots.filter { it !in early }
@@ -181,13 +195,13 @@ object Alerts {
             early[spot] ?: run {
                 val brief = outlook[spot]
                 if (!worthChecking(brief, range, nowSec)) {
-                    NowVerdict(spot, null, "not checked: the forecast is under half of your lowest rideable wind")
+                    NowVerdict(spot, null, "not checked: the forecast is under half of your lowest rideable wind", NowKind.SKIPPED)
                 } else {
                     runCatching { stations(spot) }.fold(
                         { onNowVerdict(spot, it, range, sessions, nowSec, brief, settings.speedUnit) },
                         { e ->
                             if (e is kotlinx.coroutines.CancellationException) throw e
-                            NowVerdict(spot, null, "not checked: the stations could not be read (${e.message ?: e.javaClass.simpleName})")
+                            NowVerdict(spot, null, "not checked: the stations could not be read (${e.message ?: e.javaClass.simpleName})", NowKind.NO_READING)
                         },
                     )
                 }
@@ -206,18 +220,19 @@ object Alerts {
         Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun post(ctx: Context, w: SpotWindow) {
+    private fun post(ctx: Context, w: SpotWindow, unit: String) {
         if (!canNotify(ctx)) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Rideable wind", NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(
-            ctx, 0, Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_SPOT, w.spot.id),
+            // A number of its own: with a shared one Android gives every alert the spot of the last.
+            ctx, w.key.hashCode(), Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_SPOT, w.spot.id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_wind)
-            .setContentTitle("${w.spot.name}: ${w.windText}")
-            .setContentText("${w.whenText} · forecast, check before you go")
+            .setContentTitle("${w.spot.name}: ${w.windText(unit)}")
+            .setContentText("${w.whenText} · forecast" + (if (w.tideUnchecked) ", tide not checked" else "") + ", check before you go")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
@@ -245,9 +260,14 @@ object Alerts {
     }
 
     fun refreshWidget(ctx: Context) {
-        val mgr = AppWidgetManager.getInstance(ctx) ?: return
-        val ids = mgr.getAppWidgetIds(ComponentName(ctx, KiteWidget::class.java))
-        if (ids.isNotEmpty()) KiteWidget.render(ctx, mgr, ids)
+        val ids = widgetIds(ctx)
+        if (ids.isNotEmpty()) KiteWidget.render(ctx, AppWidgetManager.getInstance(ctx), ids)
+    }
+
+    /** Runs [check] quietly while the app is open, at most once an hour: it keeps the day's outlook and feeds the widget. */
+    suspend fun freshen(ctx: Context, nowMs: Long = System.currentTimeMillis(), briefs: suspend (List<Spot>) -> List<Brief> = { OpenMeteo.fetchBriefWithTide(it) }) {
+        val last = Store(ctx.filesDir).loadWidget()?.brief?.fetchedAtMs ?: 0
+        if (nowMs - last >= 3_600_000L) check(ctx, notify = false, nowMs, briefs)
     }
 }
 
