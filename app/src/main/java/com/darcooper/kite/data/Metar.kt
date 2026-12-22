@@ -25,6 +25,11 @@ object Metar {
     /** Readings older than this are dropped. */
     const val MAX_AGE_SEC = 3 * 3600L
 
+    /**
+     * Asked without hours, the service gives each station's newest report only, and leaves the
+     * station out when that one is stamped with a time still to come. Many airports send the
+     * report for the full hour some minutes early, so they vanished before every hour.
+     */
     fun url(lat: Double, lon: Double, half: Double): String =
         "https://aviationweather.gov/api/data/metar?bbox=${lat - half},${lon - half},${lat + half},${lon + half}&hours=${MAX_AGE_SEC / 3600}&format=json"
 
@@ -45,7 +50,8 @@ object Metar {
     ): List<Observation> = withContext(Dispatchers.IO) {
         val lat = (south + north) / 2
         val lon = (west + east) / 2
-        parse(get("https://aviationweather.gov/api/data/metar?bbox=$south,$west,$north,$east&format=json"), lat, lon)
+        // See url. Two hours, because one answer holds at most 400 reports and a map of the US east coast has 180 in that time.
+        parse(get("https://aviationweather.gov/api/data/metar?bbox=$south,$west,$north,$east&hours=2&format=json"), lat, lon)
             .filter { now - it.epochSec <= MAX_AGE_SEC }.take(60)
     }
 

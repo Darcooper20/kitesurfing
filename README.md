@@ -158,6 +158,7 @@ The spot page now leads with a line chart of the wind forecast for 1, 3 or 5 day
   - Stations for where the map had been could replace those for where it is.
   - The airport service sometimes answers "502 Bad Gateway" and is fine a moment later. The stations then counted as failed; now they are asked for once more.
   - The spot page said "in the last 3 hours" about airport stations, but the service was only asked for its newest reports, which go back about 90 minutes. It is now asked for 3 hours.
+  - Many airports send the report for the full hour some minutes early, and the service left such an airport out until that hour had come. Before every hour the app could therefore find no station near a spot, miss an "it's on now" alert, or lose stations from the map. It now asks for the earlier reports too.
 
 ## Build
 
@@ -175,8 +176,8 @@ Needs JDK 17+ and the Android SDK (platform 35).
 - Tides come from an 8 km ocean model relative to mean sea level. They are not tide-table
   quality, especially inside bays. Not for navigation.
 - Wind shadow is a geometric estimate, not a flow model. Buildings and trees are not in the data.
-- **Tried on emulated phones, not on a real one.** In December 2026 the app was run on emulated Android 9 and 14 phones with live forecasts. Seen working there: the wind layer and the badges, spot pages, sharing a place to the app, forecast alerts and what opens when one is tapped, the widget, both background checks, the backup to a file and back, Android's own backup, and the in-app update up to Android's last step.
-  Not seen there: the street map and satellite pictures (their servers could not be reached), the rain radar, offline saving, GPS on the move, an "it's on now" alert in earnest, a backup to Google Drive, and how late a real phone runs the background checks.
+- **Tried on emulated phones, not on a real one.** In December 2026 the app was run on emulated Android 9 and 14 phones with live forecasts. Seen working there: the wind layer, the badges and the wind shadow, spot pages with and without a connection, sharing a place to the app, forecast alerts and what opens when one is tapped, "it's on now" alerts raised by the background check, the widget, the backup to a file and back, Android's own backup, and the in-app update up to Android's last step.
+  Not seen there: the street map and satellite pictures (their servers could not be reached), the rain radar, offline saving, GPS on the move, a backup to Google Drive, and how late a real phone runs the background checks.
 - The map screen itself cannot be rendered off-device; the other screens are checked by screenshot tests
   (`./gradlew :app:testDebugUnitTest` writes PNGs with synthetic data to `app/build/shots`).
 - Free Open-Meteo access is for non-commercial use only, and it has a daily limit. When that is reached the app says so and shows what it kept.
