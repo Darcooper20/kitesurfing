@@ -1,0 +1,34 @@
+# Puts the version that the in-app update offers on the repository's Releases page, with the same APK.
+# Started by hand: Actions, "Publish release", "Run workflow". Running it twice for one version changes nothing.
+name: Publish release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: releases
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er .versionName version.json)
+          echo "$(jq -er .sha256 version.json)  kite.apk" | sha256sum --check -
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "v$version is already on the Releases page."
+            exit 0
+          fi
+          # The commit the app was built from, noted when it was published.
+          source=$(git log -1 --format=%B | sed -n 's/^Source: //p')
+          cp kite.apk "kite-$version.apk"
+          jq -r .notes version.json > notes.txt
+          gh release create "v$version" "kite-$version.apk" --title "Kite $version" --notes-file notes.txt --target "${source:-$GITHUB_SHA}"
