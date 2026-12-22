@@ -76,7 +76,8 @@ class SpotPageTest {
 
     @Test fun `whether you can ride now is answered on the first screen, with the kite to take`() {
         show(sessions = listOf(18.0, 20.0, 23.0).mapIndexed { i, w -> Session("$i", i * 1000L, "s1", "Beach", "k9", w, null, 225, 0) })
-        rule.onNodeWithText("Rideable now, until 21:00").assertIsDisplayed()
+        // The sun sets at 20:43 on this made-up beach.
+        rule.onNodeWithText("Rideable now, until 20:43").assertIsDisplayed()
         rule.onNodeWithText("Take the 9 m.", substring = true).assertIsDisplayed()
     }
 

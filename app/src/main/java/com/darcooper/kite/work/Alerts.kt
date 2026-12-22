@@ -37,10 +37,10 @@ import com.darcooper.kite.domain.NowVerdict
 import com.darcooper.kite.domain.OnNow
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.RideWindow
-import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.dayLabel
-import com.darcooper.kite.domain.hourOf
-import com.darcooper.kite.domain.indexForEpoch
+import com.darcooper.kite.domain.directionKnown
+import com.darcooper.kite.domain.firstHour
+import com.darcooper.kite.domain.hourEpochs
 import com.darcooper.kite.domain.knTo
 import com.darcooper.kite.domain.onNowKey
 import com.darcooper.kite.domain.onNowVerdict
@@ -58,13 +58,11 @@ fun speedText(kn: Double, unit: String): String = "${knTo(kn, unit).roundToInt()
 /** A rideable window at a spot, ready to show. */
 data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) {
     /** "Sat 6 Dec 13:00 to 17:00". */
-    val whenText: String get() =
-        "${dayLabel(brief.times[window.start])} %02d:00 to %02d:00".format(hourOf(brief.times[window.start]), (hourOf(brief.times[window.end]) + 1) % 24)
+    val whenText: String get() = "${dayLabel(brief.times[window.start])} ${window.clock(brief.times)}"
     /** When hour [i] of the outlook begins. Spots in different time zones can only be put in order by this. */
-    fun hourMs(i: Int): Long = java.time.LocalDateTime.parse(brief.times[i]).toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(brief.utcOffsetSec)) * 1000
+    fun hourMs(i: Int): Long = hourEpochs(brief.times.subList(i, i + 1), brief.utcOffsetSec)[0]!! * 1000
 
-    fun windText(unit: String): String =
-        speedText(window.avgKn, unit) + (window.avgDir?.let { " ${compass(it)}" } ?: "") + (window.rainNote?.let { ", $it" } ?: "") + (window.stormNote?.let { ", $it" } ?: "")
+    fun windText(unit: String): String = listOfNotNull(window.windText(unit), window.rainNote, window.stormNote).joinToString(", ")
 
     /** The spot has a tide limit and the sea level for the window is not known. */
     val tideUnchecked: Boolean get() = spot.minTideM != null && brief.seaLevelM.getOrNull(window.start) == null
@@ -73,14 +71,10 @@ data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) 
     val key: String get() = spot.id + "@" + brief.times[window.start].take(10)
 }
 
-/** Upcoming windows for one spot, soonest first. */
+/** The windows at one spot that start within [horizonHours], soonest first. */
 fun upcomingWindows(spot: Spot, brief: Brief, range: RideRange, nowMs: Long, minHours: Int, horizonHours: Int = 48): List<SpotWindow> {
-    val from = indexForEpoch(brief.times, brief.utcOffsetSec, nowMs).coerceAtLeast(0)
-    return rideWindows(
-        brief.speedKn, brief.gustKn, brief.dirDeg, brief.isDay, brief.weatherCode,
-        spot.seaBearing, range, from, from + horizonHours, minHours,
-        levelM = brief.seaLevelM, minLevelM = spot.minTideM, dirMask = spot.dirMask,
-    ).map { SpotWindow(spot, it, brief) }
+    val from = firstHour(spot, brief, nowMs).coerceAtLeast(0)
+    return rideWindows(spot, brief, range, from, from + horizonHours, minHours).map { SpotWindow(spot, it, brief) }
 }
 
 object Alerts {
@@ -130,13 +124,14 @@ object Alerts {
             return emptyList()
         }
         val settings = store.loadSettings()
-        val range = rideRange(store.loadKites(), store.loadSessions(), settings)
+        val kites = store.loadKites()
+        val sessions = store.loadSessions()
         val outlooks = briefs(spots)
         // Keep the day's first outlook for each starred spot, so its chart can later show the forecast as it stood.
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             spots.zip(outlooks).forEach { (s, b) -> runCatching { store.keepBrief(s.id, b) } }
         }
-        val found = spots.zip(outlooks).flatMap { (s, b) -> upcomingWindows(s, b, range, nowMs, settings.minHours) }
+        val found = spots.zip(outlooks).flatMap { (s, b) -> upcomingWindows(s, b, rideRange(kites, sessions, settings, s.id), nowMs, settings.minHours) }
             .sortedBy { it.hourMs(it.window.start) }
 
         val next = found.firstOrNull()
@@ -147,11 +142,12 @@ object Alerts {
         ))
         refreshWidget(ctx)
 
-        if (notify && settings.alertsOn) {
+        // While Android blocks notifications nothing counts as announced, so it still can be once they are allowed.
+        if (notify && settings.alertsOn && canNotify(ctx)) {
             val sent = store.loadAlerted()
-            val fresh = found.filter { it.key !in sent }
-            fresh.forEach { post(ctx, it, settings.speedUnit) }
-            if (fresh.isNotEmpty()) store.addAlerted(fresh.map { it.key }.toSet())
+            val fresh = found.groupBy { it.key }.filterKeys { it !in sent }
+            fresh.values.forEach { post(ctx, it, settings.speedUnit) }
+            if (fresh.isNotEmpty()) store.addAlerted(fresh.keys)
         }
         return found
     }
@@ -177,14 +173,15 @@ object Alerts {
         if (spots.isEmpty()) return emptyList()
         val settings = store.loadSettings()
         val sessions = store.loadSessions()
-        val range = rideRange(store.loadKites(), sessions, settings)
+        val kites = store.loadKites()
+        fun range(spot: Spot) = rideRange(kites, sessions, settings, spot.id)
         val nowSec = nowMs / 1000
         val sent = store.loadAlerted()
 
         // First what can be told without a download: darkness, and spots already announced today.
         val early = HashMap<Spot, NowVerdict>()
         for (spot in spots) {
-            val dark = onNowVerdict(spot, emptyList(), range, sessions, nowSec).takeIf { it.kind == NowKind.DARK }
+            val dark = onNowVerdict(spot, emptyList(), range(spot), sessions, nowSec).takeIf { it.kind == NowKind.DARK }
             val verdict = dark ?: if (notify && onNowKey(spot, nowSec) in sent) NowVerdict(spot, null, "not checked: already announced today", NowKind.SKIPPED) else null
             if (verdict != null) early[spot] = verdict
         }
@@ -195,11 +192,11 @@ object Alerts {
         val found = spots.map { spot ->
             early[spot] ?: run {
                 val brief = outlook[spot]
-                if (!worthChecking(brief, range, nowSec)) {
+                if (!worthChecking(brief, range(spot), nowSec)) {
                     NowVerdict(spot, null, "not checked: the forecast is under half of your lowest rideable wind", NowKind.SKIPPED)
                 } else {
                     runCatching { stations(spot) }.fold(
-                        { onNowVerdict(spot, it, range, sessions, nowSec, brief, settings.speedUnit) },
+                        { onNowVerdict(spot, it, range(spot), sessions, nowSec, brief, settings.speedUnit) },
                         { e ->
                             if (e is kotlinx.coroutines.CancellationException) throw e
                             NowVerdict(spot, null, "not checked: the stations could not be read (${Net.words(e)})", NowKind.NO_READING)
@@ -217,12 +214,14 @@ object Alerts {
         return found
     }
 
-    fun canNotify(ctx: Context): Boolean =
-        Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    /** Whether Android lets the app notify: from version 13 on it has to be asked for, and on any version it can be switched off in Android's settings. */
+    fun canNotify(ctx: Context): Boolean = NotificationManagerCompat.from(ctx).areNotificationsEnabled() &&
+        (Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
-    private fun post(ctx: Context, w: SpotWindow, unit: String) {
-        if (!canNotify(ctx)) return
+    /** One alert for a spot and a day. The first of [windows] leads, any later ones are named after it. */
+    private fun post(ctx: Context, windows: List<SpotWindow>, unit: String) {
+        val w = windows.first()
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Rideable wind", NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(
@@ -230,10 +229,13 @@ object Alerts {
             ctx, w.key.hashCode(), Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_SPOT, w.spot.id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val text = w.whenText + windows.drop(1).joinToString("") { ", and ${it.window.clock(it.brief.times)} with ${it.windText(unit)}" } + " · forecast" +
+            (if (windows.any { it.tideUnchecked }) ", tide not checked" else "") + (if (w.spot.directionKnown) "" else ", beach direction not set") + ", check before you go"
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_wind)
             .setContentTitle("${w.spot.name}: ${w.windText(unit)}")
-            .setContentText("${w.whenText} · forecast" + (if (w.tideUnchecked) ", tide not checked" else "") + ", check before you go")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()

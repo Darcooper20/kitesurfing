@@ -39,10 +39,10 @@ fun daylightLeftSec(lat: Double, lon: Double, nowSec: Long): Long {
     var t = nowSec
     while (t - nowSec < 86_400L && up(t + step)) t += step
     if (t - nowSec >= 86_400L) return 86_400L
-    // The sun sets between t and t + step: close in on the minute.
+    // The sun sets between t and t + step: close in on the second.
     var lo = t
     var hi = t + step
-    while (hi - lo > 20) {
+    while (hi - lo > 1) {
         val mid = (lo + hi) / 2
         if (up(mid)) lo = mid else hi = mid
     }

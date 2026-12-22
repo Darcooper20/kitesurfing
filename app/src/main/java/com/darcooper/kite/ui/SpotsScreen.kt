@@ -173,9 +173,7 @@ fun bestWindow(spot: Spot, b: Brief, range: RideRange, nowMs: Long, dayOffset: I
     val first = b.times.indexOfFirst { it.startsWith(day) }
     if (first < 0) return null
     val last = b.times.indexOfLast { it.startsWith(day) }
-    return rideWindows(b.speedKn, b.gustKn, b.dirDeg, b.isDay, b.weatherCode, spot.seaBearing, range, maxOf(first, nowIdx), last + 1, minHours,
-        levelM = b.seaLevelM, minLevelM = spot.minTideM, dirMask = spot.dirMask)
-        .maxByOrNull { goScore(it, null) }
+    return rideWindows(spot, b, range, maxOf(first, nowIdx), last + 1, minHours).maxByOrNull { goScore(it, null) }
 }
 
 @Composable

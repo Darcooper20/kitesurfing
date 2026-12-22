@@ -80,9 +80,9 @@ class DirectionsTest {
     @Test fun rideWindowsStopWhereTheWindLeavesTheList() {
         val n = 8
         val dirs = listOf(225.0, 225.0, 225.0, 90.0, 90.0, 225.0, 225.0, 225.0)
-        val w = rideWindows(List(n) { 20.0 }, List(n) { 24.0 }, dirs, List(n) { 1 }, List(n) { 2 }, null, range, 0, dirMask = southWesterlies)
-        assertEquals(listOf(0 to 2, 5 to 7), w.map { it.start to it.end })
-        assertEquals(1, rideWindows(List(n) { 20.0 }, List(n) { 24.0 }, dirs, List(n) { 1 }, List(n) { 2 }, null, range, 0).size)
+        val b = hours(List(n) { 20.0 }, dirDeg = dirs)
+        assertEquals(listOf(0 to 2, 5 to 7), rideWindows(place(dirMask = southWesterlies), b, range, 0).map { it.start to it.end })
+        assertEquals(1, rideWindows(place(), b, range, 0).size)
     }
 
     @Test fun aListIsNamedAsRunsOfDirections() {

@@ -87,7 +87,7 @@ class FreshTest {
         t = at(14, 10); vm.tick(); rule.waitForIdle()
         rule.onNodeWithText("Now 14 kn", substring = true).assertIsDisplayed()
         t = at(16, 10); vm.tick(); rule.waitForIdle()
-        rule.onNodeWithText("Rideable now, until 21:00").assertIsDisplayed()
+        rule.onNodeWithText("Rideable now, until 20:43").assertIsDisplayed()
     }
 
     @Test fun `a forecast that goes stale while its page is open is fetched again, a fresh one is not`() {

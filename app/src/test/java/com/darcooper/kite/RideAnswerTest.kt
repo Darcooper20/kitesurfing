@@ -1,5 +1,7 @@
 package com.darcooper.kite
 
+import com.darcooper.kite.data.Brief
+import com.darcooper.kite.data.Spot
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.RideState
 import com.darcooper.kite.domain.rideAnswer
@@ -21,13 +23,22 @@ class RideAnswerTest {
     private val day = List(120) { if (it % 24 in 6..20) 1 else 0 }
     private fun wind(vararg on: Pair<IntRange, Double>, calm: Double = 8.0) = List(120) { h -> on.firstOrNull { h in it.first }?.second ?: calm }
 
+    /** St Kilda, where the sun sets at 20:42 on 22 Dec. */
+    private fun spot(bearing: Int? = 180, mask: Int? = null, minLevel: Double? = null) =
+        Spot("s", "Beach", -37.8615, 144.9690, seaBearing = bearing, minTideM = minLevel, dirMask = mask)
+    private fun brief(speed: List<Double?>, dir: Double = 180.0, codes: List<Int?> = List(120) { 0 }, levels: List<Double?> = emptyList()) =
+        Brief(times, 11 * 3600, speed, emptyList(), List(120) { dir }, day, codes, seaLevelM = levels)
+
     private fun answer(
         now: Int, speed: List<Double?>, codes: List<Int?> = List(120) { 0 }, bearing: Int? = 180, dir: Double = 180.0, mask: Int? = null,
-        kite: (Double) -> String? = { "12 m" }, unit: String = "kn", levels: List<Double?> = emptyList(), minLevel: Double? = null,
-    ) = rideAnswer(
-        times, now, rideWindows(speed, emptyList(), List(120) { dir }, day, codes, bearing, range, now, 120, 2, levels, minLevel, mask),
-        speed, List(120) { dir }, day, codes, bearing, mask, range, levels, minLevel, kite, unit,
-    )
+        kite: (Double, Double) -> String? = { _, _ -> "12 m" }, unit: String = "kn", levels: List<Double?> = emptyList(), minLevel: Double? = null, min: Int = 10,
+    ) = answer(spot(bearing, mask, minLevel), brief(speed, dir, codes, levels), java.time.LocalDateTime.parse(times[now]).plusMinutes(min.toLong()), kite, unit)
+
+    /** The answer at [at] on the spot's own clock. */
+    private fun answer(s: Spot, b: Brief, at: java.time.LocalDateTime, kite: (Double, Double) -> String? = { _, _ -> "12 m" }, unit: String = "kn", minHours: Int = 2): com.darcooper.kite.domain.RideAnswer {
+        val ms = at.toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(b.utcOffsetSec)) * 1000
+        return rideAnswer(s, b, ms, rideWindows(s, b, range, com.darcooper.kite.domain.firstHour(s, b, ms), minHours = minHours), range, unit, minHours, kiteFor = kite)
+    }
 
     @Test fun `in a window it says so and until when`() {
         val a = answer(14, wind(13..18 to 19.0))
@@ -52,7 +63,7 @@ class RideAnswerTest {
 
     @Test fun `at night it points to tomorrow`() {
         val a = answer(22, wind(0..119 to 19.0))
-        assertEquals("Not now. Next: tomorrow, 06:00 to 21:00", a.headline)
+        assertEquals("Not now. Next: tomorrow, 06:00 to 20:43", a.headline)
         assertEquals("It is dark. Then about 19 kn S. Take the 12 m.", a.detail)
     }
 
@@ -63,14 +74,14 @@ class RideAnswerTest {
     @Test fun `with nothing coming it says what the best hour is`() {
         val a = answer(9, wind(24 * 2 + 12..24 * 2 + 14 to 13.0))
         assertEquals(RideState.NONE, a.state)
-        assertEquals("Nothing rideable in the next 5 days", a.headline)
+        assertEquals("Nothing rideable in the next 4 days", a.headline)
         assertEquals("The strongest daylight hour is 13 kn, Thu 24 Dec at 12:00, under your 15 to 30 kn.", a.detail)
     }
 
     @Test fun `strong wind that never suits is not called weak`() {
         // In range all day but always off the beach.
         val a = answer(9, wind(0..119 to 20.0), dir = 0.0)
-        assertEquals("Nothing rideable in the next 5 days", a.headline)
+        assertEquals("Nothing rideable in the next 4 days", a.headline)
         assertEquals("Now 20 kn N, but it blows out to sea.", a.detail)
     }
 
@@ -86,7 +97,7 @@ class RideAnswerTest {
     @Test fun `the last hour of a window is not worth going for`() {
         val a = answer(18, wind(14..18 to 19.0, 24 + 14..24 + 18 to 19.0))
         assertEquals("Not now. Next: tomorrow, 14:00 to 19:00", a.headline)
-        assertTrue(a.detail, a.detail.startsWith("Under 2 h of it left today."))
+        assertTrue(a.detail, a.detail.startsWith("It is good now, but only until 19:00."))
     }
 
     @Test fun `a spot with no beach direction carries the warning with it`() {
@@ -97,11 +108,11 @@ class RideAnswerTest {
 
     @Test fun `rain and a near storm are in the answer`() {
         val codes = List(120) { when (it) { in 14..15 -> 61; 20 -> 95; else -> 0 } }
-        assertEquals("About 19 kn S, rain 2 of 5 h, thunderstorm 2 h after. Take the 12 m.", answer(14, wind(13..18 to 19.0), codes).detail)
+        assertEquals("About 19 kn S, rain 2 of 4 h, thunderstorm 2 h after. Take the 12 m.", answer(14, wind(13..18 to 19.0), codes).detail)
     }
 
     @Test fun `no kite that suits leaves the kite out`() {
-        assertEquals("About 19 kn S.", answer(14, wind(13..18 to 19.0), kite = { null }).detail)
+        assertEquals("About 19 kn S.", answer(14, wind(13..18 to 19.0), kite = { _, _ -> null }).detail)
     }
 
     @Test fun `speeds follow the unit in Settings`() {
@@ -111,7 +122,8 @@ class RideAnswerTest {
 
     @Test fun `the reasons for not now, in the order that matters`() {
         fun why(kn: Double?, dir: Double? = 180.0, day: Int = 1, code: Int = 0, mask: Int? = null, bearing: Int? = 180, level: Double? = null, min: Double? = null) =
-            whyNotNow(kn, dir, bearing, day, code, range, mask, level, min, "kn")
+            whyNotNow(spot(bearing, mask, min), Brief(listOf(times[14]), 11 * 3600, listOf(kn), emptyList(), listOf(dir), listOf(day), listOf(code), seaLevelM = listOf(level)),
+                java.time.Instant.parse("2026-12-22T03:10:00Z").toEpochMilli(), range, "kn")
         assertNull(why(18.0))
         assertEquals("It is dark.", why(18.0, day = 0, code = 95))
         assertEquals("Thunderstorm forecast now.", why(18.0, code = 95))
@@ -120,6 +132,78 @@ class RideAnswerTest {
         assertEquals("Now 18 kn S, not a direction that works here.", why(18.0, mask = 1))
         assertEquals("Now 18 kn S, but the tide is under this spot's limit.", why(18.0, level = 0.1, min = 0.4))
         assertNull("an unknown tide does not rule it out", why(18.0, level = null, min = 0.4))
+    }
+
+    // ---- What it says must fit the hours it is about ------------------------------------------------
+
+    private val easing = wind(14..14 to 26.0, 15..15 to 22.0, 16..16 to 18.0, 17..19 to 15.0)
+
+    @Test fun `now means the wind of this hour, and the kite for it`() {
+        val a = answer(14, easing, kite = { kn, _ -> if (kn >= 20) "9 m" else "12 m" })
+        assertEquals("Rideable now, until 20:00", a.headline)
+        assertEquals("Now 26 kn S, then 15 to 22 kn. Take the 9 m.", a.detail)
+        assertEquals("Now 18 kn S, then 15 kn. Take the 12 m.", answer(16, easing, kite = { kn, _ -> if (kn >= 20) "9 m" else "12 m" }).detail)
+    }
+
+    @Test fun `the kite for now is asked for with the strongest wind of the next hours`() {
+        val asked = ArrayList<Pair<Double, Double>>()
+        answer(14, wind(14..14 to 18.0, 15..15 to 24.0, 16..18 to 28.0), kite = { kn, peak -> asked += kn to peak; null })
+        assertEquals("the shortest session worth going for is 2 h", listOf(18.0 to 24.0), asked)
+    }
+
+    @Test fun `for a later window the strongest hour is said and the kite must stand it`() {
+        val asked = ArrayList<Pair<Double, Double>>()
+        val a = answer(9, easing, kite = { kn, peak -> asked += kn to peak; "9 m" })
+        assertEquals("Now 8 kn, under your 15 to 30 kn. Then about 19 kn S, up to 26 kn. Take the 9 m.", a.detail)
+        assertEquals(26.0, asked.single().second, 0.0)
+        assertFalse("a knot or two is not worth a word", answer(9, wind(14..16 to 19.0, 17..18 to 20.0)).detail.contains("up to"))
+    }
+
+    private fun stormAt(hour: Int) = List(120) { if (it == hour) 95 else 0 }
+
+    @Test fun `it does not say go while a storm is due within two hours`() {
+        val a = answer(14, wind(13..19 to 19.0), stormAt(16))
+        assertEquals("Not now. Next: today, 17:00 to 20:00", a.headline)
+        assertTrue(a.detail, a.detail.startsWith("Thunderstorm forecast around 16:00. Then about 19 kn S, thunderstorm 1 h before."))
+        assertEquals("three hours off it may be ridden, and it says so", "Rideable now, until 15:00", answer(13, wind(13..19 to 19.0), stormAt(17)).headline)
+    }
+
+    @Test fun `a window ends two hours before a storm, and the note counts from its end`() {
+        val a = answer(9, wind(12..17 to 19.0), stormAt(18))
+        assertEquals("Not now. Next: today, 12:00 to 16:00", a.headline)
+        assertTrue(a.detail, a.detail.contains("thunderstorm 2 h after"))
+    }
+
+    /** Midwinter at St Kilda: the sun sets at 17:08. */
+    private val winter = Brief(
+        List(72) { h -> "2027-06-%02dT%02d:00".format(21 + h / 24, h % 24) }, 10 * 3600, List(72) { 20.0 }, emptyList(), List(72) { 180.0 },
+        List(72) { if (it % 24 in 8..17) 1 else 0 }, List(72) { 0 },
+    )
+    private fun winter(h: Int, m: Int, minHours: Int = 2) = answer(spot(), winter, java.time.LocalDateTime.of(2027, 6, 21, h, m), minHours = minHours)
+
+    @Test fun `the hour the sun sets in does not count in full`() {
+        assertEquals("Rideable now, until 17:00", winter(14, 10).headline)
+        assertEquals("Not now. Next: tomorrow, 08:00 to 17:00", winter(16, 55).headline)
+        assertTrue(winter(17, 2, minHours = 1).detail.startsWith("The sun sets at 17:08."))
+        assertTrue(winter(17, 45, minHours = 1).detail.startsWith("It is dark."))
+    }
+
+    @Test fun `a window into the evening ends at sunset`() {
+        assertEquals("Rideable now, until 20:42", answer(14, wind(0..119 to 19.0)).headline)
+        assertEquals("Not now. Next: tomorrow, 06:00 to 20:43", answer(22, wind(0..119 to 19.0)).headline)
+        val late = answer(spot(), brief(wind(0..119 to 19.0)), java.time.LocalDateTime.of(2026, 12, 22, 20, 50), minHours = 1)
+        assertTrue("after sunset the hour is over: " + late, late.detail.startsWith("It is dark."))
+    }
+
+    @Test fun `good for the hour only is not under two hours left today when more comes later`() {
+        val a = answer(14, wind(14..14 to 19.0, 16..18 to 20.0))
+        assertEquals("Not now. Next: today, 16:00 to 19:00", a.headline)
+        assertTrue(a.detail, a.detail.startsWith("It is good now, but only until 15:00. Then about 20 kn S."))
+    }
+
+    @Test fun `it only speaks for the hours the forecast covers`() {
+        assertEquals("Nothing rideable in the next 2 days", answer(9, List(120) { if (it < 57) 8.0 else null }).headline)
+        assertEquals("Nothing rideable in the next 14 h", answer(9, List(120) { if (it < 23) 8.0 else null }).headline)
     }
 
     @Test fun `a storm line names the day`() {

@@ -119,6 +119,9 @@ fun directionWorks(dirDeg: Double?, seaBearing: Int?, dirMask: Int?): Boolean? =
     else -> null
 }
 
+/** Whether wind can be judged by its direction at this spot: by its own list of directions, or by the way the beach faces. */
+val com.darcooper.kite.data.Spot.directionKnown: Boolean get() = seaBearing != null || (dirMask ?: 0) and ALL_SECTORS != 0
+
 /** The directions in [mask] in words, clockwise from north, neighbours joined: "NE, S to WSW". */
 fun maskText(mask: Int): String {
     if (mask and ALL_SECTORS == ALL_SECTORS) return "any direction"

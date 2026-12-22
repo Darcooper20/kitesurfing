@@ -17,9 +17,6 @@ const val ON_NOW_MAX_AGE_SEC = 75 * 60L
 /** Daylight that has to be left: time to get there, rig and still ride. */
 const val ON_NOW_MIN_LIGHT_SEC = 90 * 60L
 
-/** A thunderstorm forecast for this hour or within this many hours rules an alert out. */
-const val ON_NOW_STORM_H = 2
-
 /** Hours of forecast looked at when deciding whether the stations are worth asking. */
 const val ON_NOW_LOOK_AHEAD_H = 3
 
@@ -90,24 +87,24 @@ fun onNowVerdict(
     if (est < range.lowKn || est > range.highKn) {
         return no("not on: $reading, outside your ${speedWords(range.lowKn, unit)} to ${speedWords(range.highKn, unit)} $unit")
     }
-    val hasRule = spot.seaBearing != null || (spot.dirMask != null && spot.dirMask and ALL_SECTORS != 0)
     when (directionWorks(station.dirDeg, spot.seaBearing, spot.dirMask)) {
         false -> return no("not on: $reading, a direction that does not work here")
-        null -> if (hasRule) return no("not on: $reading, with no wind direction given")
+        null -> if (spot.directionKnown) return no("not on: $reading, with no wind direction given")
         true -> Unit
     }
     if (brief != null) {
         val i = indexForEpoch(brief.times, brief.utcOffsetSec, nowSec * 1000)
         if (i >= 0) {
-            if ((i..i + ON_NOW_STORM_H).any { isThunder(brief.weatherCode.getOrNull(it)) }) {
-                return no("not on: $reading, but a thunderstorm is forecast within $ON_NOW_STORM_H h")
+            if ((i..i + STORM_CLEAR_H).any { isThunder(brief.weatherCode.getOrNull(it)) }) {
+                return no("not on: $reading, but a thunderstorm is forecast within $STORM_CLEAR_H h")
             }
             val level = brief.seaLevelM.getOrNull(i)
             if (spot.minTideM != null && level != null && level < spot.minTideM) return no("not on: $reading, but the water is below the spot's tide limit")
         }
     }
     val tide = if (spot.minTideM != null && brief?.seaLevelM?.getOrNull(indexForEpoch(brief.times, brief.utcOffsetSec, nowSec * 1000)) == null) ", tide not checked" else ""
-    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != ""), "on now: $reading$tide", NowKind.ON)
+    val direction = if (spot.directionKnown) "" else ", beach direction not set"
+    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != ""), "on now: $reading$tide$direction", NowKind.ON)
 }
 
 /** The alert for [spot], or null when it is not on now. See [onNowVerdict] for the rules. */
@@ -149,6 +146,7 @@ fun onNowWords(o: OnNow, unit: String, nowSec: Long): Pair<String, String> {
         else -> "$hours h $tens min of daylight left."
     }
     if (o.tideUnchecked) parts += "The tide was not checked."
+    if (!o.spot.directionKnown) parts += "Beach direction not set: check it does not blow out to sea."
     parts += "A station reading, not the beach: check before you go."
     val dir = o.station.dirDeg?.let { " " + compass(it) } ?: ""
     return "${o.spot.name}: on now, about ${speedWords(o.estKn, unit)} $unit$dir" to parts.joinToString(" ")

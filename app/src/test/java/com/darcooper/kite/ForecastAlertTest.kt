@@ -60,6 +60,66 @@ class ForecastAlertTest {
         assertTrue("the widget too: " + store.loadWidget(), store.loadWidget()!!.next.contains("33 km/h SW"))
     }
 
+    /** Three days from 21 Dec: 8 kn but for the hours given, from the south-west, light from 6 to 20. */
+    private fun outlook(vararg on: Pair<Int, Double>) = brief(null).copy(
+        times = (0 until 72).map { h -> "2026-12-%02dT%02d:00".format(21 + h / 24, h % 24) },
+        speedKn = List(72) { h -> on.firstOrNull { it.first == h }?.second ?: 8.0 }, gustKn = List(72) { 25.0 }, dirDeg = List(72) { 225.0 },
+        isDay = List(72) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(72) { 1 },
+    )
+    private fun checkWith(b: Brief) = runBlocking { Alerts.check(ctx, notify = true, nowMs = nowMs, briefs = { l -> l.map { b } }) }
+
+    @Test fun `a window that starts within two days is told in full`() {
+        // It is 14:00 on 21 Dec. 48 h on would cut this one off at 14:00.
+        checkWith(outlook(60 to 16.0, 61 to 17.0, 62 to 24.0, 63 to 27.0, 64 to 28.0))
+        val n = shown().first { it.title().startsWith("North") }
+        assertEquals("North Beach: 22 kn SW, up to 28 kn", n.title())
+        assertTrue(n.text(), n.text().startsWith("Wed 23 Dec 12:00 to 17:00"))
+    }
+
+    @Test fun `two windows on one day are both told`() {
+        checkWith(outlook(33 to 18.0, 34 to 18.0, 35 to 18.0, 40 to 22.0, 41 to 22.0, 42 to 22.0))
+        assertEquals("one alert for each spot", 2, shown().size)
+        val n = shown().first { it.title().startsWith("North") }
+        assertEquals("the first one leads", "North Beach: 18 kn SW", n.title())
+        assertTrue(n.text(), n.text().startsWith("Tue 22 Dec 09:00 to 12:00, and 16:00 to 19:00"))
+    }
+
+    @Test fun `a direction that could not be checked is said`() {
+        store.saveUserSpots(listOf(north.copy(seaBearing = null), south))
+        check()
+        assertTrue(shown().first { it.title().startsWith("North") }.text().contains("beach direction not set"))
+        assertTrue(shown().first { it.title().startsWith("South") }.text().let { "direction" !in it })
+    }
+
+    @Test fun `an alert that Android blocks is kept for when it is allowed`() {
+        shadowOf(ctx).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        check()
+        assertEquals(0, shown().size)
+        shadowOf(ctx).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        check()
+        assertEquals(2, shown().size)
+    }
+
+    @Test fun `the same when they are switched off in Android's settings`() {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(false)
+        assertEquals(false, Alerts.canNotify(ctx))
+        check()
+        shadowOf(nm).setNotificationsEnabled(true)
+        nm.cancelAll()
+        check()
+        assertEquals(2, shown().size)
+    }
+
+    @Test fun `each spot is judged by what was ridden there`() {
+        store.saveKites(listOf(com.darcooper.kite.data.Kite("k", "9 m", 9.0)))
+        fun s(spot: String, kn: Double, power: Int) = com.darcooper.kite.data.Session("$spot$kn", 0, spot, "", "k", kn, null, null, power)
+        // At North the kite is good from 14 to 22 kn, at South from 20 to 28 kn. The forecast is 18 kn at both.
+        store.saveSessions(listOf(s("n", 14.0, -1), s("n", 18.0, 0), s("n", 22.0, 1), s("s", 20.0, -1), s("s", 24.0, 0), s("s", 28.0, 1)))
+        check()
+        assertEquals(listOf("North Beach: 18 kn SW"), shown().map { it.title() })
+    }
+
     @Test fun `a tide limit that could not be checked is said, one that was is not`() {
         store.saveUserSpots(listOf(north.copy(minTideM = 0.3), south))
         check()

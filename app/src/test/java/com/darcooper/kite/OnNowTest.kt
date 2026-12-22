@@ -350,6 +350,14 @@ class OnNowTest {
         assertTrue(text, text.startsWith("West Sale (airport station, 12 km away) read 20 kn, just now."))
     }
 
+    @Test fun theAlertSaysWhenTheDirectionCouldNotBeJudged() {
+        val warning = "Beach direction not set: check it does not blow out to sea."
+        val bare = beach.copy(seaBearing = null)
+        assertTrue(onNowWords(onNow(bare, listOf(station(dir = 0.0)), range, emptyList(), afternoon)!!, "kn", afternoon).second.contains(warning))
+        assertFalse(onNowWords(onNow(beach, listOf(station()), range, emptyList(), afternoon)!!, "kn", afternoon).second.contains(warning))
+        assertTrue(onNowVerdict(bare, listOf(station(dir = 0.0)), range, emptyList(), afternoon).line.endsWith(", beach direction not set"))
+    }
+
     @Test fun theAlertSaysHowMuchDaylightIsLeft() {
         val on = onNow(beach, listOf(station()), range, emptyList(), afternoon)!!
         // Sunset is about 6 h 40 min after 14:00: whole hours, rounded down.

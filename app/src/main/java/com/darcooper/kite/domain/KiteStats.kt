@@ -3,12 +3,12 @@ package com.darcooper.kite.domain
 import com.darcooper.kite.data.Kite
 import com.darcooper.kite.data.Session
 import kotlin.math.abs
-import kotlin.math.max
 
 /**
  * What the logged sessions say about one kite.
  * [lowKn] is where it starts to feel underpowered (power -1), [sweetKn] is ideal (power 0),
- * [highKn] is where it is fully powered up (power +1).
+ * [highKn] is where it is fully powered up (power +1). A limit no session has felt yet
+ * ([lowFelt], [highFelt]) is drawn at most [EDGE_KN] past the wind that was ridden.
  */
 data class KiteRange(
     val kiteId: String,
@@ -21,16 +21,23 @@ data class KiteRange(
     val plusMinusKn: Double? = null,
     /** Which sessions the range was learned from. */
     val scope: Scope = Scope.ALL,
+    /** Whether a session felt underpowered, and whether one felt powered up. */
+    val lowFelt: Boolean = false,
+    val highFelt: Boolean = false,
+    /** Power gained for each knot, along the fitted line. */
+    val perKn: Double? = null,
+    /** From the lightest to the strongest wind that felt ideal. */
+    val idealKn: ClosedFloatingPointRange<Double>? = null,
 ) {
     /** True when the range comes only from sessions at the spot that was asked for. */
     val atSpot: Boolean get() = scope == Scope.SPOT || scope == Scope.SPOT_BOARD
 
     enum class Scope { SPOT_BOARD, SPOT, BOARD, ALL }
 
-    /** How far to trust the range. */
+    /** How far to trust the range. Both limits have to be known for it to be trusted highly. */
     val confidence: String get() = when {
         method != Method.FIT -> "Low"
-        plusMinusKn != null && plusMinusKn <= 2.0 && sessions >= 8 -> "High"
+        plusMinusKn != null && plusMinusKn <= 2.0 && sessions >= 8 && lowFelt && highFelt -> "High"
         plusMinusKn != null && plusMinusKn <= 4.0 && sessions >= 5 -> "Medium"
         else -> "Low"
     }
@@ -42,8 +49,11 @@ data class KiteRange(
 const val MIN_FIT_SESSIONS = 3
 private const val MIN_FIT_SPREAD_KN = 3.0
 
-/** Used when all good sessions sit at one wind speed, so no width can be measured yet. */
+/** Knots between a kite's ideal wind and either limit, used until its sessions can tell. A judgement call. */
 private const val DEFAULT_HALF_WIDTH_KN = 4.0
+
+/** How far past the ridden wind a limit may be drawn that no session has felt yet. The fitted line itself can run on into a gale. A judgement call. */
+const val EDGE_KN = 2.0
 
 /**
  * How much one session counts in the fit. A wind number copied from the forecast is a guess
@@ -99,13 +109,25 @@ private fun fitRange(kiteId: String, s: List<Session>): KiteRange {
                 val sigma = kotlin.math.sqrt(ssr / sw * s.size / (s.size - 2))
                 sigma / b / kotlin.math.sqrt(s.size.toDouble())
             } else null
+            val lightest = s.minOf { it.windKn }
+            val strongest = s.maxOf { it.windKn }
+            val lowFelt = s.any { it.power <= -1 }
+            val highFelt = s.any { it.power >= 1 }
+            // The ideal wind lies among the sessions, or half a range past them when all were too light or all too strong.
+            val sweet = (-a / b).coerceIn(
+                if (s.any { it.power <= 0 }) lightest else lightest - DEFAULT_HALF_WIDTH_KN,
+                if (s.any { it.power >= 0 }) strongest else strongest + DEFAULT_HALF_WIDTH_KN,
+            )
+            val ideal = s.filter { it.power == 0 }.map { it.windKn }
             return KiteRange(
                 kiteId, s.size,
-                lowKn = max(0.0, (-1 - a) / b),
-                sweetKn = max(0.0, -a / b),
-                highKn = max(0.0, (1 - a) / b),
+                lowKn = ((-1 - a) / b).coerceIn(if (lowFelt) minOf(lightest, sweet) else minOf(lightest, sweet) - EDGE_KN, sweet).coerceAtLeast(0.0),
+                sweetKn = sweet.coerceAtLeast(0.0),
+                highKn = ((1 - a) / b).coerceIn(sweet, if (highFelt) maxOf(strongest, sweet) else maxOf(strongest, sweet) + EDGE_KN).coerceAtLeast(0.0),
                 method = KiteRange.Method.FIT,
                 plusMinusKn = plusMinus,
+                lowFelt = lowFelt, highFelt = highFelt,
+                perKn = b, idealKn = if (ideal.isEmpty()) null else ideal.min()..ideal.max(),
             )
         }
     }
@@ -113,13 +135,14 @@ private fun fitRange(kiteId: String, s: List<Session>): KiteRange {
     // Fallback: the span of sessions that felt acceptable.
     val good = s.filter { abs(it.power) <= 1 }
     if (good.isEmpty()) return KiteRange(kiteId, s.size, null, null, null, KiteRange.Method.INSUFFICIENT)
+    // With no ideal session yet, the ideal wind is put below one that felt powered up and above one that felt underpowered.
     val ideal = good.filter { it.power == 0 }
-    val sweet = (ideal.ifEmpty { good }).map { it.windKn }.average()
+    val sweet = if (ideal.isNotEmpty()) ideal.map { it.windKn }.average() else good.map { it.windKn - it.power * DEFAULT_HALF_WIDTH_KN }.average().coerceAtLeast(0.0)
     return KiteRange(
         kiteId, s.size,
-        lowKn = good.minOf { it.windKn },
+        lowKn = minOf(sweet, good.minOf { it.windKn }),
         sweetKn = sweet,
-        highKn = good.maxOf { it.windKn },
+        highKn = maxOf(sweet, good.maxOf { it.windKn }),
         method = KiteRange.Method.OBSERVED,
     )
 }
@@ -127,16 +150,28 @@ private fun fitRange(kiteId: String, s: List<Session>): KiteRange {
 /** Expected power feel (-2..+2 scale, unclamped) for this kite at [windKn], or null if unknown. */
 fun predictedPower(range: KiteRange, windKn: Double): Double? {
     val sweet = range.sweetKn ?: return null
-    val low = range.lowKn ?: sweet
-    val high = range.highKn ?: sweet
-    return if (windKn < sweet) {
-        val w = (sweet - low).takeIf { it > 0.5 } ?: DEFAULT_HALF_WIDTH_KN
-        -(sweet - windKn) / w
-    } else {
-        val w = (high - sweet).takeIf { it > 0.5 } ?: DEFAULT_HALF_WIDTH_KN
-        (windKn - sweet) / w
+    val stronger = windKn >= sweet
+    val limit = (if (stronger) range.highKn else range.lowKn) ?: sweet
+    val width = abs(limit - sweet).takeIf { it > 0.5 } ?: DEFAULT_HALF_WIDTH_KN
+    val off = abs(windKn - sweet)
+    // Wind that felt ideal stays ideal, however close behind it the limit is drawn: so far the fitted line holds, and from there it is straight to the limit.
+    val held = range.idealKn?.let { if (stronger) it.endInclusive - sweet else sweet - it.start } ?: 0.0
+    val perKn = range.perKn ?: 0.0
+    val power = when {
+        held <= 0 || held >= width || off >= width -> off / width
+        off <= held -> perKn * off
+        else -> perKn * held + (1 - perKn * held) * (off - held) / (width - held)
     }
+    return if (stronger) power else -power
 }
+
+/** A predicted power above this is called overpowered. */
+private const val TOO_MUCH = 1.5
+
+/** The kite to take in [windKn] knots at a spot, or null when none is known to suit. One that [peakKn], the strongest hour to come, would overpower is passed over. */
+fun kiteFor(kites: List<Kite>, sessions: List<Session>, windKn: Double, peakKn: Double = windKn, spotId: String? = null): Kite? =
+    rankKites(kites, sessions, windKn, spotId = spotId)
+        .firstOrNull { (it.score ?: 0) >= 50 && (predictedPower(it.range, peakKn) ?: 0.0) <= TOO_MUCH }?.kite
 
 data class KiteSuitability(
     val kite: Kite,
@@ -151,7 +186,7 @@ fun powerLabel(p: Double): String = when {
     p < -1.5 -> "Far too small"
     p < -0.5 -> "Underpowered"
     p <= 0.5 -> "Ideal"
-    p <= 1.5 -> "Powered up"
+    p <= TOO_MUCH -> "Powered up"
     else -> "Overpowered"
 }
 

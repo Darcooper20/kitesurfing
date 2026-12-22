@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
 import androidx.compose.foundation.layout.heightIn
@@ -84,6 +85,9 @@ import com.darcooper.kite.domain.rankKites
 import com.darcooper.kite.domain.ALL_SECTORS
 import com.darcooper.kite.domain.MIN_FIT_SESSIONS
 import com.darcooper.kite.domain.dirNote
+import com.darcooper.kite.domain.firstHour
+import com.darcooper.kite.domain.kiteFor
+import com.darcooper.kite.domain.directionKnown
 import com.darcooper.kite.domain.maskFromBeach
 import com.darcooper.kite.domain.maskText
 import com.darcooper.kite.domain.riddenSectors
@@ -245,8 +249,7 @@ fun SpotScreen(
 /** What is still a guess about a spot, in one notice, with the buttons that settle it. Nothing once it is all set. */
 @Composable
 private fun SetUpNotice(spot: Spot, onMove: () -> Unit, onSetBearing: () -> Unit) {
-    // A list of working directions does the job of the beach direction.
-    val noDirection = spot.seaBearing == null && (spot.dirMask ?: 0) and ALL_SECTORS == 0
+    val noDirection = !spot.directionKnown
     when {
         spot.approx && noDirection -> Banner("Approximate location, not surveyed, and no beach direction yet, so offshore wind is not ruled out.",
             action = "Move", onAction = onMove, action2 = "Set direction", onAction2 = onSetBearing)
@@ -260,7 +263,7 @@ private fun SetUpNotice(spot: Spot, onMove: () -> Unit, onSetBearing: () -> Unit
 private const val AHEAD_H = 120
 
 /** What the chosen forecast says about riding here, worked out once so that the answer and the list below it cannot disagree. */
-private class Rides(val now: Int, val model: com.darcooper.kite.data.ModelSeries, val levels: List<Double?>, val windows: List<com.darcooper.kite.domain.RideWindow>, val answer: RideAnswer)
+private class Rides(val now: Int, val model: com.darcooper.kite.data.ModelSeries, val outlook: Brief, val windows: List<com.darcooper.kite.domain.RideWindow>, val answer: RideAnswer)
 
 @Composable
 private fun rides(vm: MainViewModel, spot: Spot, data: SpotConditions): Rides? {
@@ -269,24 +272,24 @@ private fun rides(vm: MainViewModel, spot: Spot, data: SpotConditions): Rides? {
     val now = indexForEpoch(f.times, f.utcOffsetSec, vm.nowMs)
     if (now < 0) return null
     val range = vm.rideRange; val kites = vm.kites; val sessions = vm.sessions; val unit = Units.speed; val minHours = vm.settings.minHours
-    return remember(data, spot, model, now, range, kites, sessions, unit, minHours) {
+    val nowMs = vm.nowMs
+    return remember(data, spot, model, nowMs, range, kites, sessions, unit, minHours) {
         // Sea level by forecast hour. The marine forecast is shorter, so later hours have none and are not ruled out.
         val levels = data.marine?.let { m -> val byTime = m.times.zip(m.seaLevelM).toMap(); f.times.map { byTime[it] } } ?: emptyList()
-        val wins = rideWindows(model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, spot.seaBearing, range, now, now + AHEAD_H, minHours,
-            levelM = levels, minLevelM = spot.minTideM, dirMask = spot.dirMask)
-        Rides(now, model, levels, wins, rideAnswer(f.times.take(now + AHEAD_H), now, wins, model.speedKn.take(now + AHEAD_H), model.dirDeg, f.isDay, f.weatherCode,
-            spot.seaBearing, spot.dirMask, range, levels, spot.minTideM,
-            kiteFor = { kn -> rankKites(kites, sessions, kn, spotId = spot.id).firstOrNull { (it.score ?: 0) >= 50 }?.kite?.name }, unit = unit, minHours = minHours))
+        val b = Brief(f.times, f.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, seaLevelM = levels)
+        val wins = rideWindows(spot, b, range, firstHour(spot, b, nowMs), now + AHEAD_H, minHours)
+        Rides(now, model, b, wins, rideAnswer(spot, b, nowMs, wins, range, unit, minHours, AHEAD_H) { kn, peak ->
+            kiteFor(kites, sessions, kn, peak, spot.id)?.name
+        })
     }
 }
 
 /** The nearest station's reading when it does not bear out the [answer] from the forecast, in words. */
-private fun measuredOtherwise(vm: MainViewModel, spot: Spot, f: com.darcooper.kite.data.Forecast, r: Rides): String? {
+private fun measuredOtherwise(vm: MainViewModel, spot: Spot, r: Rides): String? {
     val obs = vm.observations[spot.id] ?: return null
     val riding = r.answer.state == RideState.NOW
     // Storms and the tide come from the forecast, so they only count against a reading that would otherwise say go.
-    val brief = if (riding) null else com.darcooper.kite.data.Brief(f.times, f.utcOffsetSec, r.model.speedKn, r.model.gustKn, r.model.dirDeg, f.isDay, f.weatherCode, seaLevelM = r.levels)
-    val v = com.darcooper.kite.domain.onNowVerdict(spot, obs, vm.rideRange, vm.sessions, vm.nowMs / 1000, brief, Units.speed)
+    val v = com.darcooper.kite.domain.onNowVerdict(spot, obs, vm.rideRange, vm.sessions, vm.nowMs / 1000, if (riding) null else r.outlook, Units.speed)
     return when {
         riding && v.kind == com.darcooper.kite.domain.NowKind.OFF -> "But measured: ${v.finding}."
         !riding && v.kind == com.darcooper.kite.domain.NowKind.ON -> "But measured: ${v.finding}. That is in your range."
@@ -314,7 +317,7 @@ private fun Hero(vm: MainViewModel, spot: Spot, state: LoadState.Ready, rides: R
                 RideState.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
             })
             Text(a.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            measuredOtherwise(vm, spot, f, rides)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary) }
+            measuredOtherwise(vm, spot, rides)?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.tertiary) }
         }
         val storm = stormAhead(f.times, f.weatherCode, i)
         storm?.let { (text, today) ->
@@ -607,7 +610,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
     val f = data.forecast
     val model = rides.model
     val range = vm.rideRange
-    val tideChecked = spot.minTideM != null && rides.levels.any { it != null }
+    val tideChecked = spot.minTideM != null && rides.outlook.seaLevelM.any { it != null }
     val wins = rides.windows.take(4)
     val list = spot.dirMask?.takeIf { it and ALL_SECTORS != 0 }
     SectionCard("When to ride", trailing = "${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed}") {

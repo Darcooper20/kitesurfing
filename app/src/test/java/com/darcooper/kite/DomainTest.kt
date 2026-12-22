@@ -393,11 +393,11 @@ class V5Test {
     @org.junit.Test fun windowsAreRunsOfGoodHours() {
         val speed = listOf(8.0, 16.0, 18.0, 20.0, 9.0, 17.0, 19.0, 19.0, 19.0, 5.0)
         val n = speed.size
-        val w = com.darcooper.kite.domain.rideWindows(speed, speed.map { it * 1.2 }, List(n) { 240.0 }, List(n) { 1 }, List(n) { 1 }, 225, range, 0, n, 2)
+        val w = com.darcooper.kite.domain.rideWindows(place(225), hours(speed, dirDeg = List(n) { 240.0 }), range, 0)
         org.junit.Assert.assertEquals(listOf(1 to 3, 5 to 8), w.map { it.start to it.end })
         org.junit.Assert.assertEquals(18.0, w[0].avgKn, 1e-9)
         // A single good hour is not a window when two are asked for.
-        val one = com.darcooper.kite.domain.rideWindows(listOf(5.0, 20.0, 5.0), listOf(6.0, 24.0, 6.0), List(3) { 240.0 }, List(3) { 1 }, List(3) { 1 }, 225, range, 0, 3, 2)
+        val one = com.darcooper.kite.domain.rideWindows(place(225), hours(listOf(5.0, 20.0, 5.0), dirDeg = List(3) { 240.0 }), range, 0)
         org.junit.Assert.assertTrue(one.isEmpty())
         // Travel lowers the rank, a long window raises it.
         val a = com.darcooper.kite.domain.goScore(w[1], 0.0)
@@ -774,13 +774,13 @@ class RainTest {
 
     @org.junit.Test fun windowsCountWetHours() {
         val n = 5
-        val w = com.darcooper.kite.domain.rideWindows(List(n) { 20.0 }, List(n) { 23.0 }, List(n) { 200.0 }, List(n) { 1 },
-            listOf(0, 61, 80, 81, 0), null, range, 0).single()
+        fun wins(codes: List<Int?>) = com.darcooper.kite.domain.rideWindows(place(), hours(List(codes.size) { 20.0 }, codes = codes), range, 0).single()
+        val w = wins(listOf(0, 61, 80, 81, 0))
         org.junit.Assert.assertEquals(3, w.wetHours); org.junit.Assert.assertEquals(2, w.showerHours)
         org.junit.Assert.assertEquals("showers 3 of 5 h", w.rainNote)
-        val dry = com.darcooper.kite.domain.rideWindows(List(n) { 20.0 }, List(n) { 23.0 }, List(n) { 200.0 }, List(n) { 1 }, List(n) { 1 }, null, range, 0).single()
+        val dry = wins(List(n) { 1 })
         org.junit.Assert.assertNull(dry.rainNote); org.junit.Assert.assertTrue(dry.score > w.score)
-        val rain = com.darcooper.kite.domain.rideWindows(List(2) { 20.0 }, List(2) { 23.0 }, List(2) { 200.0 }, List(2) { 1 }, listOf(63, 0), null, range, 0).single()
+        val rain = wins(listOf(63, 0))
         org.junit.Assert.assertEquals("rain 1 of 2 h", rain.rainNote)
     }
 
@@ -1006,8 +1006,8 @@ FTPC1    37.806 -122.466 2026 12 09 08 00 350   7.7   8.2   MM  MM   MM  MM 1030
 
 class TideAndStormTest {
     private val range = com.darcooper.kite.domain.RideRange(12.0, 30.0, false)
-    private fun wins(levels: List<Double?>, min: Double?, codes: List<Int?> = List(8) { 1 }) = com.darcooper.kite.domain.rideWindows(
-        List(8) { 18.0 }, List(8) { 22.0 }, List(8) { 200.0 }, List(8) { 1 }, codes, null, range, 0, minHours = 2, levelM = levels, minLevelM = min)
+    private fun wins(levels: List<Double?>, min: Double?, codes: List<Int?> = List(8) { 1 }) =
+        com.darcooper.kite.domain.rideWindows(place(minTideM = min), hours(List(8) { 18.0 }, codes = codes, levelM = levels), range, 0)
 
     @org.junit.Test fun lowTideSplitsTheWindow() {
         val levels = listOf(0.6, 0.4, 0.1, -0.2, -0.1, 0.3, 0.5, null)
@@ -1021,8 +1021,8 @@ class TideAndStormTest {
 
     @org.junit.Test fun stormJustOutsideAWindowIsFlagged() {
         val w = wins(emptyList(), null, listOf(1, 1, 1, 1, 2, 95, 1, 1))
-        org.junit.Assert.assertEquals(listOf(0 to 4, 6 to 7), w.map { it.start to it.end })
-        org.junit.Assert.assertEquals("thunderstorm 1 h after", w[0].stormNote)
+        org.junit.Assert.assertEquals("off the water two hours before it", listOf(0 to 2, 6 to 7), w.map { it.start to it.end })
+        org.junit.Assert.assertEquals("thunderstorm 2 h after", w[0].stormNote)
         org.junit.Assert.assertEquals("thunderstorm 1 h before", w[1].stormNote)
         org.junit.Assert.assertNull(wins(emptyList(), null)[0].stormNote)
     }
