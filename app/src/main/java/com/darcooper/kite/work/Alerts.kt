@@ -205,7 +205,7 @@ object Alerts {
                         { onNowVerdict(spot, it, range(spot), sessions, nowSec, brief, settings.speedUnit) },
                         { e ->
                             if (e is kotlinx.coroutines.CancellationException) throw e
-                            NowVerdict(spot, null, "not checked: the stations could not be read (${Net.words(e)})", NowKind.NO_READING)
+                            NowVerdict(spot, null, "not checked: the stations could not be read (${Net.words(e)})", NowKind.FAILED)
                         },
                     )
                 }
@@ -289,11 +289,15 @@ class RideableWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         runCatching { Alerts.check(applicationContext, notify = true) }.fold({ Result.success() }, { Result.retry() })
 }
 
-/** The half-hourly "on now" check. A failed download is simply left for the next run, half an hour on. */
+/**
+ * The half-hourly "on now" check. A connection is often away for a moment only, which should not
+ * cost half an hour of wind: after a failure it is tried twice more, half a minute and then a
+ * minute on (Android's own waiting times), and only then left for the next run.
+ */
 class OnNowWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
-        runCatching { Alerts.checkNow(applicationContext, notify = true) }
-            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-        return Result.success()
+        val failed = runCatching { Alerts.checkNow(applicationContext, notify = true).any { it.kind == NowKind.FAILED } }
+            .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it; true }
+        return if (failed && runAttemptCount < 2) Result.retry() else Result.success()
     }
 }

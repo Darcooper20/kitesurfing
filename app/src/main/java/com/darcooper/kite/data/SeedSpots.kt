@@ -10,7 +10,8 @@ package com.darcooper.kite.data
  *  - A distance is that from the pin to the nearest shoreline in open terrain data (about
  *    30 m per pixel).
  *  - A comment "moved" marks a pin that stood well inland and now stands on the nearest shore.
- *  - Every beach direction was measured on 22 December 2026 from two shoreline sets, the
+ *  - Every beach direction, except South Padre Island's (its lagoon side is missing from both
+ *    sets, so it comes from terrain data), was measured on 22 December 2026 from two shoreline sets, the
  *    OpenStreetMap land polygons (700 m and 1.5 km around the nearest shore) and GSHHG (1.5 km):
  *    the mean direction to the water. Thirteen of the directions set before agreed within 6
  *    degrees and were kept; five were 10 to 23 degrees off and were corrected; four were added.

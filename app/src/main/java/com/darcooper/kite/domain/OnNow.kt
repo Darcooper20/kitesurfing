@@ -40,8 +40,8 @@ data class OnNow(
     val stormUnchecked: Boolean = false,
 )
 
-/** How a check for one spot ended: [OFF] means a station was read and its wind does not suit. */
-enum class NowKind { ON, OFF, NO_READING, DARK, SKIPPED }
+/** How a check for one spot ended: [OFF] means a station was read and its wind does not suit, [NO_READING] that there is none to go by, [FAILED] that they could not be read. */
+enum class NowKind { ON, OFF, NO_READING, FAILED, DARK, SKIPPED }
 
 /** The outcome of a check for one spot: [on] when it is on, and always a [line] that says what was found. */
 data class NowVerdict(val spot: Spot, val on: OnNow?, val line: String, val kind: NowKind) {

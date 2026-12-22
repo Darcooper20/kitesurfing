@@ -19,6 +19,7 @@ import com.darcooper.kite.data.Observation
 import com.darcooper.kite.data.Settings
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.Store
+import com.darcooper.kite.domain.NowKind
 import com.darcooper.kite.domain.NowVerdict
 import com.darcooper.kite.ui.MainActivity
 import com.darcooper.kite.work.Alerts
@@ -271,7 +272,7 @@ class OnNowAlertTest {
         assertEquals(1, live(Alerts.WORK_NOW).size)
     }
 
-    @Test fun theBackgroundJobEndsQuietlyWhenTheNetworkFails() {
+    @Test fun aBackgroundCheckThatFailsIsTriedTwiceMoreAndThenLeftForTheNextRun() {
         // The job runs at the real time of day. Three spots a third of the way round the world from
         // each other: whatever the hour, one is in daylight, so the job does try to download. The
         // tests run with the network switched off, so that download fails.
@@ -280,7 +281,17 @@ class OnNowAlertTest {
         store.saveFavourites(ring.map { it.id }.toSet())
         val now = System.currentTimeMillis() / 1000
         assertTrue(ring.any { com.darcooper.kite.domain.daylightLeftSec(it.lat, it.lon, now) >= com.darcooper.kite.domain.ON_NOW_MIN_LIGHT_SEC })
-        val result = runBlocking { TestListenableWorkerBuilder<OnNowWorker>(ctx).build().doWork() }
-        assertEquals(ListenableWorker.Result.success(), result)
+        fun attempt(n: Int) = runBlocking { TestListenableWorkerBuilder<OnNowWorker>(ctx).setRunAttemptCount(n).build().doWork() }
+        assertEquals(ListenableWorker.Result.retry(), attempt(0))
+        assertEquals(ListenableWorker.Result.retry(), attempt(1))
+        assertEquals(ListenableWorker.Result.success(), attempt(2))
+        // Nothing to look at is no failure.
+        store.saveFavourites(emptySet())
+        assertEquals(ListenableWorker.Result.success(), attempt(0))
+    }
+
+    @Test fun aStationTooFarAwayIsNotAFailedCheck() {
+        assertEquals(NowKind.NO_READING, check(stations = { emptyList() }).single().kind)
+        assertEquals(NowKind.FAILED, check(stations = { throw IOException("offline") }).single().kind)
     }
 }
