@@ -75,6 +75,7 @@ class MainViewModel @JvmOverloads constructor(
     private val wavesFor: suspend (List<Pair<Double, Double>>) -> List<WaveSeries> = { OpenMeteo.fetchWaveGrid(it) },
     private val gridOf: suspend (List<Pair<Double, Double>>) -> List<NodeSeries> = { OpenMeteo.fetchGrid(it) },
     private val historyFor: suspend (String, Int) -> List<com.darcooper.kite.domain.WindSample> = { id, hours -> Stations.historyOf(id, hours) },
+    private val newestFor: suspend () -> com.darcooper.kite.data.UpdateInfo = { com.darcooper.kite.data.Updater.check() },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AndroidViewModel(app) {
     private val store = Store(app.filesDir)
@@ -706,18 +707,19 @@ class MainViewModel @JvmOverloads constructor(
     var update by mutableStateOf<com.darcooper.kite.data.UpdateInfo?>(null); private set
     var updateStatus by mutableStateOf<String?>(null); private set
     var updateBusy by mutableStateOf(false); private set
-    private var updateChecked = false
+    private var updateCheckedAt: Long? = null
 
-    /** Looks for a newer build. Quiet on open; [manual] reports "up to date" and errors too. */
+    /** Looks for a newer build, unless it did in the last hours: Android can keep the app going for days. Quiet; [manual] always looks and reports "up to date" and errors too. */
     fun checkForUpdate(ctx: android.content.Context, manual: Boolean = false) {
-        if (updateBusy || (!manual && updateChecked)) return
-        updateChecked = true
+        if (updateBusy || (!manual && fresh(updateCheckedAt, UPDATE_EVERY_MS))) return
         if (manual) updateStatus = "Checking…"
         viewModelScope.launch {
-            runCatching { com.darcooper.kite.data.Updater.check() }
+            runCatching { newestFor() }
                 .onSuccess { info ->
+                    updateCheckedAt = clock()
                     val newer = com.darcooper.kite.data.Updater.isNewer(info, com.darcooper.kite.data.Updater.installedCode(ctx))
                     update = if (newer) info else null
+                    if (!newer && !updateBusy) com.darcooper.kite.data.Updater.clear(ctx)
                     if (manual || newer) updateStatus = if (newer) null else "You have the latest version."
                 }
                 .onFailure { if (manual) updateStatus = "Could not check for updates: ${Net.words(it)}" }
@@ -733,7 +735,7 @@ class MainViewModel @JvmOverloads constructor(
             runCatching {
                 val (newest, f) = com.darcooper.kite.data.Updater.fetchNewest(ctx, info) { updateStatus = "Downloading… $it%" }
                 update = newest
-                updateStatus = "Downloaded. Confirm the update in the prompt Android shows."
+                updateStatus = "Downloaded. Confirm the update in the prompt Android shows. If none comes up, tap Update now again."
                 com.darcooper.kite.data.Updater.install(ctx, f)
             }.onFailure { updateStatus = "Update failed: ${Net.words(it)}" }
             updateBusy = false
@@ -925,6 +927,7 @@ class MainViewModel @JvmOverloads constructor(
         const val REFRESH_MS = 5 * 60 * 1000L
         const val TIDE_CACHE_MS = 12 * 60 * 60 * 1000L
         const val NOW_CACHE_MS = 20 * 60 * 1000L
+        const val UPDATE_EVERY_MS = 6 * 60 * 60 * 1000L
         /** How old the current wind may be and still be shown as the wind now. */
         const val NOW_SHOWN_MS = 60 * 60 * 1000L
         /** How far ahead of the clock the screens go by something may be stamped: that clock moves once a minute. */

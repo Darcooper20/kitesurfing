@@ -54,11 +54,17 @@ object Updater {
         // The one just read first: a build published again under the same number has another checksum. It can also be an old copy, so the higher number counts.
         listOfNotNull(runCatching { check(base) }.getOrNull(), known).maxBy { it.versionCode }.let { it to download(ctx, it, base, onProgress) }
 
-    /** Downloads the build, checks it against the published checksum and returns the file. */
+    /** Throws away what was downloaded, once it is installed. */
+    fun clear(ctx: Context) { File(ctx.cacheDir, "updates").deleteRecursively() }
+
+    /** Downloads the build, checks it against the published checksum and returns the file. One that is here already is used again. */
     suspend fun download(ctx: Context, info: UpdateInfo, base: String = BASE, onProgress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
         val dir = File(ctx.cacheDir, "updates").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
         val out = File(dir, "kite-${info.versionCode}.apk")
+        fun fits() = sha256(out).equals(info.sha256, ignoreCase = true)
+        // Android does not show its prompt when the app was left during the download, and may first ask to allow installs.
+        if (out.exists() && fits()) return@withContext out
+        dir.listFiles()?.forEach { it.delete() }
         Net.check(URL(base + info.apk).host)
         val c = URL(base + info.apk).openConnection() as HttpURLConnection
         try {
@@ -78,7 +84,7 @@ object Updater {
                 }
             }
         } finally { c.disconnect() }
-        if (info.sha256.isNotBlank() && !sha256(out).equals(info.sha256, ignoreCase = true)) {
+        if (info.sha256.isNotBlank() && !fits()) {
             out.delete()
             error("The download did not match its checksum, so it was discarded. That happens when a version has only just come out: try again in five minutes.")
         }

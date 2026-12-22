@@ -109,7 +109,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
     // Keep the background check in step with the app each time it starts, and the widget while it is open.
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings) } }
     androidx.compose.runtime.LaunchedEffect(vm.refreshKey) { runCatching { com.darcooper.kite.work.Alerts.freshen(ctx) } }
-    androidx.compose.runtime.LaunchedEffect(Unit) { vm.checkForUpdate(ctx) }
+    androidx.compose.runtime.LaunchedEffect(vm.refreshKey) { vm.checkForUpdate(ctx) }
     // Null: not logging. Empty string: logging without a spot. Otherwise the spot id.
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }
     var movingSpotId by rememberSaveable { mutableStateOf<String?>(null) }

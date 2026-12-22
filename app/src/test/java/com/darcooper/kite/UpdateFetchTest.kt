@@ -1,9 +1,11 @@
 package com.darcooper.kite
 
 import android.app.Application
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.UpdateInfo
 import com.darcooper.kite.data.Updater
+import com.darcooper.kite.ui.MainViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -12,6 +14,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -78,6 +81,68 @@ class UpdateFetchTest {
         val e = runCatching { runBlocking { Updater.fetchNewest(app, info(30, b), base) {} } }.exceptionOrNull()
         assertTrue("$e", e!!.message!!.contains("in five minutes"))
         assertEquals(0, java.io.File(app.cacheDir, "updates").listFiles()!!.size)
+    }
+
+    @Test fun `what is already here is not downloaded again`() {
+        // The app was left during the download, so Android did not show its prompt, or installs had to be allowed first.
+        publish(29, a)
+        val (_, first) = runBlocking { Updater.fetchNewest(app, info(29, a), base) {} }
+        files.remove("/kite.apk")
+        val (_, again) = runBlocking { Updater.fetchNewest(app, info(29, a), base) {} }
+        assertEquals(first, again); assertTrue(a.contentEquals(again.readBytes()))
+    }
+
+    @Test fun `half a download is, and a newer version too`() {
+        publish(29, a)
+        val (_, file) = runBlocking { Updater.fetchNewest(app, info(29, a), base) {} }
+        file.writeBytes(a.copyOf(2_000))
+        assertTrue(a.contentEquals(runBlocking { Updater.fetchNewest(app, info(29, a), base) {} }.second.readBytes()))
+        publish(30, b)
+        assertTrue(b.contentEquals(runBlocking { Updater.fetchNewest(app, info(29, a), base) {} }.second.readBytes()))
+        assertEquals("only the newest is kept", listOf("kite-30.apk"), java.io.File(app.cacheDir, "updates").list()!!.toList())
+    }
+
+    // ---- When it looks -------------------------------------------------------------------------
+
+    private val hour = 3_600_000L
+    private var t = 1_800_000_000_000
+    private var asked = 0
+    private var newest: () -> UpdateInfo = { info(1, a) }
+    private val vm by lazy { MainViewModel(app, newestFor = { asked++; newest() }, clock = { t }) }
+    private fun look(manual: Boolean = false) {
+        val before = asked
+        vm.checkForUpdate(app, manual)
+        repeat(20) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(2) }
+        assertTrue(asked - before <= 1)
+    }
+
+    @Test fun `an app that stays open for days looks again`() {
+        look(); assertEquals(1, asked)
+        t += 5 * hour; look(); assertEquals("not at every return", 1, asked)
+        newest = { info(Int.MAX_VALUE, b) }
+        t += 2 * hour; look()
+        assertEquals(2, asked); assertEquals(Int.MAX_VALUE, vm.update?.versionCode)
+    }
+
+    @Test fun `without a signal it looks again at the next chance`() {
+        newest = { throw java.io.IOException("offline") }
+        look(); look()
+        assertEquals(2, asked); assertEquals("and does not complain about it", null, vm.updateStatus)
+        newest = { info(Int.MAX_VALUE, b) }
+        look()
+        assertEquals(Int.MAX_VALUE, vm.update?.versionCode)
+    }
+
+    @Test fun `asking by hand always looks`() {
+        look(); look(manual = true)
+        assertEquals(2, asked); assertEquals("You have the latest version.", vm.updateStatus)
+    }
+
+    @Test fun `the file of an update that is installed is cleared away`() {
+        publish(29, a)
+        val (_, file) = runBlocking { Updater.fetchNewest(app, info(29, a), base) {} }
+        look()
+        assertEquals("nothing newer than what is installed, so it is no longer needed", false, file.exists())
     }
 
     @Test fun `without the version file it still gets the one it knows of`() {
