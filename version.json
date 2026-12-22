@@ -1,0 +1,8 @@
+{
+  "versionCode": 31,
+  "versionName": "0.15.1",
+  "apk": "kite.apk",
+  "sha256": "a734d85afdab380d9080826864f976b3e0c0733a6a8014d26bde1db49cc3ff35",
+  "sizeBytes": 22641217,
+  "notes": "Only matters where the clocks are half an hour off, such as South Australia and the Northern Territory: wind, storms, daylight and tides there were told 30 minutes too early. Now each is told at its own time. Nothing changes anywhere else."
+}
