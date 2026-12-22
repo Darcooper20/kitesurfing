@@ -167,6 +167,28 @@ class YourDataUiTest {
         assertNull(MainViewModel(app).notice)
     }
 
+    @Test fun `with a backup in place the notice says that it still holds what was lost`() {
+        store.saveSessions(listOf(session("a"))); store.saveSessions(listOf(session("a"), session("b")))
+        store.saveBackupPlace(BackupPlace(uri.toString(), "kite-backup.json", now))
+        file("sessions.json").writeText("{ half a fi")
+        val said = MainViewModel(app).notice!!
+        assertTrue(said, said.contains("Restore") && said.contains("has been left as it was"))
+    }
+
+    @Test fun `a file that is no backup changes nothing`() {
+        val vm = MainViewModel(app)
+        vm.updateSettings(vm.settings.copy(speedUnit = "km/h", minKn = 12))
+        for (other in listOf("""{"type":"FeatureCollection","features":[]}""", "{}", "[]", "shopping list")) {
+            assertEquals("This is not a Kite backup file.", vm.importBackup(other))
+            assertEquals("km/h", vm.settings.speedUnit); assertEquals(12, vm.settings.minKn)
+        }
+    }
+
+    @Test fun `there is only ever one Kite screen, so two of them cannot write over each other`() {
+        val a = app.packageManager.getActivityInfo(android.content.ComponentName(app, com.darcooper.kite.ui.MainActivity::class.java), 0)
+        assertEquals(android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK, a.launchMode)
+    }
+
     @Test fun `with no earlier copy it points to the backup`() {
         file("kites.json").writeText("garbage")
         val said = MainViewModel(app).notice!!

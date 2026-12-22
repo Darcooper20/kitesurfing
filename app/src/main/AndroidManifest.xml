@@ -17,10 +17,11 @@
         android:label="Kite"
         android:supportsRtl="true"
         android:theme="@style/Theme.Kite">
+        <!-- singleTask: sharing a place from another app must not open a second Kite beside the first. Each would save its own copy of the lists over the other's. -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

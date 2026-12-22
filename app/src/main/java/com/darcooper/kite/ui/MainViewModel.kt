@@ -826,15 +826,16 @@ class MainViewModel @JvmOverloads constructor(
         return runCatching { com.darcooper.kite.domain.windowWind(pastWindFor(spot, startMs, endMs), startMs, endMs) }.getOrNull()
     }
 
-    /** Adds a session, or replaces the one with the same id. */
-    fun putSession(s: Session) {
+    /** Adds a session, or replaces the one with the same id. False when it is not on the phone's storage; the user has then been told. */
+    fun putSession(s: Session): Boolean {
         // The sea level belongs to the place and hours it was read for.
         val was = sessions.firstOrNull { it.id == s.id }
         val moved = was != null && (was.epochMs != s.epochMs || was.endMs != s.endMs || was.spotId != s.spotId)
         sessions = (sessions.filter { it.id != s.id } + if (moved) s.copy(seaLevelM = null) else s).sortedByDescending { it.epochMs }
-        keep { store.saveSessions(sessions) }
+        val saved = keep { store.saveSessions(sessions) }
         seaAsked -= s.id
         s.spotId?.let(::fillSeaLevels)
+        return saved
     }
 
     /** Sessions whose sea level has been asked for and is not to be had, until the app is started again. */
@@ -869,14 +870,12 @@ class MainViewModel @JvmOverloads constructor(
     fun closeNotice() { notice = null }
 
     // After everything above has been loaded: loading is what finds a damaged file.
-    init { store.problems().takeIf { it.isNotEmpty() }?.let { notice = damagedWords(it) } }
+    init { store.problems().takeIf { it.isNotEmpty() }?.let { notice = damagedWords(it, backedUp = store.loadBackupPlace() != null) } }
 
     /** Saves what the user entered. When the phone cannot, they are told at once: what the screen shows would be gone after a restart. */
-    private fun keep(save: () -> Unit) {
-        runCatching(save).onFailure {
-            notice = "Not saved: ${Net.words(it)}. The change is lost when Kite closes. Free some space on the phone, then make it again."
-        }
-    }
+    private fun keep(save: () -> Unit): Boolean = runCatching(save).onFailure {
+        notice = "Not saved: ${Net.words(it)}. The change is lost when Kite closes. Free some space on the phone, then make it again."
+    }.isSuccess
 
     /** Where the backup is kept up to date and how it stands, or null when no place has been chosen. */
     var backupPlace by mutableStateOf(store.loadBackupPlace()); private set
@@ -895,8 +894,8 @@ class MainViewModel @JvmOverloads constructor(
     }
 }
 
-/** What to tell the user about files that could not be read. */
-fun damagedWords(problems: List<com.darcooper.kite.data.StoreProblem>): String {
+/** What to tell the user about files that could not be read. [backedUp]: a backup is being kept, and waits when this happens. */
+fun damagedWords(problems: List<com.darcooper.kite.data.StoreProblem>, backedUp: Boolean = false): String {
     fun name(file: String) = when (file) {
         "sessions.json" -> "your sessions"
         "kites.json" -> "your kites"
@@ -910,7 +909,8 @@ fun damagedWords(problems: List<com.darcooper.kite.data.StoreProblem>): String {
     }
     val (back, gone) = problems.partition { it.recovered }
     return listOfNotNull(
-        back.takeIf { it.isNotEmpty() }?.let { "Kite could not read ${it.joinToString(" and ") { p -> name(p.file) }} and went back to the copy before the last change. Check that the latest change is still there." },
+        back.takeIf { it.isNotEmpty() }?.let { "Kite could not read ${it.joinToString(" and ") { p -> name(p.file) }} and went back to the copy before the last change. Check that the latest change is still there." +
+            if (backedUp) " If it is not, bring it back with Restore, under More: your backup has been left as it was." else "" },
         gone.takeIf { it.isNotEmpty() }?.let {
             "Kite could not read ${it.joinToString(" and ") { p -> name(p.file) }}, and there was no earlier copy. The damaged file is kept on the phone. If you have a backup, bring it back with Restore, under More."
         },

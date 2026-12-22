@@ -243,11 +243,14 @@ data class Settings(
     val mapAt: List<Double> = emptyList(),
 )
 
-/** The file the backup is kept in, and how the last save went. [print] and [counts] are of what was last written. */
+/**
+ * The file the backup is kept in, and how the last save went. [print] and [counts] are of what was last written.
+ * [held]: a file on this phone was damaged since then, so the backup may hold more than the phone and is left alone.
+ */
 @Serializable
 data class BackupPlace(
     val uri: String, val name: String = "", val savedAtMs: Long = 0, val error: String? = null,
-    val print: Int = 0, val counts: List<Int> = emptyList(),
+    val print: Int = 0, val counts: List<Int> = emptyList(), val held: Boolean = false,
 )
 
 /** Everything the user has entered, as one file for backup and restore. */

@@ -338,6 +338,8 @@ fun LogSessionScreen(
     // False while the wind may be filled in by the app; true once it is yours, and for a logged session until its time moves.
     var windFixed by rememberSaveable { mutableStateOf(edit != null) }
     fun own() { windFixed = true; windSource = "manual"; windDetail = "" }
+    // Wind the app filled in belongs to the place and the hours it was read for.
+    fun clearFound() { windFixed = false; wind = null; gust = null; dir = null; windDetail = ""; windSource = "manual" }
 
     // Another spot means another wind. The kite, the feel and the notes stay.
     var windSpot by rememberSaveable { mutableStateOf(spot?.id) }
@@ -345,7 +347,7 @@ fun LogSessionScreen(
         if (spot != null) spotName = spot.name
         if (windSpot != spot?.id) {
             windSpot = spot?.id
-            if (windSource != "manual") { windFixed = false; wind = null; gust = null; dir = null; windDetail = ""; windSource = "manual" }
+            if (windSource != "manual") clearFound()
         }
     }
 
@@ -366,27 +368,27 @@ fun LogSessionScreen(
     }
     val win = start to (end ?: (start + Session.GUESS_MS))
     val inFuture = win.second > now + 15 * 60_000
-    fun timeMoved() { if (windSource != "manual") windFixed = false }
+    fun timeMoved() { if (windSource != "manual") clearFound() }
 
     // ---- Wind across that time, from the nearest station and from the forecast ----
-    var stationWin by remember { mutableStateOf<MainViewModel.StationWindow?>(null) }
-    var pastWin by remember { mutableStateOf<com.darcooper.kite.domain.WindowWind?>(null) }
-    var looked by remember { mutableStateOf(false) }
+    // Kept with the spot and the hours it was found for, so nothing found for other hours can be taken for these.
+    var found by remember { mutableStateOf<FoundWind?>(null) }
+    val here = found?.takeIf { it.spotId == spot?.id && it.win == win }
+    val stationWin = here?.station
+    val looked = here?.done == true
     val loadedWin = forecast?.models?.firstOrNull()?.let { m ->
         com.darcooper.kite.domain.windowWind(
             com.darcooper.kite.domain.forecastSamples(forecast.times, forecast.utcOffsetSec, m.speedKn, m.gustKn, m.dirDeg), win.first, win.second)
     }
     LaunchedEffect(spot?.id, win, loadedWin == null) {
-        looked = false; pastWin = null
-        if (spot != null && !inFuture) {
-            // Wait for the sliders to settle before asking.
-            kotlinx.coroutines.delay(if (window == null) 700 else 0)
-            stationWin = vm.stationWindow(spot, win.first, win.second)
-            if (loadedWin == null) pastWin = vm.pastWind(spot, win.first, win.second)
-            looked = true
-        } else stationWin = null
+        if (spot == null || inFuture) return@LaunchedEffect
+        // Wait for the sliders to settle before asking.
+        kotlinx.coroutines.delay(if (window == null) 700 else 0)
+        val station = vm.stationWindow(spot, win.first, win.second)
+        found = FoundWind(spot.id, win, station, null, done = loadedWin != null)
+        if (loadedWin == null) found = FoundWind(spot.id, win, station, vm.pastWind(spot, win.first, win.second), done = true)
     }
-    val modelWin = loadedWin ?: pastWin
+    val modelWin = loadedWin ?: here?.past
 
     // What your own readings at this spot have shown against each source, once there are enough.
     val stationOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id, com.darcooper.kite.domain.stationRef(stationWin?.station?.stationId))?.takeIf { it.usable }
@@ -408,7 +410,7 @@ fun LogSessionScreen(
         windDetail = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)" + offsetNote(modelOffset, "the forecast")
     }
     // Prefer a station close enough to stand in for the beach, else the forecast.
-    LaunchedEffect(stationWin, looked, modelWin?.kn, windFixed) {
+    LaunchedEffect(win, stationWin, looked, modelWin?.kn, windFixed) {
         if (windFixed) return@LaunchedEffect
         val st = stationWin
         when {
@@ -417,11 +419,13 @@ fun LogSessionScreen(
         }
     }
 
+    // One id for this form, so a second tap on Save replaces the session instead of adding it again.
+    val id = rememberSaveable { edit?.id ?: UUID.randomUUID().toString() }
     val missing = stillToDo(vm.kites.isNotEmpty(), kiteId != null, wind != null, power != null, inFuture)
     fun save() {
         val same = sameTime && spot?.id == edit?.spotId
-        vm.putSession(
-            (edit ?: Session(id = UUID.randomUUID().toString(), epochMs = 0, kiteId = "", windKn = 0.0, power = 0)).copy(
+        val saved = vm.putSession(
+            (edit ?: Session(id = id, epochMs = 0, kiteId = "", windKn = 0.0, power = 0)).copy(
                 epochMs = start, endMs = end, spotId = spot?.id ?: edit?.spotId, spotName = spotName.trim(), kiteId = kiteId!!,
                 // A figure that was not touched keeps its decimals.
                 windKn = edit?.windKn?.takeIf { it.roundToInt() == wind } ?: wind!!.toDouble(),
@@ -434,6 +438,8 @@ fun LogSessionScreen(
                 utcOffsetSec = if (edit != null) edit.utcOffsetSec else zone.rules.getOffset(Instant.ofEpochMilli(start)).totalSeconds,
             )
         )
+        // Not on the phone's storage: the form and the running session stay, so nothing is lost and Save can be tapped again.
+        if (!saved) return
         if (window != null) vm.discardSession()
         onClose()
     }
@@ -573,6 +579,11 @@ fun LogSessionScreen(
     }
 }
 
+/** Wind found for one spot and one stretch of time. [done]: there is nothing more to wait for. */
+private class FoundWind(
+    val spotId: String, val win: Pair<Long, Long>, val station: MainViewModel.StationWindow?, val past: com.darcooper.kite.domain.WindowWind?, val done: Boolean,
+)
+
 private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
 
 /** Today, the two days before, or any other day from a calendar. */
@@ -582,9 +593,12 @@ private fun DayChips(day: LocalDate, today: LocalDate, onPick: (LocalDate) -> Un
     var calendar by rememberSaveable { mutableStateOf(false) }
     val near = listOf("Today", "Yesterday", "2 days ago")
     val back = java.time.temporal.ChronoUnit.DAYS.between(day, today)
+    val older = back !in near.indices
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // The chosen day must be in sight: at the end of the row it would be cut off by the edge of the screen.
+        if (older) FilterChip(true, { calendar = true }, { Text(day.format(DAY)) })
         near.forEachIndexed { i, label -> FilterChip(back == i.toLong(), { onPick(today.minusDays(i.toLong())) }, { Text(label) }) }
-        FilterChip(back !in near.indices, { calendar = true }, { Text(if (back in near.indices) "Other day" else day.format(DAY)) })
+        if (!older) FilterChip(false, { calendar = true }, { Text("Other day") })
     }
     if (!calendar) return
     fun ms(d: LocalDate) = d.toEpochDay() * 86_400_000L

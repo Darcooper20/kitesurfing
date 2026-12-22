@@ -683,7 +683,7 @@ class MapLayersTest {
         org.junit.Assert.assertEquals("Hazard", com.darcooper.kite.data.MapMarker.label("hazard"))
         org.junit.Assert.assertEquals("Note", com.darcooper.kite.data.MapMarker.label("unknown"))
         // Backups from before markers existed still load.
-        org.junit.Assert.assertTrue(to.parseBackup("{}").markers.isEmpty())
+        org.junit.Assert.assertTrue(to.parseBackup("""{"kites":[]}""").markers.isEmpty())
     }
 }
 

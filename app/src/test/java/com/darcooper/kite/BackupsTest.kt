@@ -151,6 +151,54 @@ class BackupsTest {
         }
     }
 
+    @Test fun `a chosen file that cannot be read right now is left alone, and no place is kept`() {
+        held = Store(File(ctx.cacheDir, "old").apply { mkdirs() }).run { saveSessions(listOf(session("x"))); exportBackup(1_000) }.toByteArray()
+        broken = IOException("no connection")
+        val e = runCatching { choose() }.exceptionOrNull()
+        assertTrue("$e", e?.message.orEmpty().let { it.contains("could not be read") && it.contains("no connection") })
+        assertNull(store.loadBackupPlace())
+        broken = null; save()
+        assertEquals(listOf("x"), heldBackup().sessions.map { it.id })
+    }
+
+    @Test fun `a new file that is known to be empty is written even where an empty file cannot be read`() {
+        shadowOf(ctx.contentResolver).setCursor(uri, org.robolectric.fakes.RoboCursor().apply {
+            setColumnNames(listOf(android.provider.OpenableColumns.SIZE)); setResults(arrayOf(arrayOf<Any>(0L)))
+        })
+        shadowOf(ctx.contentResolver).registerInputStreamSupplier(uri) { if (held.isEmpty()) throw IOException("nothing here yet"); ByteArrayInputStream(held) }
+        store.saveSessions(listOf(session("a")))
+        assertNull(choose())
+        assertEquals(listOf("a"), heldBackup().sessions.map { it.id })
+    }
+
+    /** The log is damaged after the last backup, so the phone goes back to the copy before the newest session. */
+    private fun damaged() {
+        store.saveSessions(listOf(session("a"))); store.saveSessions(listOf(session("a"), session("b"))); choose()
+        File(ctx.filesDir, "sessions.json").writeText("{ half")
+    }
+
+    @Test fun `after a damaged file the backup waits, so that it can bring back what was lost`() {
+        damaged()
+        val said = save(now = 9_000)!!.error.orEmpty()
+        assertEquals("the good copy stands", listOf("a", "b"), heldBackup().sessions.map { it.id })
+        assertTrue(said, said.contains("could not read") && said.contains("Restore") && said.contains("Save now"))
+        store.saveSessions(listOf(session("a"), session("c")))
+        assertNotNull("a later change does not lift it", save(now = 10_000)!!.error)
+        store.importBackup(heldBackup())
+        assertNull("restoring does", save(now = 11_000)!!.error)
+        assertEquals(setOf("a", "b", "c"), heldBackup().sessions.map { it.id }.toSet())
+    }
+
+    @Test fun `after a damaged file Save now replaces the backup, and it goes on from there`() {
+        damaged()
+        assertNotNull(save(now = 9_000)!!.error)
+        assertNull(save(now = 10_000, force = true)!!.error)
+        assertEquals(listOf("a"), heldBackup().sessions.map { it.id })
+        store.saveSessions(listOf(session("a"), session("c")))
+        assertNull(save(now = 11_000)!!.error)
+        assertEquals(listOf("a", "c"), heldBackup().sessions.map { it.id })
+    }
+
     @Test fun `leaving the app queues a copy only when a place has been chosen`() {
         fun jobs() = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork(Backups.WORK).get().count { it.state != WorkInfo.State.CANCELLED }
         Backups.queue(ctx); assertEquals(0, jobs())

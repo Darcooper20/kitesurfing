@@ -167,6 +167,47 @@ class SessionFormTest {
         assertNull(s.stationKn); assertNull(s.stationId); assertEquals(24.0, s.modelKn!!, 1e-9)
     }
 
+    @Test fun `wind the app found for other hours does not stay when nothing is found for the new ones`() {
+        val first = ms(1, 12, 0)
+        val vm = vm { a, _ -> if (a >= first) List(3) { WindSample(a / 1000 + it * 1800, 22.0, 28.0, 210.0) } else emptyList() }
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}) }
+        tap("Yesterday")
+        rule.onNodeWithTag("start").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(14f * 4) }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("22").fetchSemanticsNodes().isNotEmpty() }
+        tap("2 days ago")
+        rule.waitForIdle()
+        assertEquals("yesterday's wind is not shown for another day", 0, rule.onAllNodesWithText("22").fetchSemanticsNodes().size)
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("No wind found for that time", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, rule.onAllNodesWithText("22").fetchSemanticsNodes().size)
+    }
+
+    @Test fun `changing an old session's day offline does not keep the wind of the old day`() {
+        Store(app.filesDir).saveSessions(listOf(old))
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = old) }
+        rule.onNodeWithTag("start").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(10f * 4) }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("No wind found for that time", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("Save changes").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test fun `a timed session is kept until it is really on the phone, and Save can be tapped again`() {
+        val store = Store(app.filesDir)
+        store.saveActive(ActiveSession(ms(1, 14, 0), "s1", "Beach", ms(1, 15, 30)))
+        val vm = vm { a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 24.0, 31.0, 210.0) } }
+        val full = java.io.File(app.filesDir, "sessions.json.tmp").apply { delete(); mkdirs() } // Nothing can be written where a folder stands, as on a full phone.
+        var closed = false
+        rule.setContent { LogSessionScreen(vm, spot, onClose = { closed = true }, window = ms(1, 14, 0) to ms(1, 15, 30)) }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("24").fetchSemanticsNodes().isNotEmpty() }
+        tap("9 m"); tap("Ideal"); tap("Save session")
+        assertTrue("${vm.notice}", vm.notice.orEmpty().startsWith("Not saved"))
+        assertTrue("the running session is still there", Store(app.filesDir).loadActive() != null)
+        assertTrue("the form stays open", !closed)
+        full.delete()
+        tap("Save session")
+        assertTrue(closed); assertNull(Store(app.filesDir).loadActive())
+        assertEquals("saved once, not twice", 1, Store(app.filesDir).loadSessions().size)
+    }
+
     @Test fun `your own reading is not replaced when the time moves`() {
         val mine = old.copy(windSource = "manual", windDetail = "", windKn = 21.0)
         Store(app.filesDir).saveSessions(listOf(mine))
@@ -271,6 +312,14 @@ class SessionFormTest {
         val vm = vm()
         rule.setContent { LogSessionScreen(vm, spot, onClose = {}) }
         rule.waitUntil(8_000) { rule.onAllNodesWithText("No wind found for that time", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun `the day of an older session comes first, so it is not cut off at the edge`() {
+        val vm = vm()
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = old) }
+        val day = LocalDate.now(zone).minusDays(5).format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM"))
+        fun left(text: String) = rule.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("$day stands behind Today", left(day) < left("Today"))
     }
 
     @Test fun `any day can be chosen`() {

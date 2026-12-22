@@ -4,6 +4,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import com.darcooper.kite.domain.keepForecasts
 import com.darcooper.kite.domain.keepOutlook
 import com.darcooper.kite.domain.snapshotOf
@@ -129,9 +130,12 @@ class Store(private val dir: File) {
     fun dropBackupPlace() { File(dir, "backup_place.json").delete() }
 
     /** Parses a backup file, or throws with a message fit to show. */
-    fun parseBackup(text: String): Backup =
-        runCatching { json.decodeFromString(Backup.serializer(), text) }
-            .getOrElse { error("This is not a Kite backup file.") }
+    fun parseBackup(text: String): Backup = runCatching {
+        val o = json.parseToJsonElement(text).jsonObject
+        // Every field has a default, so without this any JSON file would pass as an empty backup and put the settings back to theirs.
+        require(o.keys.any { it in BACKUP_LISTS })
+        json.decodeFromJsonElement(Backup.serializer(), o)
+    }.getOrElse { error("This is not a Kite backup file.") }
 
     /**
      * Merges a backup into what is stored. Entries with the same id are replaced by the
@@ -150,6 +154,7 @@ class Store(private val dir: File) {
         saveFavourites(loadFavourites() + b.favourites)
         saveSettings(loadSettings().let { b.settings.copy(mapAt = it.mapAt, askedLocation = it.askedLocation) })
         saveMarkers(merge(loadMarkers(), b.markers) { it.id })
+        loadBackupPlace()?.let { if (it.held) saveBackupPlace(it.copy(held = false)) }
     }
 
     private val compact = Json { ignoreUnknownKeys = true }
@@ -162,6 +167,8 @@ class Store(private val dir: File) {
         private val fileLock = Any()
 
         private const val PROBLEMS = "problems.json"
+
+        private val BACKUP_LISTS = setOf("sessions", "kites", "userSpots", "osmSpots", "favourites", "markers")
 
         /** Files that hold what the user entered. The rest are downloads and notes the app can make again. The same list is in res/xml for Android's own backup. */
         val BACKED_UP = setOf("spots_user.json", "spots_osm.json", "markers.json", "kites.json", "sessions.json", "favourites.json", "settings.json")
@@ -187,6 +194,7 @@ class Store(private val dir: File) {
         // Put it back in place, or the next save would keep nothing behind it.
         if (before != null) runCatching { last.copyTo(f, overwrite = true) }
         runCatching { write(PROBLEMS, StoreProblem.serializer(), read(PROBLEMS, StoreProblem.serializer()) + StoreProblem(name, before != null)) }
+        if (name in BACKED_UP) runCatching { loadBackupPlace()?.let { saveBackupPlace(it.copy(held = true)) } }
         before
     }
 

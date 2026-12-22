@@ -35,7 +35,11 @@ object Backups {
      */
     suspend fun choose(ctx: Context, uri: Uri, nowMs: Long = System.currentTimeMillis()): String? = withContext(Dispatchers.IO) {
         val store = Store(ctx.filesDir)
-        val old = runCatching { read(ctx, uri) }.getOrNull()
+        val old = runCatching { read(ctx, uri) }.getOrElse {
+            // It may hold the only copy of an older log. Only a file known to be empty is a new one.
+            check(ask(ctx, uri, OpenableColumns.SIZE) == "0") { "That file could not be read, so it was left alone (${Net.words(it)}). Try again, or choose a new name for the backup." }
+            null
+        }
         if (!old.isNullOrBlank()) {
             val b = runCatching { store.parseBackup(old) }.getOrNull()?.takeIf { it.exportedAtMs > 0 }
                 ?: error("That file holds something else, so it was left alone. Choose a new name for the backup.")
@@ -68,13 +72,18 @@ object Backups {
         withContext(Dispatchers.IO) {
             one.withLock {
                 val store = Store(ctx.filesDir)
-                val at = store.loadBackupPlace() ?: return@withLock null
+                if (store.loadBackupPlace() == null) return@withLock null
+                // Read this first: it is what finds a damaged file, and that puts the backup on hold.
                 val now = store.backup(0)
+                val at = store.loadBackupPlace() ?: return@withLock null
                 val print = now.hashCode()
-                if (!force && at.error == null && print == at.print) return@withLock at
+                // On hold with nothing lost: what the phone went back to is what the backup holds.
+                if (!force && at.error == null && print == at.print) return@withLock at.copy(held = false).also { if (at.held) store.saveBackupPlace(it) }
                 val counts = listOf(now.sessions.size, now.kites.size, now.userSpots.size)
                 val lost = listOf("sessions", "kites", "spots").indices.firstOrNull { i -> (at.counts.getOrNull(i) ?: 0).let { it >= 3 && counts[i] * 2 < it } }
-                val after = if (lost != null && !force) {
+                val after = if (at.held && !force) {
+                    at.copy(error = "Not saved: Kite could not read a file on this phone and went back to an older copy. The backup still holds what was there before. Restore it to bring that back, or tap Save now to replace it.")
+                } else if (lost != null && !force) {
                     val what = listOf("sessions", "kites", "spots")[lost]
                     at.copy(error = "Not saved: the backup holds ${at.counts[lost]} $what and this phone only ${counts[lost]}. Restore it to bring them back, or tap Save now to replace it.")
                 } else runCatching {
@@ -83,7 +92,7 @@ object Backups {
                     (ctx.contentResolver.openOutputStream(uri, "wt") ?: error("the file could not be opened")).use { it.write(store.exportBackup(nowMs).toByteArray()) }
                     check(waits.any { ms -> delay(ms); holds(ctx, uri, store, now) }) { "it did not read back as it was written" }
                 }.fold(
-                    { at.copy(savedAtMs = nowMs, print = print, counts = counts, error = null) },
+                    { at.copy(savedAtMs = nowMs, print = print, counts = counts, error = null, held = false) },
                     {
                         at.copy(error = if (it is java.io.FileNotFoundException || it is SecurityException)
                             "Not saved: ${at.name} is no longer there, or no longer open to Kite. Tap Stop, then choose a place again."
@@ -97,13 +106,17 @@ object Backups {
         }
 
     private fun holds(ctx: Context, uri: Uri, store: Store, b: Backup): Boolean =
-        runCatching { store.parseBackup(read(ctx, uri)!!).copy(exportedAtMs = 0) == b }.getOrDefault(false)
+        runCatching { store.parseBackup(read(ctx, uri)).copy(exportedAtMs = 0) == b }.getOrDefault(false)
 
-    private fun read(ctx: Context, uri: Uri): String? = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+    private fun read(ctx: Context, uri: Uri): String =
+        (ctx.contentResolver.openInputStream(uri) ?: error("the file could not be opened")).use { it.readBytes().decodeToString() }
 
-    private fun nameOf(ctx: Context, uri: Uri): String = runCatching {
-        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
-    }.getOrNull() ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
+    private fun nameOf(ctx: Context, uri: Uri): String = ask(ctx, uri, OpenableColumns.DISPLAY_NAME) ?: uri.lastPathSegment.orEmpty().substringAfterLast('/')
+
+    /** What the place that holds the file says about it, or null when it does not say. */
+    private fun ask(ctx: Context, uri: Uri, column: String): String? = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
 }
 
 class BackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
