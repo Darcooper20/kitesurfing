@@ -36,6 +36,8 @@ data class OnNow(
     val tideUnchecked: Boolean = false,
     /** How far the spot's clock is from Greenwich, when a forecast said so. */
     val utcOffsetSec: Int? = null,
+    /** There is no forecast for now, so a thunderstorm could be coming. */
+    val stormUnchecked: Boolean = false,
 )
 
 /** How a check for one spot ended: [OFF] means a station was read and its wind does not suit. */
@@ -63,6 +65,7 @@ private fun readingWords(o: Observation, readKn: Double, unit: String, whenRead:
  * what your sessions taught, is inside [range]; the wind direction works at the spot (a reading
  * without a direction is not trusted where direction matters); and, when a forecast [brief] is
  * given, no thunderstorm is forecast now or soon and the water is not below the spot's tide limit.
+ * What could not be looked up because there is no forecast is said.
  *
  * The station used is the nearest one your sessions here were checked against, or else simply
  * the nearest. A nearer station that disagrees is not overruled by one further away.
@@ -105,9 +108,11 @@ fun onNowVerdict(
             if (spot.minTideM != null && level != null && level < spot.minTideM) return no("not on: $reading, but the water is below the spot's tide limit")
         }
     }
+    val hour = if (brief == null) -1 else indexForEpoch(brief.times, brief.utcOffsetSec, nowSec * 1000)
+    val storm = if (hour < 0 || (hour..hour + STORM_CLEAR_H).any { brief?.weatherCode?.getOrNull(it) == null }) ", thunderstorms not checked" else ""
     val tide = if (spot.minTideM != null && brief?.seaLevelM?.getOrNull(indexForEpoch(brief.times, brief.utcOffsetSec, nowSec * 1000)) == null) ", tide not checked" else ""
     val direction = if (!spot.directionKnown) ", beach direction not set" else if (slightlyOffshore(station.dirDeg, spot.seaBearing, spot.dirMask)) ", slightly offshore" else ""
-    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != "", utcOffsetSec = brief?.utcOffsetSec), "on now: $reading$tide$direction", NowKind.ON)
+    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != "", utcOffsetSec = brief?.utcOffsetSec, stormUnchecked = storm != ""), "on now: $reading$tide$direction$storm", NowKind.ON)
 }
 
 /** The alert for [spot], or null when it is not on now. See [onNowVerdict] for the rules. */
@@ -149,6 +154,7 @@ fun onNowWords(o: OnNow, unit: String, nowSec: Long, phone: ZoneId = ZoneId.syst
     parts += readingWords(o.station, o.estKn - (o.offsetKn ?: 0.0), unit, " at " + clock(o.station.epochSec)) + "."
     o.offsetKn?.let { parts += "Your sessions here ran ${speedWords(abs(it), unit)} $unit ${if (it > 0) "above" else "below"} this station." }
     parts += if (o.lightLeftSec >= 86_400L) "The sun does not set today." else "The sun sets at ${clock(nowSec + o.lightLeftSec)}."
+    if (o.stormUnchecked) parts += "No forecast, so thunderstorms were not checked."
     if (o.tideUnchecked) parts += "The tide was not checked."
     if (slightlyOffshore(o.station.dirDeg, o.spot.seaBearing, o.spot.dirMask)) parts += "The wind blows slightly off the land."
     if (!o.spot.directionKnown) parts += "Beach direction not set: check it does not blow out to sea."

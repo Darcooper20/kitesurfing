@@ -111,7 +111,7 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         vm.nowFailed?.takeIf { mode == 0 && sorted.any { vm.windNow(it) == null } }?.let {
-            Text("The current wind did not load: $it. Kite tries again in a few minutes.",
+            Text("The current wind did not load: ${it.trimEnd('.')}. Kite tries again by itself.",
                 Modifier.padding(top = 8.dp, start = 4.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }

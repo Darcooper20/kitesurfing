@@ -178,7 +178,7 @@ class OnNowUiTest {
         val vm = show(onNow = { throw IOException("no connection") })
         rule.runOnIdle { vm.saveSpot(beach); vm.toggleFavourite(beach.id) }
         rule.onNodeWithText("Check now").performScrollTo().performClick()
-        rule.onNodeWithText("Right now: check failed: no connection", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Right now, by the nearest station:\nNot checked: no connection", substring = true).performScrollTo().assertIsDisplayed()
         // The forecast half of the check still reports.
         rule.onNodeWithText("No rideable window at your starred spots in the next 48 hours.", substring = true).assertIsDisplayed()
     }

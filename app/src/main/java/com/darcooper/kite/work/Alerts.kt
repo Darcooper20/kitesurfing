@@ -193,7 +193,8 @@ object Alerts {
         val open = spots.filter { it !in early }
         if (open.isEmpty()) return spots.mapNotNull { early[it] }
 
-        val outlook = open.zip(briefs(open)).toMap()
+        // The stations can answer when the forecast service does not. What only a forecast knows, such as a coming storm, is then said to be unchecked.
+        val outlook = runCatching { open.zip(briefs(open)).toMap() }.getOrElse { e -> if (e is kotlinx.coroutines.CancellationException) throw e; emptyMap() }
         val found = spots.map { spot ->
             early[spot] ?: run {
                 val brief = outlook[spot]

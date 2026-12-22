@@ -307,11 +307,11 @@ fun checkWords(windows: Result<List<com.darcooper.kite.work.SpotWindow>>, now: R
             if (found.isEmpty()) "No rideable window at your starred spots in the next 48 hours."
             else found.take(4).joinToString("\n") { "${it.spot.name}: ${it.whenText}, ${it.windText(Units.speed)}" }
         },
-        { "Forecast: check failed: ${why(it)}" },
+        { "The forecast could not be checked: ${why(it)}" },
     )
     val current = now.fold(
         { found -> found.joinToString("\n") { "${it.spot.name}: ${it.line}" } },
-        { "Right now: check failed: ${why(it)}" },
+        { "Not checked: ${why(it)}" },
     )
     return if (current.isEmpty()) ahead else "$ahead\n\nRight now, by the nearest station:\n$current"
 }

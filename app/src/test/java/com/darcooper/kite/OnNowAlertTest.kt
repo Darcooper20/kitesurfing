@@ -213,6 +213,16 @@ class OnNowAlertTest {
         assertEquals(0, stationCalls)
     }
 
+    @Test fun aForecastThatDoesNotLoadDoesNotSilenceTheStations() {
+        val found = runBlocking {
+            Alerts.checkNow(ctx, true, afternoon,
+                briefs = { error("Open-Meteo: Daily API request limit exceeded. Please try again tomorrow.") }, stations = { listOf(reading(afternoon)) })
+        }
+        assertTrue(found.single().line, found.single().line.endsWith(", thunderstorms not checked"))
+        val text = shown().single().extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+        assertTrue(text, text.contains("thunderstorms were not checked"))
+    }
+
     @Test fun stationsThatCannotBeReadAreReportedNotThrown() {
         val found = check(stations = { throw IOException("FTP is blocked on this network") })
         assertEquals("not checked: the stations could not be read (FTP is blocked on this network)", found.single().line)

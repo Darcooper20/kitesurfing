@@ -70,6 +70,11 @@ class SpotsListTest {
         rule.onNodeWithText("The current wind did not load: offline.", substring = true).assertIsDisplayed()
     }
 
+    @Test fun `a reason that is a sentence already gets no second full stop`() {
+        list(vm { error("Open-Meteo: Daily API request limit exceeded. Please try again tomorrow.") })
+        rule.onNodeWithText("The current wind did not load: Open-Meteo: Daily API request limit exceeded. Please try again tomorrow. Kite tries again by itself.").assertIsDisplayed()
+    }
+
     @Test fun `wind from half an hour ago still is`() {
         store.saveNow(mapOf("lagoon" to NowWind(22.0, 28.0, 225.0, t - hour / 2)))
         list(vm())

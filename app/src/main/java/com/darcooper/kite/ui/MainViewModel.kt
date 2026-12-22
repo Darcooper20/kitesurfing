@@ -930,7 +930,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Saves what the user entered. When the phone cannot, they are told at once: what the screen shows would be gone after a restart. */
     private fun keep(save: () -> Unit): Boolean = runCatching(save).onFailure {
-        notice = "Not saved: ${Net.words(it)}. The change is lost when Kite closes. Free some space on the phone, then make it again."
+        notice = "Not saved: ${Net.words(it).trimEnd('.')}. The change is lost when Kite closes. Free some space on the phone, then make it again."
     }.isSuccess
 
     /**

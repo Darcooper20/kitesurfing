@@ -202,7 +202,7 @@ class OnNowTest {
 
     private fun line(
         spot: Spot = beach, stations: List<Observation> = listOf(station()), now: Long = afternoon,
-        b: Brief? = null, sessions: List<Session> = emptyList(), unit: String = "kn",
+        b: Brief? = brief(), sessions: List<Session> = emptyList(), unit: String = "kn",
     ) = onNowVerdict(spot, stations, range, sessions, now, b, unit)
 
     @Test fun theVerdictSaysWhichReadingMakesItOn() {
@@ -313,6 +313,19 @@ class OnNowTest {
         assertTrue(worthChecking(gaps, range, afternoon))
     }
 
+    @Test fun theVerdictAndTheAlertSayWhenThunderstormsCouldNotBeChecked() {
+        val warning = " No forecast, so thunderstorms were not checked. "
+        val old = brief().let { b -> b.copy(times = b.times.map { it.replace("2026-12-2", "2026-12-0") }) }
+        val noWeather = brief().let { b -> b.copy(weatherCode = b.weatherCode.map { null }) }
+        for (b in listOf(null, old, noWeather)) {
+            val v = line(b = b)
+            assertTrue(v.line, v.line.endsWith(", thunderstorms not checked"))
+            assertTrue(words(v.on!!).second, words(v.on!!).second.contains(warning))
+        }
+        assertFalse(line().line, line().line.contains("not checked"))
+        assertFalse(words(line().on!!).second.contains(warning))
+    }
+
     // ---- The words of the alert --------------------------------------------------------------------
 
     private fun words(o: OnNow, unit: String = "kn", phone: ZoneId = ZoneId.of("Australia/Melbourne")) = onNowWords(o, unit, afternoon, phone)
@@ -358,14 +371,14 @@ class OnNowTest {
         val bare = beach.copy(seaBearing = null)
         assertTrue(words(onNow(bare, listOf(station(dir = 0.0)), range, emptyList(), afternoon)!!).second.contains(warning))
         assertFalse(words(onNow(beach, listOf(station()), range, emptyList(), afternoon)!!).second.contains(warning))
-        assertTrue(onNowVerdict(bare, listOf(station(dir = 0.0)), range, emptyList(), afternoon).line.endsWith(", beach direction not set"))
+        assertTrue(line(bare, listOf(station(dir = 0.0))).line.endsWith(", beach direction not set"))
     }
 
     @Test fun theAlertSaysWhenTheWindIsJustOffTheLand() {
         // The beach faces south: 290 degrees is 110 from the sea, 300 is 120.
         val on = onNow(beach, listOf(station(dir = 290.0)), range, emptyList(), afternoon)!!
         assertTrue(words(on).second, words(on).second.contains(" The wind blows slightly off the land. "))
-        assertTrue(onNowVerdict(beach, listOf(station(dir = 290.0)), range, emptyList(), afternoon).line.endsWith(", slightly offshore"))
+        assertTrue(line(beach, listOf(station(dir = 290.0))).line.endsWith(", slightly offshore"))
         val listed = beach.copy(dirMask = maskOf("WNW"))
         assertFalse(words(onNow(listed, listOf(station(dir = 290.0)), range, emptyList(), afternoon)!!).second.contains("off the land"))
         assertNull(onNow(beach, listOf(station(dir = 300.0)), range, emptyList(), afternoon))

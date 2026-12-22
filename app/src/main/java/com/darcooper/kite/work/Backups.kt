@@ -96,7 +96,7 @@ object Backups {
                     {
                         at.copy(error = if (it is java.io.FileNotFoundException || it is SecurityException)
                             "Not saved: ${at.name} is no longer there, or no longer open to Kite. Tap Stop, then choose a place again."
-                        else "Not saved: ${Net.words(it)}.")
+                        else "Not saved: ${Net.words(it).trimEnd('.')}.")
                     },
                 )
                 // Stopped while this was running: leave it stopped.
