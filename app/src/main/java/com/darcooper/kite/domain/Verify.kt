@@ -94,5 +94,19 @@ fun stationRef(stationId: String?): (Session) -> Double? = { s ->
     }
 }
 
+/** Who runs a station, for the line under its reading: "BoM", "NOAA" or an airport's ICAO code. */
+fun stationSource(stationId: String): String = when {
+    stationId.startsWith(com.darcooper.kite.data.Bom.PREFIX) -> "BoM"
+    stationId.startsWith(com.darcooper.kite.data.Ndbc.PREFIX) -> "NOAA"
+    else -> stationId
+}
+
+/** "airport station", "Bureau of Meteorology station" or "NOAA station". */
+fun stationKind(stationId: String): String = when (stationSource(stationId)) {
+    "BoM" -> "Bureau of Meteorology station"
+    "NOAA" -> "NOAA station"
+    else -> "airport station"
+}
+
 /** Local midnight at or before [nowSec], as epoch seconds, for a place [utcOffsetSec] from UTC. */
 fun localDayStart(nowSec: Long, utcOffsetSec: Int): Long = Math.floorDiv(nowSec + utcOffsetSec, 86_400L) * 86_400L - utcOffsetSec

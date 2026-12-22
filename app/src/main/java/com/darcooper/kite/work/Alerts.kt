@@ -22,19 +22,28 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.darcooper.kite.R
 import com.darcooper.kite.data.Brief
+import com.darcooper.kite.data.Observation
 import com.darcooper.kite.data.OpenMeteo
 import com.darcooper.kite.data.SeedSpots
+import com.darcooper.kite.data.Settings
 import com.darcooper.kite.data.Spot
+import com.darcooper.kite.data.Stations
 import com.darcooper.kite.data.Store
 import com.darcooper.kite.data.mergeSpots
+import com.darcooper.kite.domain.NowVerdict
+import com.darcooper.kite.domain.OnNow
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.RideWindow
 import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.dayLabel
 import com.darcooper.kite.domain.hourOf
 import com.darcooper.kite.domain.indexForEpoch
+import com.darcooper.kite.domain.onNowKey
+import com.darcooper.kite.domain.onNowVerdict
+import com.darcooper.kite.domain.onNowWords
 import com.darcooper.kite.domain.rideRange
 import com.darcooper.kite.domain.rideWindows
+import com.darcooper.kite.domain.worthChecking
 import com.darcooper.kite.ui.MainActivity
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
@@ -63,16 +72,29 @@ fun upcomingWindows(spot: Spot, brief: Brief, range: RideRange, nowMs: Long, min
 
 object Alerts {
     private const val CHANNEL = "rideable"
-    private const val WORK = "rideable-check"
 
-    /** Starts or stops the background check to match the setting. */
-    fun schedule(ctx: Context, on: Boolean) {
+    /** The notification channel of the "on now" alert, apart from the forecast alert so each can be silenced on its own. */
+    const val CHANNEL_NOW = "on-now"
+
+    /** Names of the two background jobs: the forecast check and the "on now" check. */
+    const val WORK = "rideable-check"
+    const val WORK_NOW = "on-now-check"
+
+    /** Minutes between "on now" checks. Stations report every 10 to 60 minutes. */
+    const val NOW_EVERY_MIN = 30L
+
+    /** Starts or stops the two background checks to match the settings. Both wait for a network. */
+    fun schedule(ctx: Context, settings: Settings) {
         val wm = WorkManager.getInstance(ctx)
-        if (!on) { wm.cancelUniqueWork(WORK); return }
-        val req = PeriodicWorkRequestBuilder<RideableWorker>(3, TimeUnit.HOURS)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .build()
-        wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, req)
+        val online = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        if (settings.alertsOn) {
+            val req = PeriodicWorkRequestBuilder<RideableWorker>(3, TimeUnit.HOURS).setConstraints(online).build()
+            wm.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, req)
+        } else wm.cancelUniqueWork(WORK)
+        if (settings.onNowOn) {
+            val req = PeriodicWorkRequestBuilder<OnNowWorker>(NOW_EVERY_MIN, TimeUnit.MINUTES).setConstraints(online).build()
+            wm.enqueueUniquePeriodicWork(WORK_NOW, ExistingPeriodicWorkPolicy.KEEP, req)
+        } else wm.cancelUniqueWork(WORK_NOW)
     }
 
     /**
@@ -119,6 +141,67 @@ object Alerts {
         return found
     }
 
+    /**
+     * Looks at the starred spots for wind that is on right now, going by the weather stations near
+     * each, and returns what it found for every one of them. With [notify] (the background job)
+     * it announces a spot that is on, once per day, and skips spots already announced; without it
+     * (the button in Settings) it looks at every spot and announces nothing.
+     *
+     * Downloads are kept down, because this runs on mobile data all day: nothing is fetched for a
+     * spot in the dark, the forecast for the rest comes in one request, and the stations are only
+     * asked where that forecast is not near calm. [briefs] and [stations] do the downloading.
+     */
+    suspend fun checkNow(
+        ctx: Context, notify: Boolean, nowMs: Long = System.currentTimeMillis(),
+        briefs: suspend (List<Spot>) -> List<Brief> = { OpenMeteo.fetchBriefWithTide(it) },
+        stations: suspend (Spot) -> List<Observation> = { Stations.near(it.lat, it.lon) },
+    ): List<NowVerdict> {
+        val store = Store(ctx.filesDir)
+        val favs = store.loadFavourites()
+        val spots = mergeSpots(SeedSpots.all, store.loadOsmSpots(), store.loadUserSpots()).filter { it.id in favs }.take(OpenMeteo.MAX_BATCH)
+        if (spots.isEmpty()) return emptyList()
+        val settings = store.loadSettings()
+        val sessions = store.loadSessions()
+        val range = rideRange(store.loadKites(), sessions, settings)
+        val nowSec = nowMs / 1000
+        val sent = store.loadAlerted()
+
+        // First what can be told without a download: darkness, and spots already announced today.
+        val early = HashMap<Spot, NowVerdict>()
+        for (spot in spots) {
+            val dark = onNowVerdict(spot, emptyList(), range, sessions, nowSec).takeIf { it.line.startsWith("not checked") }
+            val verdict = dark ?: if (notify && onNowKey(spot, nowSec) in sent) NowVerdict(spot, null, "not checked: already announced today") else null
+            if (verdict != null) early[spot] = verdict
+        }
+        val open = spots.filter { it !in early }
+        if (open.isEmpty()) return spots.mapNotNull { early[it] }
+
+        val outlook = open.zip(briefs(open)).toMap()
+        val found = spots.map { spot ->
+            early[spot] ?: run {
+                val brief = outlook[spot]
+                if (!worthChecking(brief, range, nowSec)) {
+                    NowVerdict(spot, null, "not checked: the forecast is under half of your lowest rideable wind")
+                } else {
+                    runCatching { stations(spot) }.fold(
+                        { onNowVerdict(spot, it, range, sessions, nowSec, brief, settings.speedUnit) },
+                        { e ->
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            NowVerdict(spot, null, "not checked: the stations could not be read (${e.message ?: e.javaClass.simpleName})")
+                        },
+                    )
+                }
+            }
+        }
+
+        if (notify && settings.onNowOn && canNotify(ctx)) {
+            val fresh = found.mapNotNull { it.on }
+            fresh.forEach { postNow(ctx, it, settings.speedUnit, nowSec) }
+            if (fresh.isNotEmpty()) store.saveAlerted(sent + fresh.map { onNowKey(it.spot, nowSec) })
+        }
+        return found
+    }
+
     fun canNotify(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < 33 ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -141,6 +224,26 @@ object Alerts {
         runCatching { NotificationManagerCompat.from(ctx).notify(w.key.hashCode(), n) }
     }
 
+    private fun postNow(ctx: Context, on: OnNow, unit: String, nowSec: Long) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_NOW, "It's on now", NotificationManager.IMPORTANCE_HIGH))
+        val key = onNowKey(on.spot, nowSec)
+        val open = PendingIntent.getActivity(
+            ctx, key.hashCode(), Intent(ctx, MainActivity::class.java).putExtra(MainActivity.EXTRA_SPOT, on.spot.id),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val (title, text) = onNowWords(on, unit, nowSec)
+        val n = NotificationCompat.Builder(ctx, CHANNEL_NOW)
+            .setSmallIcon(R.drawable.ic_stat_wind)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(key.hashCode(), n) }
+    }
+
     fun refreshWidget(ctx: Context) {
         val mgr = AppWidgetManager.getInstance(ctx) ?: return
         val ids = mgr.getAppWidgetIds(ComponentName(ctx, KiteWidget::class.java))
@@ -151,4 +254,13 @@ object Alerts {
 class RideableWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result =
         runCatching { Alerts.check(applicationContext, notify = true) }.fold({ Result.success() }, { Result.retry() })
+}
+
+/** The half-hourly "on now" check. A failed download is simply left for the next run, half an hour on. */
+class OnNowWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        runCatching { Alerts.checkNow(applicationContext, notify = true) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        return Result.success()
+    }
 }

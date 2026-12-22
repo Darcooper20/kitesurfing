@@ -35,24 +35,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.testTag
+import com.darcooper.kite.domain.ON_NOW_MAX_KM
+import com.darcooper.kite.domain.ON_NOW_MIN_LIGHT_SEC
 import com.darcooper.kite.domain.SPEED_UNITS
 import com.darcooper.kite.work.Alerts
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
+const val ON_NOW_SWITCH_TAG = "onNowSwitch"
+const val ALERTS_SWITCH_TAG = "alertsSwitch"
+
 /** Units, alerts and backup. */
 @Composable
-fun SettingsScreen(vm: MainViewModel) {
+fun SettingsScreen(
+    vm: MainViewModel,
+    checkWindows: suspend (android.content.Context) -> List<com.darcooper.kite.work.SpotWindow> = { Alerts.check(it, notify = false) },
+    checkOnNow: suspend (android.content.Context) -> List<com.darcooper.kite.domain.NowVerdict> = { Alerts.checkNow(it, notify = false) },
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s = vm.settings
     var message by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember { mutableStateOf<String?>(null) }
 
+    // Which of the two alert switches is waiting for Android's answer about notifications.
+    var askedForNow by rememberSaveable { mutableStateOf(false) }
     val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) vm.updateSettings(vm.settings.copy(alertsOn = true))
+        if (ok) vm.updateSettings(if (askedForNow) vm.settings.copy(onNowOn = true) else vm.settings.copy(alertsOn = true))
         else message = "Notifications are blocked for this app, so alerts stay off. Allow them in Android settings."
+    }
+    /** Turns an alert switch on or off; turning one on asks Android for leave to notify first when that is still needed. */
+    fun setAlert(forNow: Boolean, on: Boolean) {
+        if (on && Build.VERSION.SDK_INT >= 33 && !Alerts.canNotify(ctx)) {
+            askedForNow = forNow
+            askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else vm.updateSettings(if (forNow) vm.settings.copy(onNowOn = on) else vm.settings.copy(alertsOn = on))
     }
     val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) message = runCatching {
@@ -129,26 +149,33 @@ fun SettingsScreen(vm: MainViewModel) {
                         "no thunderstorm, not blowing out to sea. One alert per spot per day.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(s.alertsOn, { on ->
-                    if (on && Build.VERSION.SDK_INT >= 33 && !Alerts.canNotify(ctx)) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    else vm.updateSettings(s.copy(alertsOn = on))
-                })
+                Switch(s.alertsOn, { setAlert(forNow = false, on = it) }, Modifier.testTag(ALERTS_SWITCH_TAG))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Tell me when it is on now", fontWeight = FontWeight.SemiBold)
+                    Text("Every ${Alerts.NOW_EVERY_MIN} minutes in daylight, reads the weather stations near your starred spots. Alerts when one " +
+                        "within ${ON_NOW_MAX_KM.roundToInt()} km reads wind in your range from a direction that works, with " +
+                        "${ON_NOW_MIN_LIGHT_SEC / 60} minutes of daylight left, no thunderstorm forecast and the tide above the spot's limit. " +
+                        "One alert per spot per day.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(s.onNowOn, { setAlert(forNow = true, on = it) }, Modifier.testTag(ON_NOW_SWITCH_TAG))
             }
             OutlinedButton(onClick = {
+                if (vm.favourites.isEmpty()) { message = "Star at least one spot first."; return@OutlinedButton }
                 message = "Checking…"
                 scope.launch {
-                    message = runCatching { Alerts.check(ctx, notify = false) }.fold(
-                        { found ->
-                            if (vm.favourites.isEmpty()) "Star at least one spot first."
-                            else if (found.isEmpty()) "No rideable window at your starred spots in the next 48 hours."
-                            else found.take(4).joinToString("\n") { "${it.spot.name}: ${it.whenText}, ${it.windText}" }
-                        },
-                        { "Check failed: ${it.message ?: it.javaClass.simpleName}" },
-                    )
+                    val windows = runCatching { checkWindows(ctx) }
+                    val now = runCatching { checkOnNow(ctx) }
+                    message = checkWords(windows, now)
                 }
             }) { Text("Check now") }
             Text("Android decides when background checks run and may delay them to save battery, so an alert can arrive late or not at all. " +
-                "It is a forecast, not a measurement. The home screen widget (long-press the home screen, Widgets, Kite) refreshes on the same check.",
+                "The first alert is a forecast, not a measurement. The second is a measurement, but A station is not the beach: " +
+                "the wind there can differ, and less so once five of your sessions at the spot have been set against the same station. " +
+                "It uses mobile data all day: in Australia every check downloads the Bureau's latest readings for the whole state. " +
+                "The home screen widget (long-press the home screen, Widgets, Kite) refreshes on the forecast check.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
@@ -225,4 +252,21 @@ fun UpdateCard(vm: MainViewModel) {
         Text("Kite checks when it opens. Android asks you to confirm each update, and the first time asks you to allow installs from Kite. Your spots and sessions are kept.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/** What "Check now" found, in words: the forecast windows first, then what the stations say right now. */
+fun checkWords(windows: Result<List<com.darcooper.kite.work.SpotWindow>>, now: Result<List<com.darcooper.kite.domain.NowVerdict>>): String {
+    fun why(e: Throwable) = e.message ?: e.javaClass.simpleName
+    val ahead = windows.fold(
+        { found ->
+            if (found.isEmpty()) "No rideable window at your starred spots in the next 48 hours."
+            else found.take(4).joinToString("\n") { "${it.spot.name}: ${it.whenText}, ${it.windText}" }
+        },
+        { "Forecast: check failed: ${why(it)}" },
+    )
+    val current = now.fold(
+        { found -> found.joinToString("\n") { "${it.spot.name}: ${it.line}" } },
+        { "Right now: check failed: ${why(it)}" },
+    )
+    return if (current.isEmpty()) ahead else "$ahead\n\nRight now, by the nearest station:\n$current"
 }

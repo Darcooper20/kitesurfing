@@ -208,6 +208,8 @@ data class Settings(
     val minHours: Int = 2,
     /** Spots further away than this are left out of the ranking. */
     val rankRadiusKm: Int = 150,
+    /** Tell me when a station near a starred spot reads rideable wind right now. */
+    val onNowOn: Boolean = false,
 )
 
 /** Everything the user has entered, as one file for backup and restore. */

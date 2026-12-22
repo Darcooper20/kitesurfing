@@ -27,6 +27,8 @@ import com.darcooper.kite.data.NowWind
 import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.rankKites
 import com.darcooper.kite.domain.shoreRating
+import com.darcooper.kite.domain.stationKind
+import com.darcooper.kite.domain.stationSource
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column

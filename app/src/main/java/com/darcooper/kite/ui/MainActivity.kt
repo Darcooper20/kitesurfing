@@ -75,7 +75,7 @@ private fun App(startSpot: String? = null, shared: String? = null, vm: MainViewM
     val ctx = androidx.compose.ui.platform.LocalContext.current
     // Keep the background check and the widget in step with the app each time it opens.
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings.alertsOn) }
+        runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings) }
         runCatching { com.darcooper.kite.work.Alerts.check(ctx, notify = false) }
     }
     androidx.compose.runtime.LaunchedEffect(Unit) { vm.checkForUpdate(ctx) }

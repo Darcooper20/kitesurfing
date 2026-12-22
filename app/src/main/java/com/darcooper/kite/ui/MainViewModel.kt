@@ -89,11 +89,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init { Units.apply(settings) }
 
     fun updateSettings(v: Settings) {
-        val alertsChanged = v.alertsOn != settings.alertsOn
+        val alertsChanged = v.alertsOn != settings.alertsOn || v.onNowOn != settings.onNowOn
         settings = v
         store.saveSettings(v)
         Units.apply(v)
-        if (alertsChanged) runCatching { Alerts.schedule(getApplication(), v.alertsOn) }
+        if (alertsChanged) runCatching { Alerts.schedule(getApplication(), v) }
     }
 
     /** The wind range used for ranking and alerts: learned from the kites when possible. */

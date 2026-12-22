@@ -84,6 +84,7 @@ import com.darcooper.kite.domain.maskFromBeach
 import com.darcooper.kite.domain.maskText
 import com.darcooper.kite.domain.riddenSectors
 import com.darcooper.kite.domain.riddenText
+import com.darcooper.kite.domain.stationSource
 import com.darcooper.kite.domain.windColor
 import kotlin.math.roundToInt
 
@@ -323,20 +324,6 @@ private fun Hero(vm: MainViewModel, spot: Spot, data: SpotConditions) {
 }
 
 /** Readings from the nearest weather stations, set against the forecast for this hour. */
-/** Who runs a station, for the line under its reading: "BoM", "NOAA" or an airport's ICAO code. */
-fun stationSource(stationId: String): String = when {
-    stationId.startsWith(com.darcooper.kite.data.Bom.PREFIX) -> "BoM"
-    stationId.startsWith(com.darcooper.kite.data.Ndbc.PREFIX) -> "NOAA"
-    else -> stationId
-}
-
-/** "airport station", "Bureau of Meteorology station" or "NOAA station". */
-fun stationKind(stationId: String): String = when (stationSource(stationId)) {
-    "BoM" -> "Bureau of Meteorology station"
-    "NOAA" -> "NOAA station"
-    else -> "airport station"
-}
-
 /** What to keep in mind about the nearest station's reading, by the kind of station it is. */
 fun stationCaveat(stationId: String): String = when {
     stationId.startsWith(com.darcooper.kite.data.Bom.PREFIX) ->
