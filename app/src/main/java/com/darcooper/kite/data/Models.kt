@@ -217,7 +217,12 @@ data class Brief(
     val fetchedAtMs: Long = 0,
     /** Forecast sea level per hour, only loaded for spots with a tide limit. */
     val seaLevelM: List<Double?> = emptyList(),
-)
+    /** The name of the place's time zone, such as "Australia/Melbourne", or empty in an outlook saved by an older version. */
+    val zone: String = "",
+) {
+    /** The hours as the clocks at the place show them, which after a change of the clocks are not those in [times]. */
+    val shown: List<String> by lazy { com.darcooper.kite.domain.onTheClocks(times, utcOffsetSec, zone) }
+}
 
 /** What the home screen widget is drawn from: the first starred spot's outlook, and the next rideable window at any starred spot. */
 @Serializable

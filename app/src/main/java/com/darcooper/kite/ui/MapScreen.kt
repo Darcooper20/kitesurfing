@@ -43,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material3.FilterChip
 import com.darcooper.kite.data.MapMarker
+import com.darcooper.kite.data.WindModel
 import com.darcooper.kite.domain.Wash
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.sources.GeoJsonOptions
@@ -898,12 +899,12 @@ fun BearingOverlay(
 /**
  * The time slider and the open card over the map, together, so that the card can be watched while
  * the time is moved: the slider above the card or, with the phone held sideways, beside it, where
- * there is no room for one above the other.
+ * there is no room for one above the other. A narrow place, as on a split screen, has none for that.
  */
 @Composable
 fun SliderAndCard(modifier: Modifier = Modifier, slider: @Composable () -> Unit, card: @Composable () -> Unit) {
     androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomEnd) {
-        if (maxWidth > maxHeight) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+        if (maxWidth > maxHeight && maxWidth >= 560.dp) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
             Box(Modifier.weight(1f)) { slider() }
             Box(Modifier.weight(1f)) { card() }
         } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -947,7 +948,7 @@ fun SpotPeek(
                     Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (future) {
-                        Text(peekTimeLabel(hoursAhead, vm.nowMs, com.darcooper.kite.domain.spotZone(vm.nowWind[spot.id]?.utcOffsetSec, at)), style = MaterialTheme.typography.labelMedium,
+                        Text(peekTimeLabel(hoursAhead, vm.nowMs, com.darcooper.kite.domain.spotZone(vm.utcOffsetOf(spot, at), at)), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     Text(
@@ -962,13 +963,18 @@ fun SpotPeek(
                     say?.note?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = if (say.warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    val chosen = vm.primaryModel
+                    if (say?.call != null && chosen != WindModel.BEST && chosen in WindModel.forLocation(spot.lat, spot.lon)) {
+                        Text("The map goes by the ${WindModel.BEST.label} model, the spot's page by ${chosen.label}.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     val rating = com.darcooper.kite.domain.dirNote(w?.dirDeg, spot.seaBearing, spot.dirMask)
                     val bits = listOfNotNull(
                         vm.distanceTo(spot)?.let(::fmtKm),
                         rating?.text,
                         "Beach direction not set".takeIf { w?.speedKn != null && !spot.directionKnown },
                         // Not "take": which kite is right for a whole window is told on the spot's own page.
-                        w?.speedKn?.takeIf { say?.kite == true }?.let { kiteFor(vm.kites, vm.sessions, it, spotId = spot.id) }?.let { "Suits your ${it.name}" },
+                        say?.peakKn?.let { peak -> kiteFor(vm.kites, vm.sessions, w!!.speedKn!!, peak, spot.id) }?.let { "Suits your ${it.name}" },
                     )
                     if (bits.isNotEmpty()) {
                         Text(bits.joinToString(" · "), style = MaterialTheme.typography.bodySmall,

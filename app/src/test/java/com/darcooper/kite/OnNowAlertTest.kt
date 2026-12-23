@@ -115,6 +115,13 @@ class OnNowAlertTest {
         assertEquals(on.lightLeftSec * 1000, shown().single().timeoutAfter)
     }
 
+    @Test fun orWhenYouHaveToBeOffTheWaterForAThunderstorm() {
+        runBlocking {
+            Alerts.checkNow(ctx, true, afternoon, briefs = { l -> l.map { brief().copy(weatherCode = List(48) { if (it == 19) 95 else 1 }) } }, stations = { listOf(reading(afternoon)) })
+        }
+        assertEquals("a storm at 19:00, so off by 17:00, and it is 14:00", 3 * 3_600_000L, shown().single().timeoutAfter)
+    }
+
     @Test fun theAlertOpensTheSpotAndIsAllowedToInterrupt() {
         check()
         val n = shown().single()

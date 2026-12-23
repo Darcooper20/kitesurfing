@@ -72,6 +72,7 @@ import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.compassNames
 import com.darcooper.kite.domain.compassToDeg
 import com.darcooper.kite.domain.indexForEpoch
+import com.darcooper.kite.domain.AHEAD_H
 import com.darcooper.kite.domain.STORM_CLEAR_H
 import com.darcooper.kite.domain.aheadWords
 import com.darcooper.kite.domain.clockChange
@@ -275,9 +276,6 @@ private fun SetUpNotice(spot: Spot, onMove: () -> Unit, onSetBearing: () -> Unit
     }
 }
 
-/** Hours ahead that the answer at the top and the list of windows look at. */
-private const val AHEAD_H = 120
-
 /** What the chosen forecast says about riding here, worked out once so that the answer and the list below it cannot disagree. */
 private class Rides(
     val now: Int, val model: com.darcooper.kite.data.ModelSeries, val outlook: Brief, val range: com.darcooper.kite.domain.RideRange,
@@ -296,8 +294,8 @@ private fun rides(vm: MainViewModel, spot: Spot, data: SpotConditions): Rides? {
         // Sea level by forecast hour. The marine forecast is shorter, so later hours have none and are not ruled out.
         val levels = data.marine?.let { m -> val byTime = m.times.zip(m.seaLevelM).toMap(); f.times.map { byTime[it] } } ?: emptyList()
         val b = Brief(f.times, f.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, seaLevelM = levels)
-        val wins = rideWindows(spot, b, range, firstHour(spot, b, nowMs), now + AHEAD_H, minHours)
-        Rides(now, model, b, range, wins, rideAnswer(spot, b, nowMs, wins, range, unit, minHours, AHEAD_H) { kn, peak ->
+        val wins = rideWindows(spot, b, range, firstHour(spot, b, nowMs), now + AHEAD_H, minHours, nowMs)
+        Rides(now, model, b, range, wins, rideAnswer(spot, b, nowMs, wins, range, unit, minHours) { kn, peak ->
             kiteFor(kites, sessions, kn, peak, spot.id)?.name
         })
     }

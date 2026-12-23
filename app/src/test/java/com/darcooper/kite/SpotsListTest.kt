@@ -62,6 +62,14 @@ class SpotsListTest {
         List(48) { kn(it % 24) }, List(48) { kn(it % 24) * 1.2 }, List(48) { 225.0 }, List(48) { if (it % 24 in 6..20) 1 else 0 }, List(48) { 1 }, fetchedAtMs = t)
     private fun session(kite: String, spot: String, kn: Double, power: Int) = Session("$kite-$spot-$kn", (kn * 1000).toLong(), spot, spot, kite, kn, null, 225, power)
 
+    @Test fun `after the clocks have changed the list tells the time of the clocks then`() {
+        val sat = LocalDate.of(2027, 4, 3)
+        val vm = MainViewModel(app, currentFor = { throw IOException("offline") }, clock = { sat.atTime(12, 10).toInstant(zone).toEpochMilli() })
+        vm.briefs["lagoon"] = outlook { if (it in 13..15) 20.0 else 5.0 }.copy(times = List(48) { sat.atStartOfDay().plusHours(it.toLong()).toString() }, fetchedAtMs = vm.nowMs, zone = "Australia/Melbourne")
+        list(vm, 2)
+        assertEquals("the forecast calls it 13:00 to 16:00", 1, count("12:00 to 15:00"))
+    }
+
     @Test fun `yesterday's wind is not shown as the wind now`() {
         store.saveNow(mapOf("lagoon" to NowWind(22.0, 28.0, 225.0, t - 20 * hour)))
         list(vm())
@@ -126,5 +134,8 @@ class SpotsListTest {
         val any = RideRange(10.0, 30.0, true)
         assertNotNull("an hour before sunset", bestWindow(lagoon, outlook { 20.0 }, any, at(19, 40), 0, minHours = 1))
         assertNull("sunset in 23 minutes", bestWindow(lagoon, outlook { 20.0 }, any, at(20, 20), 0, minHours = 1))
+        val evening = outlook { if (it in 18..19) 20.0 else 5.0 }
+        assertNotNull("92 minutes left", bestWindow(lagoon, evening, any, at(18, 28), 0, minHours = 2))
+        assertNull("88 minutes left", bestWindow(lagoon, evening, any, at(18, 32), 0, minHours = 2))
     }
 }

@@ -144,6 +144,43 @@ class SpotCardTest {
         rule.onNodeWithText("Suits your 9 m", substring = true).assertIsDisplayed()
     }
 
+    @Test fun `a kite that the next hour would overpower is not named, as on the page`() {
+        Store(app.filesDir).run {
+            saveKites(listOf(Kite("k12", "12 m", 12.0), Kite("k8", "8 m", 8.0)))
+            fun s(kite: String, kn: Double, power: Int) = Session("$kite$kn", 0, "s1", "Beach", kite, kn, null, 225, power)
+            saveSessions(listOf(s("k12", 12.0, -1), s("k12", 16.0, 0), s("k12", 20.0, 1), s("k8", 18.0, -1), s("k8", 24.0, 0), s("k8", 30.0, 1)))
+        }
+        val vm = card(NowWind(16.0, 19.0, 225.0, at(14), 11 * 3600))
+        vm.briefs["s1"] = outlook().copy(speedKn = List(72) { 16.0 })
+        rule.onNodeWithText("Suits your 12 m", substring = true).assertIsDisplayed()
+        vm.briefs["s1"] = outlook().copy(speedKn = List(72) { if (it < 15) 16.0 else 26.0 })
+        rule.onNodeWithText("Rideable until 20:43.").assertIsDisplayed()
+        assertEquals("the 8 m is too small now, the 12 m too big at 15:00", 0, count("Suits your"))
+    }
+
+    @Test fun `after the clocks have changed the card's hour is the one on the clocks then`() {
+        // Saturday 3 April 2027, 12:10. On Sunday at 03:00 the clocks go back an hour.
+        val now = LocalDate.of(2027, 4, 3).atTime(12, 10).toInstant(ZoneOffset.ofHours(11)).toEpochMilli()
+        Store(app.filesDir).saveNow(mapOf("s1" to wind(at = now)))
+        val vm = MainViewModel(app, currentFor = { throw IOException("offline") }, clock = { now })
+        vm.briefs["s1"] = hours(List(72) { 20.0 }, isDay = List(72) { if (it % 24 in 8..18) 1 else 0 }, from = "2027-04-03T00:00").copy(fetchedAtMs = now, zone = "Australia/Melbourne")
+        rule.setContent { SpotPeek(vm, beach, {}, {}, {}, hoursAhead = 26, forecast = wind(at = 0)) }
+        rule.waitForIdle()
+        rule.onNodeWithText("Forecast · Sun 13:00 (+26 h)").assertIsDisplayed()
+        rule.onNodeWithText("Rideable until 18:00.").assertIsDisplayed()
+    }
+
+    @Test fun `it says when the spot's page goes by another model`() {
+        val note = "The map goes by the Best model, the spot's page by ECMWF."
+        val vm = card(wind())
+        assertEquals(0, count(note))
+        vm.primaryModel = com.darcooper.kite.data.WindModel.ECMWF
+        rule.onNodeWithText(note).assertIsDisplayed()
+        vm.primaryModel = com.darcooper.kite.data.WindModel.HRRR
+        rule.waitForIdle()
+        assertEquals("that one ends at the American coast, so the page goes by Best here too", 0, count("The map goes by"))
+    }
+
     @Test fun `a thunderstorm is told even when the wind did not load`() {
         card(null).outlook(16 to 95)
         rule.onNodeWithText("Thunderstorm forecast around 16:00. Stay off the water.").assertIsDisplayed()
@@ -251,6 +288,20 @@ class SpotCardTest {
         rule.onNodeWithText("Beach").assertIsDisplayed()
         assertTrue("$slider beside $buttons", slider.right < buttons.minOf { it.left } && slider.right.value > 150f)
         assertTrue("the slider is whole: $slider", slider.top >= 0.dp && slider.bottom <= 232.dp)
+    }
+
+    @Test fun `on a split screen, wider than high but narrow, the slider keeps its width`() {
+        Store(app.filesDir).saveNow(mapOf("s1" to wind()))
+        val vm = MainViewModel(app, currentFor = { throw IOException("offline") }, clock = { at(14) })
+        rule.setContent {
+            Box(Modifier.size(411.dp, 340.dp)) {
+                SliderAndCard(Modifier.align(Alignment.BottomEnd), { WindTimeBar(3, {}, null, onPlay = {}, nowMs = at(14)) }) { SpotPeek(vm, beach, {}, {}, {}, hoursAhead = 1, forecast = wind(at = 0)) }
+            }
+        }
+        rule.waitForIdle()
+        val slider = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).getBoundsInRoot()
+        assertTrue("$slider", (slider.right - slider.left).value > 150f && slider.top >= 0.dp)
+        rule.onNodeWithText("Forecast").getBoundsInRoot().let { b -> assertTrue("$b under $slider", b.top > slider.bottom && b.bottom <= 340.dp) }
     }
 
     @Test fun `where there is little room the text gives way, not the buttons`() {

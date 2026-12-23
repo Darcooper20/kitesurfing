@@ -60,6 +60,12 @@ class WidgetTest {
         assertEquals(listOf("Forecast 17:00 · Sandy Point", "17 kn SW · gusts 23", data.next), widgetLines(data, two + 3 * hour))
     }
 
+    @Test fun `after the clocks have changed it names the hour on the clocks then`() {
+        // 04:00 UTC on 4 April 2027 is 14:00 in Melbourne, an hour after the forecast's own count.
+        val b = brief.copy(times = List(72) { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }, fetchedAtMs = utc("2027-04-03T20:00:00Z"), zone = "Australia/Melbourne")
+        assertEquals(listOf("Forecast 14:00 · Sandy Point", "15 kn SW · gusts 21"), widgetLines(data.copy(brief = b), utc("2027-04-04T04:00:00Z")).take(2))
+    }
+
     @Test fun `a window that has passed is not still coming`() {
         assertEquals("No rideable window known. Tap to update.", widgetLines(data, two + 7 * hour)[2])
     }

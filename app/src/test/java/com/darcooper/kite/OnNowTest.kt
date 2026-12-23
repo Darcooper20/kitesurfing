@@ -199,6 +199,31 @@ class OnNowTest {
         )
     }
 
+    /** Hours from midnight on, with the sea [level] for each. */
+    private fun tides(level: (Int) -> Double?) = brief().copy(seaLevelM = List(48, level))
+
+    @Test fun aTideThatFallsTooSoonIsLikeASunsetThatComesTooSoon() {
+        val tidal = beach.copy(minTideM = 0.2)
+        assertNull("too low from 15:00, an hour from now", onNow(tidal, listOf(station()), range, emptyList(), afternoon, tides { if (it < 15) 0.5 else 0.1 }))
+        assertNotNull("from 16:00", onNow(tidal, listOf(station()), range, emptyList(), afternoon, tides { if (it < 16) 0.5 else 0.1 }))
+        assertTrue(line(tidal, b = tides { if (it < 15) 0.5 else 0.1 }).line.endsWith(", but the water falls below the spot's tide limit in about 1 h"))
+        assertTrue("not known for the next hour", line(tidal, b = tides { if (it < 15) 0.5 else null }).line.endsWith(", tide not checked"))
+        assertFalse("known for as long as it takes", line(tidal, b = tides { if (it < 16) 0.5 else null }).line.contains("tide"))
+    }
+
+    @Test fun theAlertSaysWhatEndsTheDayBeforeTheSunset() {
+        val stormy = onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(19 to 95)))!!
+        assertTrue(words(stormy).second, words(stormy).second.contains(" A thunderstorm is forecast around 19:00: be off the water by 17:00. The sun sets at 20:4"))
+        assertEquals("over when you have to be off the water", afternoon + 3 * 3600, stormy.overSec(afternoon))
+        assertTrue(line(b = brief(mapOf(19 to 95))).line.endsWith(", thunderstorm forecast in about 5 h"))
+        val tidal = onNow(beach.copy(minTideM = 0.2), listOf(station()), range, emptyList(), afternoon, tides { if (it < 18) 0.5 else 0.1 })!!
+        assertTrue(words(tidal).second, words(tidal).second.contains(" The tide is under this spot's limit from 18:00."))
+        assertEquals(afternoon + 4 * 3600, tidal.overSec(afternoon))
+        val clear = onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(23 to 95)))!!
+        assertEquals("a storm two hours after dark and more is another day's matter", afternoon + clear.lightLeftSec, clear.overSec(afternoon))
+        assertFalse(words(clear).second.contains("thunderstorm"))
+    }
+
     @Test fun waterBelowTheSpotsTideLimitRulesItOut() {
         val tidal = beach.copy(minTideM = 0.2)
         assertNull(onNow(tidal, listOf(station()), range, emptyList(), afternoon, brief(level = -0.1)))

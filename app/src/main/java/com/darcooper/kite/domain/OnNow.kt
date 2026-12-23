@@ -16,7 +16,7 @@ const val ON_NOW_MAX_KM = 40.0
 /** A reading older than this says nothing about now. Airports report every 30 to 60 minutes. */
 const val ON_NOW_MAX_AGE_SEC = 75 * 60L
 
-/** Daylight that has to be left: time to get there, rig and still ride. */
+/** Daylight that has to be left, and water above the spot's tide limit: time to get there, rig and still ride. */
 const val ON_NOW_MIN_LIGHT_SEC = 90 * 60L
 
 /** A forecast thunderstorm counts like the sunset: the same time is needed, before you have to be off the water. */
@@ -41,7 +41,15 @@ data class OnNow(
     val utcOffsetSec: Int? = null,
     /** There is no forecast for now, so a thunderstorm could be coming. */
     val stormUnchecked: Boolean = false,
-)
+    /** When the first thunderstorm still to come is forecast, if it cuts the day short, and when the water falls below the spot's tide limit, if that is before the sunset. */
+    val stormSec: Long? = null, val lowTideSec: Long? = null,
+) {
+    /** When to be off the water for that thunderstorm. */
+    val offSec: Long? get() = stormSec?.minus(STORM_CLEAR_H * 3600L)
+
+    /** When it is over: at sunset, or before that for a thunderstorm or the tide. */
+    fun overSec(nowSec: Long): Long = listOfNotNull(nowSec + lightLeftSec, offSec, lowTideSec).min()
+}
 
 /** How a check for one spot ended: [OFF] means a station was read and its wind does not suit, [NO_READING] that there is none to go by, [FAILED] that they could not be read. */
 enum class NowKind { ON, OFF, NO_READING, FAILED, DARK, SKIPPED }
@@ -67,8 +75,9 @@ private fun readingWords(o: Observation, readKn: Double, unit: String, whenRead:
  * [ON_NOW_MAX_KM] has a reading no older than [ON_NOW_MAX_AGE_SEC]; that reading, corrected by
  * what your sessions taught, is inside [range]; the wind direction works at the spot (a reading
  * without a direction is not trusted where direction matters); and, when a forecast [brief] is
- * given, no thunderstorm is forecast now or in the next [ON_NOW_STORM_SEC] and the water is not below the spot's tide limit.
- * What could not be looked up because there is no forecast is said.
+ * given, no thunderstorm is forecast now or in the next [ON_NOW_STORM_SEC] and the water stays above the spot's tide limit
+ * for the next [ON_NOW_MIN_LIGHT_SEC]. What comes later in the day is said, and so is what could not be looked up because
+ * there is no forecast.
  *
  * The station used is the nearest one your sessions here were checked against, or else simply
  * the nearest. A nearer station that disagrees is not overruled by one further away.
@@ -102,19 +111,23 @@ fun onNowVerdict(
         true -> Unit
     }
     val hour = brief?.let { indexForEpoch(it.times, it.utcOffsetSec, nowSec * 1000) } ?: -1
-    // The hours a thunderstorm would come too soon in, by the seconds until they begin.
-    val soon = if (brief == null || hour < 0) emptyList()
-        else hourEpochs(brief.times.drop(hour).take(5), brief.utcOffsetSec).mapIndexedNotNull { n, at -> at?.let { hour + n to it - nowSec } }.filter { it.second < ON_NOW_STORM_SEC }
-    soon.firstOrNull { isThunder(brief?.weatherCode?.getOrNull(it.first)) }?.let { (_, sec) ->
-        val hours = (sec / 3600.0).roundToInt()
-        return no("not on: $reading, but a thunderstorm is forecast " + if (sec <= 0) "now" else if (hours < 1) "within the hour" else "in about $hours h")
-    }
-    val level = brief?.seaLevelM?.getOrNull(hour)
-    if (spot.minTideM != null && level != null && level < spot.minTideM) return no("not on: $reading, but the water is below the spot's tide limit")
-    val storm = if (soon.isEmpty() || soon.any { brief?.weatherCode?.getOrNull(it.first) == null }) ", thunderstorms not checked" else ""
-    val tide = if (spot.minTideM != null && level == null) ", tide not checked" else ""
+    // The hours in which a thunderstorm would cut the day short, by the seconds until they begin.
+    val ahead = if (brief == null || hour < 0) emptyList()
+        else hourEpochs(brief.times.drop(hour), brief.utcOffsetSec).mapIndexedNotNull { n, at -> at?.let { hour + n to it - nowSec } }.takeWhile { it.second < light + STORM_CLEAR_H * 3600L }
+    fun soon(sec: Long) = (sec / 3600.0).roundToInt().let { if (it < 1) "within the hour" else "in about $it h" }
+    val stormIn = ahead.firstOrNull { isThunder(brief?.weatherCode?.getOrNull(it.first)) }?.second
+    if (stormIn != null && stormIn < ON_NOW_STORM_SEC) return no("not on: $reading, but a thunderstorm is forecast " + if (stormIn <= 0) "now" else soon(stormIn))
+    fun level(n: Int) = brief?.seaLevelM?.getOrNull(n)
+    val limit = spot.minTideM
+    val lowIn = if (limit == null) null else ahead.firstOrNull { (n, sec) -> sec < light && level(n)?.let { it < limit } == true }?.second
+    if (lowIn != null && lowIn < ON_NOW_MIN_LIGHT_SEC) return no("not on: $reading, but the water " + if (lowIn <= 0) "is below the spot's tide limit" else "falls below the spot's tide limit ${soon(lowIn)}")
+    val stormUnchecked = ahead.isEmpty() || ahead.any { (n, sec) -> sec < ON_NOW_STORM_SEC && brief?.weatherCode?.getOrNull(n) == null }
+    val tideUnchecked = limit != null && (ahead.isEmpty() || ahead.any { (n, sec) -> sec < ON_NOW_MIN_LIGHT_SEC && level(n) == null })
+    val tide = if (tideUnchecked) ", tide not checked" else if (lowIn != null) ", below the spot's tide limit ${soon(lowIn)}" else ""
+    val storm = if (stormUnchecked) ", thunderstorms not checked" else if (stormIn != null) ", thunderstorm forecast ${soon(stormIn)}" else ""
     val direction = if (!spot.directionKnown) ", beach direction not set" else if (slightlyOffshore(station.dirDeg, spot.seaBearing, spot.dirMask)) ", slightly offshore" else ""
-    return NowVerdict(spot, OnNow(spot, station, est, offset, light, tideUnchecked = tide != "", utcOffsetSec = brief?.utcOffsetSec, stormUnchecked = storm != ""), "on now: $reading$tide$direction$storm", NowKind.ON)
+    val on = OnNow(spot, station, est, offset, light, tideUnchecked, brief?.utcOffsetSec, stormUnchecked, stormSec = stormIn?.plus(nowSec), lowTideSec = lowIn?.plus(nowSec))
+    return NowVerdict(spot, on, "on now: $reading$tide$direction$storm", NowKind.ON)
 }
 
 /** The alert for [spot], or null when it is not on now. See [onNowVerdict] for the rules. */
@@ -155,7 +168,9 @@ fun onNowWords(o: OnNow, unit: String, nowSec: Long, phone: ZoneId = ZoneId.syst
     val parts = ArrayList<String>()
     parts += readingWords(o.station, o.estKn - (o.offsetKn ?: 0.0), unit, " at " + clock(o.station.epochSec)) + "."
     o.offsetKn?.let { parts += "Your sessions here ran ${speedWords(abs(it), unit)} $unit ${if (it > 0) "above" else "below"} this station." }
+    if (o.stormSec != null) parts += "A thunderstorm is forecast around ${clock(o.stormSec)}: be off the water by ${clock(o.offSec!!)}."
     parts += if (o.lightLeftSec >= 86_400L) "The sun does not set today." else "The sun sets at ${clock(nowSec + o.lightLeftSec)}."
+    if (o.lowTideSec != null) parts += "The tide is under this spot's limit from ${clock(o.lowTideSec)}."
     if (o.stormUnchecked) parts += "No forecast, so thunderstorms were not checked."
     if (o.tideUnchecked) parts += "The tide was not checked."
     if (slightlyOffshore(o.station.dirDeg, o.spot.seaBearing, o.spot.dirMask)) parts += "The wind blows slightly off the land."

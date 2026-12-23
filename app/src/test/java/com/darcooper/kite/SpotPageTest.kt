@@ -60,10 +60,10 @@ class SpotPageTest {
         hour: Int = 14, kn: Double = 20.0, dir: Double = 225.0, stormAt: Int? = null, spot: Spot = beach, sea: Marine? = marine,
         seaFailed: Boolean = false, seaFor: suspend (Spot) -> Marine = { throw IOException("timeout") }, station: Observation? = null,
         sessions: List<Session> = emptyList(), winds: List<Double?> = List(240) { kn }, loadedHoursAgo: Int = 0, refreshing: Boolean = false, zoneName: String = "",
-        rain: List<Double?> = emptyList(), model: WindModel = WindModel.BEST,
+        rain: List<Double?> = emptyList(), model: WindModel = WindModel.BEST, minute: Int = 10,
         stationsFor: (suspend (Spot, (List<Observation>) -> Unit) -> List<Observation>)? = null, historyFor: suspend (String, Int) -> List<WindSample> = { _, _ -> throw IOException("offline") },
     ): MainViewModel {
-        now = day.atTime(hour, 10).toInstant(zone).toEpochMilli()
+        now = day.atTime(hour, minute).toInstant(zone).toEpochMilli()
         Store(app.filesDir).run { saveKites(listOf(Kite("k9", "9 m", 9.0))); saveSessions(sessions) }
         val vm = MainViewModel(app, windFor = { throw IOException("offline") }, seaFor = seaFor, historyFor = historyFor,
             stationsFor = stationsFor ?: { _, _ -> throw IOException("offline") }, clock = { now })
@@ -125,6 +125,12 @@ class SpotPageTest {
         rule.waitUntil(8_000) { rule.waitForIdle(); count("rideable days") > 0 }
         rule.onNodeWithText("Best months").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Check the last 3 months").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun `with 80 minutes left it is no longer worth going`() {
+        show(hour = 17, minute = 40, winds = List(240) { if (it in 14..18) 20.0 else 5.0 })
+        rule.onNodeWithText("It is good now, but only until 19:00. You want at least 2 h.").assertIsDisplayed()
+        assertEquals(0, count("Rideable now"))
     }
 
     @Test fun `when you cannot, it says why`() {

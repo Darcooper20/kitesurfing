@@ -78,6 +78,15 @@ class ClockTest {
         assertEquals("", OpenMeteo.parseForecast("""{"utc_offset_seconds":39600,"hourly":{"time":["2026-12-22T00:00"]}}""").zone)
     }
 
+    @Test fun `and with the outlook, whose hours are then told on the clocks of the day`() {
+        val hours = (0 until 48).map { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }
+        fun outlook(zone: String, offset: Int = 39_600) = OpenMeteo.parseBrief("""{"utc_offset_seconds":$offset$zone,"hourly":{"time":${hours.map { "\"$it\"" }},"wind_speed_10m":[],"wind_gusts_10m":[],"wind_direction_10m":[],"is_day":[],"weather_code":[]}}""", 5L).single()
+        val b = outlook(""","timezone":"Australia/Melbourne"""")
+        assertEquals("the first hour after the change is 02:00 once more", listOf("2027-04-04T01:00", "2027-04-04T02:00", "2027-04-04T02:00", "2027-04-04T03:00"), b.shown.subList(25, 29))
+        assertEquals(hours.take(27), b.shown.take(27))
+        assertEquals("a place without a change, or without a name for its clocks", listOf(hours, hours), listOf(outlook(""","timezone":"Australia/Brisbane"""", 36_000).shown, outlook("").shown))
+    }
+
     @Test fun `in Adelaide a station is set against the forecast for the same half hour`() {
         // Whole hours there are half past the hour in Greenwich. The wind rises 10 kn an hour, so half an hour off would show as 5 kn.
         val start = ms("2026-12-22T00:30:00Z") / 1000

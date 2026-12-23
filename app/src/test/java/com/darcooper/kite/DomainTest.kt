@@ -384,19 +384,18 @@ class V5Test {
     private val range = com.darcooper.kite.domain.RideRange(15.0, 25.0, true)
 
     @org.junit.Test fun hourScoreRulesOutUnsafeOrUnusableHours() {
-        val s = { kn: Double, dir: Double, day: Int, code: Int -> com.darcooper.kite.domain.hourScore(kn, kn * 1.2, dir, 225, day, code, range) }
-        org.junit.Assert.assertEquals(100, s(20.0, 270.0, 1, 2))   // mid range, cross-onshore
-        org.junit.Assert.assertEquals(0, s(12.0, 270.0, 1, 2))     // too light
-        org.junit.Assert.assertEquals(0, s(30.0, 270.0, 1, 2))     // too strong
-        org.junit.Assert.assertEquals(0, s(20.0, 45.0, 1, 2))      // dead offshore
-        org.junit.Assert.assertEquals(0, s(20.0, 270.0, 0, 2))     // dark
-        org.junit.Assert.assertEquals(0, s(20.0, 270.0, 1, 95))    // thunderstorm
-        org.junit.Assert.assertTrue(s(16.0, 270.0, 1, 2) in 1..99) // edge of range scores lower
+        val s = { kn: Double, dir: Double, code: Int -> com.darcooper.kite.domain.hourScore(kn, kn * 1.2, dir, 225, code, range) }
+        org.junit.Assert.assertEquals(100, s(20.0, 270.0, 2))   // mid range, cross-onshore
+        org.junit.Assert.assertEquals(0, s(12.0, 270.0, 2))     // too light
+        org.junit.Assert.assertEquals(0, s(30.0, 270.0, 2))     // too strong
+        org.junit.Assert.assertEquals(0, s(20.0, 45.0, 2))      // dead offshore
+        org.junit.Assert.assertEquals(0, s(20.0, 270.0, 95))    // thunderstorm
+        org.junit.Assert.assertTrue(s(16.0, 270.0, 2) in 1..99) // edge of range scores lower
         // Gusty wind loses points.
-        val gusty = com.darcooper.kite.domain.hourScore(20.0, 34.0, 270.0, 225, 1, 2, range)
+        val gusty = com.darcooper.kite.domain.hourScore(20.0, 34.0, 270.0, 225, 2, range)
         org.junit.Assert.assertTrue(gusty < 100)
         // Without a beach direction, offshore cannot be judged and is not ruled out.
-        org.junit.Assert.assertTrue(com.darcooper.kite.domain.hourScore(20.0, 24.0, 45.0, null, 1, 2, range) > 0)
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.hourScore(20.0, 24.0, 45.0, null, 2, range) > 0)
     }
 
     @org.junit.Test fun windowsAreRunsOfGoodHours() {
@@ -772,12 +771,12 @@ class RainTest {
     private val range = com.darcooper.kite.domain.RideRange(15.0, 25.0, true)
 
     @org.junit.Test fun rainLowersTheScoreShowersMost() {
-        fun s(code: Int?) = com.darcooper.kite.domain.hourScore(20.0, 22.0, 200.0, null, 1, code, range)
+        fun s(code: Int?) = com.darcooper.kite.domain.hourScore(20.0, 22.0, 200.0, null, code, range)
         org.junit.Assert.assertEquals(100, s(0))
         org.junit.Assert.assertEquals(95, s(53)); org.junit.Assert.assertEquals(90, s(63)); org.junit.Assert.assertEquals(85, s(81))
         org.junit.Assert.assertEquals(0, s(95))
         // Rain never turns a rideable hour into a no-go on its own.
-        org.junit.Assert.assertTrue(com.darcooper.kite.domain.hourScore(15.0, 25.0, 200.0, null, 1, 82, range) >= 1)
+        org.junit.Assert.assertTrue(com.darcooper.kite.domain.hourScore(15.0, 25.0, 200.0, null, 82, range) >= 1)
     }
 
     @org.junit.Test fun windowsCountWetHours() {
@@ -1045,6 +1044,7 @@ class TideAndStormTest {
         org.junit.Assert.assertEquals("thunderstorm 2 h after", w[0].stormNote)
         org.junit.Assert.assertEquals("thunderstorm 1 h before", w[1].stormNote)
         org.junit.Assert.assertNull(wins(emptyList(), null)[0].stormNote)
+        org.junit.Assert.assertEquals("the one to come is not hidden by the one gone by", "thunderstorm 1 h before and 2 h after", wins(emptyList(), null, listOf(95, 1, 1, 1, 1, 1, 95, 1))[0].stormNote)
     }
 
     @org.junit.Test fun seaLevelsByLocalTime() {

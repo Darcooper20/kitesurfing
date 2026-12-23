@@ -26,7 +26,7 @@ fun widgetLines(d: WidgetData?, nowMs: Long, starred: Boolean = true): List<Stri
     val hours = (nowMs - b.fetchedAtMs) / 3_600_000
     return listOf(
         // The hour first: a long name may be cut off at the end, the hour may not.
-        "Forecast ${b.times[i].drop(11)} · ${d.spot}",
+        "Forecast ${b.shown[i].drop(11)} · ${d.spot}",
         speedText(kn, d.unit) + (b.dirDeg.getOrNull(i)?.let { " ${compass(it)}" } ?: "") + (b.gustKn.getOrNull(i)?.let { " · gusts ${knTo(it, d.unit).roundToInt()}" } ?: ""),
         when {
             hours >= 12 -> "Forecast is $hours h old. Tap to update."

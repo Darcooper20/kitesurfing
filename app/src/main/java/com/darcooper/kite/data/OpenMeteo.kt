@@ -215,6 +215,7 @@ object OpenMeteo {
                 isDay = doubles(h, "is_day").map { it?.toInt() },
                 weatherCode = doubles(h, "weather_code").map { it?.toInt() },
                 fetchedAtMs = nowMs,
+                zone = o["timezone"]?.jsonPrimitive?.contentOrNull ?: "",
             )
         }
     }

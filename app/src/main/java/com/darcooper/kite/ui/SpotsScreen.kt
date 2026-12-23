@@ -180,12 +180,12 @@ class Ranked(val window: RideWindow, val brief: Brief, val score: Int)
 
 /** The highest scoring window on the day [dayOffset] days after today, in the spot's own time. */
 fun bestWindow(spot: Spot, b: Brief, range: RideRange, nowMs: Long, dayOffset: Int, minHours: Int): RideWindow? {
-    val today = b.times.getOrNull(indexForEpoch(b.times, b.utcOffsetSec, nowMs))?.take(10) ?: return null
+    val today = b.shown.getOrNull(indexForEpoch(b.times, b.utcOffsetSec, nowMs))?.take(10) ?: return null
     val day = java.time.LocalDate.parse(today).plusDays(dayOffset.toLong()).toString()
-    val first = b.times.indexOfFirst { it.startsWith(day) }
+    val first = b.shown.indexOfFirst { it.startsWith(day) }
     if (first < 0) return null
-    val last = b.times.indexOfLast { it.startsWith(day) }
-    return rideWindows(spot, b, range, maxOf(first, firstHour(spot, b, nowMs)), last + 1, minHours).maxByOrNull { goScore(it, null) }
+    val last = b.shown.indexOfLast { it.startsWith(day) }
+    return rideWindows(spot, b, range, maxOf(first, firstHour(spot, b, nowMs)), last + 1, minHours, nowMs).maxByOrNull { goScore(it, null) }
 }
 
 @Composable
@@ -207,7 +207,7 @@ private fun RankedRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, r
                     when {
                         vm.briefs[spot.id] == null -> "Loading…"
                         w == null -> "No rideable window"
-                        else -> (listOf(w.clock(rank.brief.times), w.windText(Units.speed)) + w.notes + listOfNotNull(
+                        else -> (listOf(w.clock(rank.brief.shown), w.windText(Units.speed)) + w.notes + listOfNotNull(
                             kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)?.name,
                             vm.distanceTo(spot)?.let(::fmtKm),
                         )).joinToString(" · ")

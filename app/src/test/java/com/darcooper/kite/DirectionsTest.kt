@@ -66,7 +66,7 @@ class DirectionsTest {
         assertEquals(DirNote("Slightly offshore", false), dirNote(240.0, sea, null))
         assertEquals(DirNote("Cross-offshore", true), dirNote(241.0, sea, null))
         assertEquals(true, directionWorks(240.0, sea, null)); assertEquals(false, directionWorks(241.0, sea, null))
-        fun score(dir: Double, list: Int? = null) = hourScore(22.5, null, dir, sea, 1, 0, range, list)
+        fun score(dir: Double, list: Int? = null) = hourScore(22.5, null, dir, sea, 0, range, list)
         assertEquals(100, score(225.0))
         assertEquals("too low for a green light, which starts at 70", 65, score(232.0))
         assertEquals("the spot's own list has the last word", 100, score(232.0, maskOf("SW")))
@@ -97,13 +97,13 @@ class DirectionsTest {
     }
 
     @Test fun anHourFromADirectionOffTheListScoresZero() {
-        assertTrue(hourScore(20.0, 24.0, 225.0, null, 1, 2, range, southWesterlies) > 0)
-        assertEquals(0, hourScore(20.0, 24.0, 90.0, null, 1, 2, range, southWesterlies))
+        assertTrue(hourScore(20.0, 24.0, 225.0, null, 2, range, southWesterlies) > 0)
+        assertEquals(0, hourScore(20.0, 24.0, 90.0, null, 2, range, southWesterlies))
     }
 
     @Test fun aListedDirectionCountsEvenWhenItBlowsOutToSea() {
-        assertEquals("ruled out by the beach direction alone", 0, hourScore(20.0, 24.0, 225.0, 45, 1, 2, range))
-        assertTrue(hourScore(20.0, 24.0, 225.0, 45, 1, 2, range, southWesterlies) > 0)
+        assertEquals("ruled out by the beach direction alone", 0, hourScore(20.0, 24.0, 225.0, 45, 2, range))
+        assertTrue(hourScore(20.0, 24.0, 225.0, 45, 2, range, southWesterlies) > 0)
     }
 
     @Test fun rideWindowsStopWhereTheWindLeavesTheList() {

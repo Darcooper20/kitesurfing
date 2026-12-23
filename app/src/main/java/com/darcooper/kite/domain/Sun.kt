@@ -3,6 +3,7 @@ package com.darcooper.kite.domain
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** The sun's height at which its upper edge touches the horizon, allowing for the bending of light in the air. */
@@ -32,6 +33,21 @@ fun sunAltitudeDeg(lat: Double, lon: Double, epochSec: Long): Double {
 }
 
 fun sunIsUp(lat: Double, lon: Double, epochSec: Long): Boolean = sunAltitudeDeg(lat, lon, epochSec) > SUNSET_ALTITUDE_DEG
+
+/** Minutes, to the nearest one, that are light of the hour from [startSec] on. */
+fun lightMinutes(lat: Double, lon: Double, startSec: Long): Int {
+    val endSec = startSec + 3600
+    val lightFirst = sunIsUp(lat, lon, startSec)
+    if (sunIsUp(lat, lon, endSec) == lightFirst) return if (lightFirst) 60 else 0
+    // It rises or sets in between: close in on the second.
+    var lo = startSec
+    var hi = endSec
+    while (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (sunIsUp(lat, lon, mid) == lightFirst) lo = mid else hi = mid
+    }
+    return ((if (lightFirst) hi - startSec else endSec - hi) / 60.0).roundToInt()
+}
 
 /** Seconds until sunset at a place: zero when the sun is already down, a whole day where it does not set. */
 fun daylightLeftSec(lat: Double, lon: Double, nowSec: Long): Long {

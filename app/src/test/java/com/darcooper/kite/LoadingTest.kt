@@ -360,6 +360,42 @@ class LoadingTest {
         assertEquals(3, asked)
     }
 
+    @Test fun `the pause after a refusal is for all of the map's wind`() {
+        var now = noon; var grids = 0; var winds = 0; var waves = 0
+        val no = IllegalStateException("Open-Meteo: Minutely API request limit exceeded. Please try again in one minute.")
+        val vm = MainViewModel(app, gridOf = { grids++; throw no }, currentFor = { winds++; throw no }, wavesFor = { waves++; throw no }, clock = { now })
+        vm.refreshNow(listOf(spot)); quiet()
+        assertEquals(1, winds)
+        vm.washMode = com.darcooper.kite.domain.Wash.WAVE
+        vm.loadWindGrid(-38.2, 144.8, -37.8, 145.2); quiet()
+        assertEquals("refused a moment ago", 0, grids)
+        val once = waves; assertTrue("the waves come from another service", once > 0)
+        vm.loadWindGrid(-38.2, 144.8, -37.8, 145.2); quiet()
+        assertEquals("which has now refused as well", once, waves)
+        assertTrue("${vm.windLayerStatus}", vm.windLayerStatus.orEmpty().contains("limit exceeded"))
+        now += 30_000; vm.refreshNow(listOf(spot)); quiet()
+        assertEquals(1, winds)
+        now += 31_000; vm.loadWindGrid(-38.2, 144.8, -37.8, 145.2); quiet()
+        assertTrue("$grids", grids > 0)
+        vm.refreshNow(listOf(spot)); quiet()
+        assertEquals("and the grid's refusal counts for the rest", 1, winds)
+    }
+
+    @Test fun `a forecast loaded by the spot's page replaces an older one on the map`() {
+        var now = noon; var asked = 0
+        val vm = MainViewModel(app, windFor = { forecast() }, seaFor = { marine() }, briefsFor = { l, days -> asked++; l.map { outlook(20.0, days).copy(fetchedAtMs = now) } }, clock = { now })
+        vm.loadBriefs(listOf(spot)); quiet()
+        now += 4 * 60_000; vm.loadConditions(spot); quiet()
+        vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("four minutes old is as good as new", 1, asked)
+        now += 45 * 60_000; vm.loadConditions(spot, force = true); quiet()
+        assertTrue("the old one stays until the new one is in", vm.briefs["s1"] != null)
+        vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals(2, asked)
+        vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("once", 2, asked)
+    }
+
     @Test fun `for now the map asks for the open spot and for those whose wind suits, at a later hour for all`() {
         val asked = ArrayList<List<String>>()
         fun beach(id: String, lat: Double) = Spot(id, id, lat, 145.0, seaBearing = 200)

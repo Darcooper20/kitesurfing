@@ -37,7 +37,7 @@ class RideAnswerTest {
     /** The answer at [at] on the spot's own clock. */
     private fun answer(s: Spot, b: Brief, at: java.time.LocalDateTime, kite: (Double, Double) -> String? = { _, _ -> "12 m" }, unit: String = "kn", minHours: Int = 2): com.darcooper.kite.domain.RideAnswer {
         val ms = at.toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(b.utcOffsetSec)) * 1000
-        return rideAnswer(s, b, ms, rideWindows(s, b, range, com.darcooper.kite.domain.firstHour(s, b, ms), minHours = minHours), range, unit, minHours, kiteFor = kite)
+        return rideAnswer(s, b, ms, rideWindows(s, b, range, com.darcooper.kite.domain.firstHour(s, b, ms), minHours = minHours, nowMs = ms), range, unit, minHours, kiteFor = kite)
     }
 
     @Test fun `in a window it says so and until when`() {
@@ -99,6 +99,20 @@ class RideAnswerTest {
 
     @Test fun `too much wind all week says that`() {
         assertEquals("Now 40 kn, over your 15 to 30 kn.", answer(9, wind(calm = 40.0)).detail)
+    }
+
+    @Test fun `an hour that has begun counts for what is left of it`() {
+        assertEquals("91 minutes, your 2 hours to the nearest one", "Rideable now, until 19:00", answer(17, wind(14..18 to 19.0), min = 29).headline)
+        val a = answer(17, wind(14..18 to 19.0), min = 31)
+        assertEquals(RideState.NONE, a.state)
+        assertEquals("It is good now, but only until 19:00. You want at least 2 h.", a.detail)
+    }
+
+    @Test fun `the hour the sun rises in is not simply dark`() {
+        // It rises at 05:55 on 23 Dec: too late for that hour to count.
+        assertTrue(answer(24 + 5, wind(0..119 to 19.0), min = 10).detail.startsWith("The sun rises at 05:55. "))
+        assertTrue(answer(24 + 5, wind(0..119 to 19.0), min = 57).detail.startsWith("The sun only rose at 05:55. "))
+        assertTrue(answer(24 + 4, wind(0..119 to 19.0), min = 10).detail.startsWith("It is dark. "))
     }
 
     @Test fun `the last hour of a window is not worth going for`() {

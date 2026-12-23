@@ -84,6 +84,21 @@ class ForecastAlertTest {
         assertTrue(n.text(), n.text().startsWith("18 kn SW, then 22 kn SW · forecast"))
     }
 
+    @Test fun `a window that is nearly over is not announced`() {
+        // It is 14:00 on 21 Dec, and good from 13:00 to 16:00.
+        val b = outlook(13 to 20.0, 14 to 20.0, 15 to 20.0)
+        fun at(minute: Int) = com.darcooper.kite.work.upcomingWindows(north, b, com.darcooper.kite.domain.RideRange(15.0, 30.0, false), nowMs + minute * 60_000L, minHours = 2).size
+        assertEquals("91 minutes left", 1, at(29))
+        assertEquals("89", 0, at(31))
+    }
+
+    @Test fun `after the clocks have changed the alert tells the time of the clocks then`() {
+        val b = outlook(37 to 20.0, 38 to 20.0, 39 to 20.0).copy(times = List(72) { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }, zone = "Australia/Melbourne")
+        val w = com.darcooper.kite.work.upcomingWindows(north, b, com.darcooper.kite.domain.RideRange(15.0, 30.0, false), java.time.Instant.parse("2027-04-03T01:00:00Z").toEpochMilli(), minHours = 2).single()
+        assertEquals("the forecast calls it 13:00 to 16:00", "Sun 12:00 to 15:00", w.weekdayText)
+        assertEquals("Sun 4 Apr 12:00 to 15:00", w.whenText)
+    }
+
     @Test fun `an alert leaves by itself once its last window is over`() {
         checkWith(outlook(33 to 18.0, 34 to 18.0, 35 to 18.0, 40 to 22.0, 41 to 22.0, 42 to 22.0))
         // It is 14:00 on the 21st and the wind ends at 19:00 on the 22nd.

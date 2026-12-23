@@ -58,9 +58,9 @@ fun speedText(kn: Double, unit: String): String = "${knTo(kn, unit).roundToInt()
 /** A rideable window at a spot, ready to show. */
 data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) {
     /** "Sat 6 Dec 13:00 to 17:00". */
-    val whenText: String get() = "${dayLabel(brief.times[window.start])} ${window.clock(brief.times)}"
+    val whenText: String get() = "${dayLabel(brief.shown[window.start])} ${window.clock(brief.shown)}"
     /** "Sat 13:00 to 17:00", for the widget. A window starts at most two days ahead, so the weekday alone says which day. */
-    val weekdayText: String get() = whenText.substringBefore(' ') + " " + window.clock(brief.times)
+    val weekdayText: String get() = whenText.substringBefore(' ') + " " + window.clock(brief.shown)
     /** When hour [i] of the outlook begins. Spots in different time zones can only be put in order by this. */
     fun hourMs(i: Int): Long = hourEpochs(brief.times.subList(i, i + 1), brief.utcOffsetSec)[0]!! * 1000
 
@@ -79,7 +79,7 @@ data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) 
 /** The windows at one spot that start within [horizonHours], soonest first. */
 fun upcomingWindows(spot: Spot, brief: Brief, range: RideRange, nowMs: Long, minHours: Int, horizonHours: Int = 48): List<SpotWindow> {
     val from = firstHour(spot, brief, nowMs).coerceAtLeast(0)
-    return rideWindows(spot, brief, range, from, from + horizonHours, minHours).map { SpotWindow(spot, it, brief) }
+    return rideWindows(spot, brief, range, from, from + horizonHours, minHours, nowMs).map { SpotWindow(spot, it, brief) }
 }
 
 object Alerts {
@@ -236,7 +236,7 @@ object Alerts {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         // Where Android stacks alerts it shows little more than their titles, so the time stands there.
-        val title = "${w.spot.name}: ${w.weekdayText}" + windows.drop(1).joinToString("") { ", " + it.window.clock(it.brief.times) }
+        val title = "${w.spot.name}: ${w.weekdayText}" + windows.drop(1).joinToString("") { ", " + it.window.clock(it.brief.shown) }
         val text = windows.joinToString(", then ") { it.windText(unit) } + " · forecast" +
             (if (windows.any { it.tideUnchecked }) ", tide not checked" else "") + (if (w.spot.directionKnown) "" else ", beach direction not set") + ", check before you go"
         val n = NotificationCompat.Builder(ctx, CHANNEL)
@@ -263,7 +263,7 @@ object Alerts {
         val n = NotificationCompat.Builder(ctx, CHANNEL_NOW)
             .setSmallIcon(R.drawable.ic_stat_wind)
             .setContentTitle(title)
-            .setTimeoutAfter(on.lightLeftSec * 1000)
+            .setTimeoutAfter((on.overSec(nowSec) - nowSec) * 1000)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
