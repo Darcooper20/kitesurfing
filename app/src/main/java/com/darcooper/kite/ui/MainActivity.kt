@@ -9,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.History
@@ -131,7 +132,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
     if (mapChoice != null) {
         val why = mapChoice
         BackHandler { mapChoice = null }
-        MapScreen(
+        WholeScreen { MapScreen(
             vm, onOpenSpot = {},
             onLogAt = { id ->
                 val s = vm.spots.firstOrNull { it.id == id }
@@ -145,7 +146,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
             },
             chooseFor = "Tap a spot, then Use this spot. Not there? Add it with the pin button first.",
             onChooseCancel = { mapChoice = null },
-        )
+        ) }
         return
     }
     if (finishing && active?.endMs != null) {
@@ -181,7 +182,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
     val movingSpot = movingSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
     if (movingSpot != null) {
         BackHandler { movingSpotId = null }
-        MapScreen(
+        WholeScreen { MapScreen(
             vm, onOpenSpot = {}, onLogAt = {}, pick = movingSpot,
             onPicked = { lat, lon ->
                 // A position chosen by eye on the map is no longer "approximate".
@@ -189,17 +190,17 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
                 movingSpotId = null
             },
             onPickCancel = { movingSpotId = null },
-        )
+        ) }
         return
     }
     val bearingSpot = bearingSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
     if (bearingSpot != null) {
         BackHandler { bearingSpotId = null }
-        MapScreen(
+        WholeScreen { MapScreen(
             vm, onOpenSpot = {}, onLogAt = {}, pick = bearingSpot, pickBearing = true,
             onBearingPicked = { deg -> vm.saveSpot(bearingSpot.copy(seaBearing = deg)); bearingSpotId = null },
             onPickCancel = { bearingSpotId = null },
-        )
+        ) }
         return
     }
     if (openSpot != null) {
@@ -254,6 +255,10 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
         }
     }
 }
+
+/** For a map without the tabs under it: keeps it clear of the clock and of Android's navigation buttons. */
+@Composable
+private fun WholeScreen(map: @Composable () -> Unit) = Box(Modifier.fillMaxSize().systemBarsPadding()) { map() }
 
 /** Turns a place shared from another app into a spot, after the user names it. */
 @Composable

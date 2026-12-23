@@ -409,8 +409,7 @@ fun LogSessionScreen(
         val add = stationOffset?.offsetKn ?: 0.0
         wind = (w.wind.kn + add).roundToInt().coerceAtLeast(1); gust = w.wind.gustKn?.let { (it + add).roundToInt() }; dir = w.wind.dirDeg?.roundToInt() ?: dir
         windSource = "station"
-        windDetail = "${w.wind.samples} readings at ${w.station.stationName}, ${fmtKm(w.station.distanceKm)} from the spot (${w.wind.minKn.roundToInt()} to ${w.wind.maxKn.roundToInt()} kn)" +
-            offsetNote(stationOffset, "the station")
+        windDetail = com.darcooper.kite.domain.stationDetail(w.wind, w.station.stationName, fmtKm(w.station.distanceKm)) + offsetNote(stationOffset, "the station")
     }
     fun useModel(w: com.darcooper.kite.domain.WindowWind) {
         val add = modelOffset?.offsetKn ?: 0.0

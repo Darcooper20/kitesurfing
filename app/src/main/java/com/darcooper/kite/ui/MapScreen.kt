@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -180,15 +181,21 @@ const val TINT_MAYBE = 0xFFF6C445.toInt()
 const val TINT_NO = 0xFF7A8690.toInt()
 const val TINT_DANGER = 0xFFE8453C.toInt()
 
-/** Colour for a spot's badge from the rider's own wind range and the directions that work at the spot, and, when [atSec] is given, whether it is light there then. */
-fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange, atSec: Long? = null): Int? {
+/**
+ * Colour for a spot's badge from the rider's own wind range and the directions that work at the
+ * spot. With [atSec] also from whether it is light there then, and with the spot's own [outlook]
+ * from thunderstorms, rain and the spot's tide limit, by the rules of its page.
+ */
+fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange, atSec: Long? = null, outlook: com.darcooper.kite.data.Brief? = null): Int? {
     val kn = w?.speedKn ?: return null
     // Red for wind that blows out to sea, unless the spot's own list says that direction works here.
     val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution &&
         com.darcooper.kite.domain.directionWorks(w.dirDeg, spot.seaBearing, spot.dirMask) != true
     if (offshore && kn >= range.lowKn * 0.6) return TINT_DANGER
+    if (atSec != null && com.darcooper.kite.domain.besidesWind(spot, outlook, atSec * 1000, atSec * 1000)?.second == true) return TINT_NO
     val isDay = atSec?.let { if (com.darcooper.kite.domain.daylightLeftSec(spot.lat, spot.lon, it) >= com.darcooper.kite.domain.MIN_LIGHT_MIN * 60) 1 else 0 }
-    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, isDay, null, range, spot.dirMask)
+    val code = if (atSec == null) null else outlook?.run { weatherCode.getOrNull(com.darcooper.kite.domain.indexForEpoch(times, utcOffsetSec, atSec * 1000)) }
+    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, isDay, code, range, spot.dirMask)
     return when {
         score >= 70 -> TINT_GO
         score > 0 -> TINT_MAYBE
@@ -455,9 +462,10 @@ fun MapScreen(
         androidx.compose.runtime.derivedStateOf { badgeWinds(current, spots, if (later) vm::windAhead else null) }
     }
     val byRideable = vm.badgesByRideable
-    val shownSec = vm.windEpochHour * 3600 + if (hoursAhead == 0) vm.nowMs / 1000 % 3600 else 0
-    LaunchedEffect(style, spots, nowSnapshot, byRideable, vm.rideRange, vm.kites, vm.sessions, Units.speed, vm.refreshKey, hoursAhead) {
-        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, vm.rangeAt(s.id), shownSec) } else null
+    val shownSec = if (later) vm.windEpochHour * 3600 else vm.nowMs / 1000
+    val outlooks = vm.briefs.toMap()
+    LaunchedEffect(style, spots, nowSnapshot, outlooks, byRideable, vm.rideRange, vm.kites, vm.sessions, Units.speed, vm.refreshKey, hoursAhead) {
+        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, vm.rangeAt(s.id), shownSec, outlooks[s.id]) } else null
         style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(ctx, style, spots, nowSnapshot, tint))
     }
     val stations = if (vm.stationsOn && !picking) vm.stations else emptyList()
@@ -519,10 +527,10 @@ fun MapScreen(
         vm.loadWindGrid(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
         vm.loadStations(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, m.cameraPosition.zoom)
     }
-    // For a later hour, the forecast of the spots themselves: of the one whose card is open first.
+    // The forecast of the spots themselves, for a later hour and for the thunderstorms: of the one whose card is open first.
     LaunchedEffect(map, spots, idleTick, later, hoursAhead > 48, peekId, vm.refreshKey) {
         val m = map ?: return@LaunchedEffect
-        if (later && !picking) vm.loadBriefs(spots.filter { it.id == peekId } + onScreen(spots, m.projection.visibleRegion.latLngBounds), hoursAhead)
+        if (!picking) vm.loadBriefs(spots.filter { it.id == peekId } + onScreen(spots, m.projection.visibleRegion.latLngBounds), if (later) hoursAhead else 0)
     }
     // Wind shadow follows the map, the wind layer's hour and any direction set by hand.
     LaunchedEffect(map, idleTick, vm.shadowOn, vm.shadowManualDir, vm.windField) {
@@ -659,18 +667,27 @@ fun MapScreen(
 
         val peek = peekId?.let { id -> spots.firstOrNull { it.id == id } }
         val bottom = Modifier.align(Alignment.BottomCenter).padding(12.dp)
+        val timeBar: @Composable () -> Unit = {
+            if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { playing = false; vm.windHoursAhead = it }, vm.windLayerStatus,
+                playing = playing, onPlay = { playing = !playing }, nowMs = vm.nowMs,
+                far = remember(map, idleTick) { map?.cameraPosition?.target?.let { farFromPhone(it.longitude, vm.nowMs) } == true })
+        }
         when {
-            peek != null -> SpotPeek(
-                vm, peek,
-                onOpen = { openSpot(peek.id) },
-                onLog = { onLogAt(peek.id) },
-                onClose = { peekId = null },
-                modifier = bottom,
-                hoursAhead = if (later) hoursAhead else 0,
-                forecast = if (later) nowSnapshot[peek.id] else null,
-                offTheMap = later && vm.ownWindAhead(peek) == null,
-                chooseLabel = if (chooseFor != null) "Use this spot" else null,
-            )
+            // The slider stays above the card, so the card can be watched while the time is moved. With the
+            // phone held sideways the two keep to the right, clear of the legend.
+            peek != null -> Column(Modifier.align(Alignment.BottomEnd).padding(12.dp).widthIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                timeBar()
+                SpotPeek(
+                    vm, peek,
+                    onOpen = { openSpot(peek.id) },
+                    onLog = { onLogAt(peek.id) },
+                    onClose = { peekId = null },
+                    hoursAhead = if (later) hoursAhead else 0,
+                    forecast = if (later) nowSnapshot[peek.id] else null,
+                    offTheMap = later && vm.ownWindAhead(peek) == null,
+                    chooseLabel = if (chooseFor != null) "Use this spot" else null,
+                )
+            }
             stationPeek != null -> StationPeek(stationPeek!!, onClose = { stationPeek = null }, modifier = bottom)
             markerPeek != null -> MarkerPeek(
                 markerPeek!!, onClose = { markerPeek = null },
@@ -697,7 +714,8 @@ fun MapScreen(
                 onRedraw = { idleTick++ },
                 modifier = bottom,
             )
-            else -> Column(bottom, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // As wide as the screen even without the slider, or the buttons would stand in the middle.
+            else -> Column(bottom.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.align(Alignment.End), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SmallFloatingActionButton(onClick = { probe = null; layersOpen = true }) {
                         Icon(Icons.Filled.Layers, contentDescription = "Map layers")
@@ -723,9 +741,7 @@ fun MapScreen(
                 }
                 probe?.let { ProbeCard(it, vm.windHoursAhead, onClose = { probe = null }) }
                 if (vm.shadowOn) ShadowBar(vm)
-                if (vm.windLayerOn) WindTimeBar(vm.windHoursAhead, { playing = false; vm.windHoursAhead = it }, vm.windLayerStatus,
-                    playing = playing, onPlay = { playing = !playing }, nowMs = vm.nowMs,
-                    far = remember(map, idleTick) { map?.cameraPosition?.target?.let { farFromPhone(it.longitude, vm.nowMs) } == true })
+                timeBar()
             }
         }
     }
@@ -912,7 +928,9 @@ fun SpotPeek(
 ) {
     val future = hoursAhead > 0
     val w = if (future) forecast else vm.windNow(spot)
-    val at = vm.nowMs + hoursAhead * 3_600_000L
+    // A later hour is a full one, as it is for the wind.
+    val at = if (future) (vm.nowMs / 3_600_000 + hoursAhead) * 3_600_000 else vm.nowMs
+    val outlook = vm.briefs[spot.id]
     Surface(
         modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -940,12 +958,16 @@ fun SpotPeek(
                         Text("Read off the map's wind, which is coarse on a coast. The spot's own forecast is not loaded yet.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    // Not of use when a spot is only being chosen.
+                    if (w?.speedKn != null && chooseLabel == null) com.darcooper.kite.domain.besidesWind(spot, outlook, at, vm.nowMs)?.let { (line, out) ->
+                        Text(line, style = MaterialTheme.typography.bodySmall, color = if (out) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     val rating = com.darcooper.kite.domain.dirNote(w?.dirDeg, spot.seaBearing, spot.dirMask)
                     val bits = listOfNotNull(
                         vm.distanceTo(spot)?.let(::fmtKm),
                         rating?.text,
-                        // Not "take": storms and the tide are only looked at on the spot's own page.
-                        w?.speedKn?.takeIf { rideTint(w, spot, vm.rangeAt(spot.id), at / 1000).let { it == TINT_GO || it == TINT_MAYBE } }
+                        // Not "take": which kite is right for a whole window is told on the spot's own page.
+                        w?.speedKn?.takeIf { rideTint(w, spot, vm.rangeAt(spot.id), at / 1000, outlook).let { it == TINT_GO || it == TINT_MAYBE } }
                             ?.let { kiteFor(vm.kites, vm.sessions, it, spotId = spot.id) }?.let { "Suits your ${it.name}" },
                     )
                     if (bits.isNotEmpty()) {
@@ -1122,7 +1144,7 @@ fun LayersPanel(
             fun row(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) = SwitchRow(title, sub, on, Modifier.padding(end = 8.dp), set)
             row("Rain radar", "Measured rain from the last few minutes, where radar exists. Not a forecast. Needs signal.", vm.radarOn) { vm.radarOn = it }
             row("Satellite", "Aerial imagery instead of the street map. Needs signal.", vm.satelliteOn) { vm.satelliteOn = it }
-            row("Rideable badges", "Green, amber or grey for your wind range, grey in the dark, red when it blows out to sea. Storms are not checked here.", vm.badgesByRideable) { vm.badgesByRideable = it }
+            row("Rideable badges", "Green, amber or grey for your wind range. Grey also in the dark, before a thunderstorm and when the tide is too low. Red when it blows out to sea.", vm.badgesByRideable) { vm.badgesByRideable = it }
             row("Weather stations", "Measured wind at airports and coastal stations, as square badges." +
                 (vm.mapStationsFailed?.let { " They did not load here: ${it.trimEnd('.')}." } ?: ""), vm.stationsOn) { vm.stationsOn = it; onRedraw() }
             row("Wind shadow", "Water sheltered by high ground upwind. Experimental.", vm.shadowOn) { vm.shadowOn = it }

@@ -876,6 +876,19 @@ class TimedSessionTest {
         org.junit.Assert.assertNull(com.darcooper.kite.domain.windowWind(listOf(s(10, 16.0)), ms(0), ms(60))!!.gustKn)
     }
 
+    private fun wind(n: Int, lo: Double, hi: Double) = com.darcooper.kite.domain.WindowWind((lo + hi) / 2, null, null, n, lo, hi)
+
+    @org.junit.Test fun theNoteOnAForecastFigureSaysHowFarTheWindMoved() {
+        org.junit.Assert.assertEquals("Forecast average over 3 h (12 to 15 kn)", com.darcooper.kite.domain.forecastDetail(wind(3, 11.6, 15.2)))
+        org.junit.Assert.assertEquals("Forecast average over 3 h (17 kn throughout)", com.darcooper.kite.domain.forecastDetail(wind(3, 16.9, 17.3)))
+        org.junit.Assert.assertEquals("Forecast average over 1 h", com.darcooper.kite.domain.forecastDetail(wind(1, 17.0, 17.0)))
+    }
+
+    @org.junit.Test fun soDoesTheNoteOnAStationsFigure() {
+        org.junit.Assert.assertEquals("6 readings at Point Cook, 12 km from the spot (15 to 19 kn)", com.darcooper.kite.domain.stationDetail(wind(6, 15.0, 19.0), "Point Cook", "12 km"))
+        org.junit.Assert.assertEquals("1 reading at Point Cook, 12 km from the spot", com.darcooper.kite.domain.stationDetail(wind(1, 15.0, 15.0), "Point Cook", "12 km"))
+    }
+
     @org.junit.Test fun forecastHoursBecomeSamplesInTheSpotsZone() {
         val f = com.darcooper.kite.domain.forecastSamples(listOf("2026-12-09T13:00", "2026-12-09T14:00", "2026-12-09T15:00"), 39600,
             listOf(18.0, null, 22.0), listOf(24.0, 25.0, 28.0), listOf(200.0, 205.0, 210.0))

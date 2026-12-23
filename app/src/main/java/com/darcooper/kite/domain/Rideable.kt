@@ -305,6 +305,21 @@ fun whyNotNow(spot: Spot, b: Brief, nowMs: Long, range: RideRange, unit: String)
     return null
 }
 
+/**
+ * What the map has to say about a spot at [atMs] besides its wind, going by the spot's own
+ * forecast [b] and the rules of [rideWindows]: the line to show, and whether it rules the hour out
+ * whatever the wind. Null when there is nothing to say.
+ */
+fun besidesWind(spot: Spot, b: Brief?, atMs: Long, nowMs: Long): Pair<String, Boolean>? {
+    val i = b?.let { indexForEpoch(it.times, it.utcOffsetSec, atMs) } ?: -1
+    if (b == null || i < 0) return NO_STORM_CHECK to false
+    stormSoon(b, i)?.let { return "Thunderstorm forecast ${if (it == i && atMs <= nowMs) "now" else "around ${clockOf(b.times[it])}"}. Stay off the water." to true }
+    if (tideTooLow(spot, b, i)) return "The tide is under this spot's limit." to true
+    return if ((i..i + STORM_CLEAR_H).any { b.weatherCode.getOrNull(it) == null }) NO_STORM_CHECK to false else null
+}
+
+private const val NO_STORM_CHECK = "Thunderstorms not checked."
+
 /** How many hours from [now] on the outlook has wind for, up to [aheadH]. */
 fun hoursKnown(b: Brief, now: Int, aheadH: Int): Int = (aheadH downTo 1).firstOrNull { b.speedKn.getOrNull(now + it - 1) != null } ?: 0
 

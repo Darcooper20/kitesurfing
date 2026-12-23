@@ -33,7 +33,18 @@ fun windowWind(samples: List<WindSample>, startMs: Long, endMs: Long, padSec: Lo
 }
 
 /** Where a session's wind figure came from when it was taken from the forecast. */
-fun forecastDetail(w: WindowWind): String = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)"
+fun forecastDetail(w: WindowWind): String = "Forecast average over ${w.samples} h" + spread(w)
+
+/** The same when it came from a station that is [away] from the spot. */
+fun stationDetail(w: WindowWind, station: String, away: String): String =
+    (if (w.samples == 1) "1 reading" else "${w.samples} readings") + " at $station, $away from the spot" + spread(w)
+
+/** How far the wind moved, when there is more than one reading to tell by. */
+private fun spread(w: WindowWind): String {
+    val low = w.minKn.roundToInt()
+    val high = w.maxKn.roundToInt()
+    return if (w.samples == 1) "" else if (low == high) " ($low kn throughout)" else " ($low to $high kn)"
+}
 
 /** Begins the note that a figure from a source was moved to what the user's own readings at the spot had shown. */
 const val ADJUSTED = "Adjusted"
