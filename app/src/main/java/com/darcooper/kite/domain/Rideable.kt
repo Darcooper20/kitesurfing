@@ -96,10 +96,12 @@ data class RideWindow(
     val endMin: Int = 60,
     /** Hours of the window with wind just off the land. */
     val offHours: Int = 0,
+    /** Minutes into the first hour from which it is light: 0 unless the sun rises in it. */
+    val startMin: Int = 0,
 ) {
     /** "13:00 to 17:00" on the spot's own clock. */
-    fun clock(times: List<String>): String = "${clockOf(times[start])} to ${endClock(times)}"
-    fun endClock(times: List<String>): String = endOf(times[end], endMin)
+    fun clock(times: List<String>): String = "${clockOf(times[start], startMin)} to ${endClock(times)}"
+    fun endClock(times: List<String>): String = clockOf(times[end], endMin)
 
     /** "19 kn SW", or "19 kn SW, up to 26 kn" when the strongest hour is well above the average. */
     fun windText(unit: String): String =
@@ -140,30 +142,31 @@ const val MIN_LIGHT_MIN = 30
 /** How far ahead a spot's page looks for rideable windows, and the map gives a green light. */
 const val AHEAD_H = 120
 
-/** The end of the hour that starts at [isoLocal], or the minute the sun sets in it: "17:00", "20:42". */
-private fun endOf(isoLocal: String, lightMin: Int): String = clockOf(isoLocal, lightMin)
-
 /** When hour [i] of [b] begins, in epoch seconds. */
 private fun startSec(b: Brief, i: Int): Long = hourEpochs(b.times.subList(i, i + 1), b.utcOffsetSec)[0]!!
 
 private fun minutesGone(b: Brief, i: Int, nowMs: Long): Int = Math.floorDiv(nowMs / 1000 - startSec(b, i), 60L).toInt()
 
-/** Whether it is dark as hour [i] starts and light as it ends. */
-private fun sunRisesIn(b: Brief, i: Int): Boolean = b.isDay.getOrNull(i) == 0 && b.isDay.getOrNull(i + 1) == 1
+/** The part of an hour that is light, in minutes from its start. */
+private data class Light(val from: Int, val to: Int) { val min: Int get() = to - from }
 
-/** Minutes of hour [i] that are light. The forecast only says whether it is light as an hour starts, so for those the sun rises or sets in they are worked out. */
-private fun lightMin(spot: Spot, b: Brief, i: Int): Int = when {
-    sunRisesIn(b, i) -> lightMinutes(spot.lat, spot.lon, startSec(b, i))
-    b.isDay.getOrNull(i) == 0 -> 0
-    b.isDay.getOrNull(i + 1) != 0 -> 60
-    else -> lightMinutes(spot.lat, spot.lon, startSec(b, i))
+/** The light of hour [i]. The forecast only says whether it is light as an hour starts, so for those the sun rises or sets in it is worked out. */
+private fun lightOf(spot: Spot, b: Brief, i: Int): Light {
+    val day = b.isDay.getOrNull(i) != 0
+    val next = b.isDay.getOrNull(i + 1)
+    return when {
+        day && next != 0 -> Light(0, 60)
+        day -> Light(0, lightMinutes(spot.lat, spot.lon, startSec(b, i)))
+        next == 1 -> Light(60 - lightMinutes(spot.lat, spot.lon, startSec(b, i)), 60)
+        else -> Light(0, 0)
+    }
 }
 
-/** The same for the hour [nowMs] is in, but if the sun sets in it only what is left. */
-private fun lightLeftMin(spot: Spot, b: Brief, i: Int, nowMs: Long): Int {
-    val light = lightMin(spot, b, i)
-    return if (light == 60 || b.isDay.getOrNull(i) == 0) light else (light - minutesGone(b, i, nowMs)).coerceAtLeast(0)
-}
+private fun lightMin(spot: Spot, b: Brief, i: Int): Int = lightOf(spot, b, i).min
+
+/** The same for the hour [nowMs] is in or a later one, but if the sun sets in it only what is left. */
+private fun lightLeftMin(spot: Spot, b: Brief, i: Int, nowMs: Long): Int =
+    lightOf(spot, b, i).let { if (it.to == 60) it.min else (it.to - minutesGone(b, i, nowMs).coerceAtLeast(0)).coerceAtLeast(0) }
 
 /** How long the hours [start] to [end] last, in whole hours: only what is light of them and, when the first is the one [nowMs] is in, what is left of it. */
 private fun lasting(spot: Spot, b: Brief, start: Int, end: Int, nowMs: Long?): Int {
@@ -215,8 +218,8 @@ fun rideWindows(spot: Spot, b: Brief, range: RideRange, from: Int, until: Int = 
             val winds = (i until j).mapNotNull { b.speedKn[it] }
             out += RideWindow(i, j - 1, winds.average(), meanDirection(dirs), scores.average().roundToInt(),
                 wetHours = (i until j).count { isWet(b.weatherCode.getOrNull(it)) }, showerHours = (i until j).count { isShowers(b.weatherCode.getOrNull(it)) },
-                stormAfterH = stormAfter(b, j - 1)?.let { it - j }, stormBeforeH = stormBefore(b, i)?.let { i - it }, peakKn = winds.max(), endMin = lightMin(spot, b, j - 1),
-                offHours = (i until j).count { slightlyOffshore(b.dirDeg.getOrNull(it), spot.seaBearing, spot.dirMask) })
+                stormAfterH = stormAfter(b, j - 1)?.let { it - j }, stormBeforeH = stormBefore(b, i)?.let { i - it }, peakKn = winds.max(), endMin = lightOf(spot, b, j - 1).to,
+                offHours = (i until j).count { slightlyOffshore(b.dirDeg.getOrNull(it), spot.seaBearing, spot.dirMask) }, startMin = lightOf(spot, b, i).from)
         }
         i = if (j == i) i + 1 else j
     }
@@ -313,10 +316,10 @@ private fun kn(v: Double, unit: String) = knTo(v, unit).roundToInt()
  */
 fun whyNotNow(spot: Spot, b: Brief, nowMs: Long, range: RideRange, unit: String): String? {
     val i = indexForEpoch(b.times, b.utcOffsetSec, nowMs)
-    val light = if (i < 0) 60 else lightLeftMin(spot, b, i, nowMs)
-    if (light == 0) return DARK
+    val dark = if (i < 0) null else tooDark(spot, b, i, nowMs) { clockOf(b.times[i], it) }
+    if (dark == DARK) return dark
     stormNear(b, i)?.let { return stormWords(i, it, now = true) { n -> clockOf(b.times[n]) } }
-    if (light < MIN_LIGHT_MIN) return tooDark(spot, b, i, light, nowMs) { clockOf(b.times[i], it) }
+    if (dark != null) return dark
     val speedKn = b.speedKn.getOrNull(i)
     val dirDeg = b.dirDeg.getOrNull(i)
     if (speedKn == null) return "No forecast for this hour."
@@ -342,11 +345,21 @@ enum class HourCall { GO, MAYBE, NO, OFFSHORE }
 
 private const val DARK = "It is dark."
 
-/** What is wrong with the light of hour [i], of which only [light] minutes are light. [clock] tells the time so many minutes into it. */
-private fun tooDark(spot: Spot, b: Brief, i: Int, light: Int, nowMs: Long, clock: (Int) -> String): String = when {
-    light == 0 -> DARK
-    sunRisesIn(b, i) -> "The sun ${if (minutesGone(b, i, nowMs) < 60 - light) "rises" else "only rose"} at ${clock(60 - light)}."
-    else -> "The sun sets at ${clock(lightMin(spot, b, i))}."
+/**
+ * What is wrong with the light of hour [i], or null when enough of it is light. In the hour [nowMs]
+ * is in only what is left counts, and nothing before the sun is up. [clock] tells the time so many
+ * minutes into it.
+ */
+private fun tooDark(spot: Spot, b: Brief, i: Int, nowMs: Long, clock: (Int) -> String): String? {
+    val light = lightOf(spot, b, i)
+    val left = lightLeftMin(spot, b, i, nowMs)
+    val gone = minutesGone(b, i, nowMs)
+    return when {
+        left == 0 -> DARK
+        light.from > 0 && (left < MIN_LIGHT_MIN || gone in 0 until light.from) -> "The sun ${if (gone < light.from) "rises" else "only rose"} at ${clock(light.from)}."
+        left < MIN_LIGHT_MIN -> "The sun sets at ${clock(light.to)}."
+        else -> null
+    }
 }
 
 /**
@@ -370,7 +383,7 @@ fun mapHour(
     phone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
 ): MapHour {
     val i = b?.let { indexForEpoch(it.times, it.utcOffsetSec, atMs) } ?: -1
-    val there = if (b == null || spotZone(offsetAt(b.zone, b.utcOffsetSec, atMs), atMs, phone) == phone) "" else " there"
+    val there = if (b == null || spotZone(offsetAt(b.zone, b.utcOffsetSec, b.fetchedAtMs, atMs), atMs, phone) == phone) "" else " there"
     fun clock(n: Int, plusMin: Int = 0) = clockOf(b!!.shown[n], plusMin) + there
     // Said whatever the wind, even when it did not load.
     val out = if (b == null || i < 0) null else stormNear(b, i)
@@ -380,21 +393,18 @@ fun mapHour(
     // Red for wind that blows out to sea, unless the spot's own list says that direction works here.
     val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution && directionWorks(w.dirDeg, spot.seaBearing, spot.dirMask) != true
     if (offshore && speedKn >= range.lowKn * OFFSHORE_SHARE) return MapHour(HourCall.OFFSHORE, out, out != null)
-    val light = when {
-        b == null || i < 0 -> (daylightLeftSec(spot.lat, spot.lon, atMs / 1000) / 60).toInt()
-        atMs <= nowMs -> lightLeftMin(spot, b, i, nowMs)
-        else -> lightMin(spot, b, i)
-    }
-    val score = if (light < MIN_LIGHT_MIN) 0 else hourScore(speedKn, w.gustKn, w.dirDeg, spot.seaBearing, b?.weatherCode?.getOrNull(i), range, spot.dirMask)
+    // Without the spot's own forecast there is only the sun to go by.
+    val sunMin = if (i >= 0) 60 else (daylightLeftSec(spot.lat, spot.lon, atMs / 1000) / 60).toInt()
     val dark = when {
-        light >= MIN_LIGHT_MIN -> null
-        b != null && i >= 0 -> tooDark(spot, b, i, light, nowMs) { clock(i, it) }
-        light == 0 -> DARK
-        else -> "Less than half an hour of daylight left."
+        b != null && i >= 0 -> tooDark(spot, b, i, nowMs) { clock(i, it) }
+        sunMin == 0 -> DARK
+        sunMin < MIN_LIGHT_MIN -> "Less than half an hour of daylight left."
+        else -> null
     }
+    val score = if (dark != null) 0 else hourScore(speedKn, w.gustKn, w.dirDeg, spot.seaBearing, b?.weatherCode?.getOrNull(i), range, spot.dirMask)
     if (out != null || score == 0) return MapHour(HourCall.NO, out ?: dark, out != null)
     if (b == null || i < 0) {
-        val dusk = atMs <= nowMs && (light / 60.0).roundToInt() < minHours
+        val dusk = atMs <= nowMs && (sunMin / 60.0).roundToInt() < minHours
         return MapHour(HourCall.MAYBE, (if (dusk) "Less than $minHours h of daylight left. " else "") + notChecked(true, spot.minTideM != null), peakKn = speedKn.takeIf { !dusk })
     }
     // The run of rideable hours this one belongs to. What has gone by does not count.
@@ -411,10 +421,12 @@ fun mapHour(
     val unchecked = notChecked((i..needed.last + STORM_CLEAR_H).any { b.weatherCode.getOrNull(it) == null }, spot.minTideM != null && needed.any { b.seaLevelM.getOrNull(it) == null })
     val ageMs = nowMs - b.fetchedAtMs
     val old = if (ageMs <= OLD_FORECAST_MS) null else "By a forecast loaded " + (if (ageMs < 48 * 3_600_000L) "${ageMs / 3_600_000} h" else "${ageMs / 86_400_000} days") + " ago."
-    val far = "More than ${AHEAD_H / 24} days ahead, so only a hint.".takeIf { atMs - nowMs > AHEAD_H * 3_600_000L }
+    // Counted in hours of the outlook, as the page does.
+    val far = "${AHEAD_H / 24} days or more ahead, so only a hint.".takeIf { i - indexForEpoch(b.times, b.utcOffsetSec, nowMs) >= AHEAD_H }
     val gone = stormBefore(b, start)
     val coming = stormAfter(b, end)
-    val until = "Rideable ${if (short) "only " else ""}until ${clock(end, lightMin(spot, b, end))}" +
+    val up = if (atMs > nowMs) lightOf(spot, b, i).from else 0
+    val until = "Rideable ${if (short) "only " else ""}${if (up > 0) "from ${clock(i, up)} " else ""}until ${clock(end, lightOf(spot, b, end).to)}" +
         (if (gone == null) "" else ", after a thunderstorm around ${clock(gone)}") +
         (if (coming == null) "" else if (gone == null) ", before a thunderstorm around ${clock(coming)}" else " and before one around ${clock(coming)}") + "."
     // One that should be over may come late.
@@ -454,17 +466,17 @@ fun rideAnswer(
     val speedKn = b.speedKn
     val last = now + hoursKnown(b, now, aheadH)
     val why = whyNotNow(spot, b, nowMs, range, unit)
-    fun goodUntil() = (now until times.size).first { scoreAt(spot, b, range, it + 1) == 0 }.let { "It is good now, but only until ${endOf(times[it], lightMin(spot, b, it))}." }
+    fun goodUntil() = (now until times.size).first { scoreAt(spot, b, range, it + 1) == 0 }.let { "It is good now, but only until ${clockOf(times[it], lightOf(spot, b, it).to)}." }
     val w = windows.firstOrNull()
     if (w == null) {
         if (last <= now) return RideAnswer(RideState.NONE, "No wind forecast to go by", "The last one loaded does not reach today.")
-        val best = (now until last).filter { b.isDay.getOrNull(it) != 0 && speedKn[it] != null }.maxByOrNull { speedKn[it]!! }
+        val best = (firstHour(spot, b, nowMs) until last).filter { lightMin(spot, b, it) >= MIN_LIGHT_MIN && speedKn[it] != null }.maxByOrNull { speedKn[it]!! }
         val detail = when {
             best != null && speedKn[best]!! < range.lowKn ->
                 "The strongest daylight hour is ${kn(speedKn[best]!!, unit)} $unit, ${dayLabel(times[best])} at ${clockOf(times[best])}, " +
                     "under your ${kn(range.lowKn, unit)} to ${kn(range.highKn, unit)} $unit."
             why == null -> goodUntil() + " You want at least $minHours h."
-            lightLeftMin(spot, b, now, nowMs) < MIN_LIGHT_MIN -> "There is enough wind at times, but never $minHours good hours in a row."
+            tooDark(spot, b, now, nowMs) { "" } != null -> "There is enough wind at times, but never $minHours good hours in a row."
             else -> why
         }
         return RideAnswer(RideState.NONE, "Nothing rideable in ${aheadWords(last - now)}", detail)
@@ -474,7 +486,8 @@ fun rideAnswer(
     val unknown = if (spot.directionKnown) "" else " Beach direction not set: check it does not blow out to sea."
     val tide = if (spot.minTideM != null && b.seaLevelM.getOrNull(w.start) == null) " Tide not checked: no sea level for that time." else ""
     fun take(windKn: Double, peakKn: Double) = kiteFor(windKn, peakKn)?.let { " Take the $it." } ?: ""
-    if (w.start == now) {
+    // Before sunrise the first window can begin in this very hour and still be to come.
+    if (w.start == now && why == null) {
         val here = speedKn[now]!!
         val rest = (now + 1..w.end).map { speedKn[it]!! }
         val needed = minHours + if (minutesGone(b, now, nowMs) >= 30) 1 else 0

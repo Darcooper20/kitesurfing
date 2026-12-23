@@ -381,19 +381,91 @@ class LoadingTest {
         assertEquals("and the grid's refusal counts for the rest", 1, winds)
     }
 
-    @Test fun `a forecast loaded by the spot's page replaces an older one on the map`() {
+    /** The minutes until the screens are told to ask for their data again. They go by the clock, which moves once a minute, and by this key. */
+    private fun MainViewModel.asksAgainAfter(minute: () -> Unit): Int { val key = refreshKey; return (1..10).first { minute(); tick(); refreshKey != key } }
+
+    /** What was wanted during the pause after a refusal was dropped, and nothing asked again for up to five minutes. */
+    @Test fun `what a refusal kept back is asked for once the pause is over, and then with the rest as long as it goes on`() {
+        var now = noon; var refuse = true
+        val vm = MainViewModel(app, briefsFor = { l, days -> if (refuse) error("Open-Meteo: Minutely API request limit exceeded.") else l.map { outlook(20.0, days).copy(fetchedAtMs = now) } }, clock = { now })
+        val minute = { now += 60_000 }
+        vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("one minute's pause, so at 12:02", 2, vm.asksAgainAfter(minute))
+        vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("refused again, so at 12:05 like everything", 3, vm.asksAgainAfter(minute))
+        refuse = false; vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("12:10", 5, vm.asksAgainAfter(minute))
+        refuse = true; vm.loadBriefs(listOf(spot.copy(id = "s2"))); quiet()
+        assertEquals("a new refusal", 2, vm.asksAgainAfter(minute))
+    }
+
+    @Test fun `after a lost connection everything is asked for each minute, and waves have a pause of their own`() {
+        var now = noon; var failure: Exception = IOException("no route to host")
+        val vm = MainViewModel(app, currentFor = { throw failure }, gridOf = { g -> g.map { com.darcooper.kite.domain.NodeSeries(noon / 3_600_000, List(40) { 10.0 }, List(40) { 200.0 }, now) } }, wavesFor = { throw failure }, clock = { now })
+        val minute = { now += 60_000 }
+        vm.refreshNow(listOf(spot)); quiet()
+        assertEquals(1, vm.asksAgainAfter(minute))
+        vm.refreshNow(listOf(spot)); quiet()
+        assertEquals("and again", 1, vm.asksAgainAfter(minute))
+        failure = IllegalStateException("Open-Meteo: Minutely API request limit exceeded.")
+        vm.washMode = com.darcooper.kite.domain.Wash.WAVE
+        vm.loadWindGrid(-38.2, 144.8, -37.8, 145.2); quiet()
+        assertEquals("the waves", 2, vm.asksAgainAfter(minute))
+    }
+
+    @Test fun `what was already on its way when a service said no does not end the pause`() {
+        val late = CompletableDeferred<Unit>(); var asked = 0
+        val vm = MainViewModel(app, currentFor = { l -> late.await(); l.map { NowWind(20.0, 24.0, 200.0, noon) } }, briefsFor = { _, _ -> asked++; error("Open-Meteo: Minutely API request limit exceeded.") }, clock = { noon })
+        vm.refreshNow(listOf(spot)); vm.loadBriefs(listOf(spot)); quiet()
+        late.complete(Unit); quiet()
+        assertEquals(20.0, vm.nowWind["s1"]!!.speedKn!!, 0.0)
+        vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals(1, asked)
+    }
+
+    /** One forecast a spot: with two, badge and page could contradict each other. */
+    @Test fun `the map takes over a newer forecast from the spot's page, and loads none of its own for it`() {
         var now = noon; var asked = 0
-        val vm = MainViewModel(app, windFor = { forecast() }, seaFor = { marine() }, briefsFor = { l, days -> asked++; l.map { outlook(20.0, days).copy(fetchedAtMs = now) } }, clock = { now })
+        val both = forecast(25.0).let { f -> f.copy(models = listOf(ModelSeries(WindModel.ECMWF, List(48) { 9.0 }, List(48) { 11.0 }, List(48) { 90.0 })) + f.models, weatherCode = List(48) { 3 }, isDay = List(48) { 1 }, zone = "Australia/Melbourne") }
+        val vm = MainViewModel(app, windFor = { both }, seaFor = { marine() }, briefsFor = { l, days -> asked++; l.map { outlook(20.0, days).copy(fetchedAtMs = now) } }, clock = { now })
         vm.loadBriefs(listOf(spot)); quiet()
         now += 4 * 60_000; vm.loadConditions(spot); quiet()
         vm.loadBriefs(listOf(spot)); quiet()
-        assertEquals("four minutes old is as good as new", 1, asked)
-        now += 45 * 60_000; vm.loadConditions(spot, force = true); quiet()
-        assertTrue("the old one stays until the new one is in", vm.briefs["s1"] != null)
-        vm.loadBriefs(listOf(spot)); quiet()
-        assertEquals(2, asked)
-        vm.loadBriefs(listOf(spot)); quiet()
-        assertEquals("once", 2, asked)
+        assertEquals(1, asked)
+        assertEquals("all of it, and the Best model's whatever the page shows",
+            Brief(times, 39_600, List(48) { 25.0 }, List(48) { 30.0 }, List(48) { 200.0 }, List(48) { 1 }, List(48) { 3 }, now, List(48) { 0.2 }, "Australia/Melbourne"), vm.briefs["s1"])
+        now += 61 * 60_000; vm.loadBriefs(listOf(spot)); quiet(); vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("too old by now", 2, asked)
+        assertEquals("and the map's newer one stays", 20.12, vm.briefs["s1"]!!.speedKn[12]!!, 1e-9)
+    }
+
+    @Test fun `for a spot whose page was open the map needs no download, nor to wait for one`() {
+        val asked = ArrayList<String>(); val slow = CompletableDeferred<Unit>()
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { sea.await() }, briefsFor = { l, days -> asked += l.map { it.id }; slow.await(); l.map { outlook(20.0, days) } }, clock = { noon })
+        val tidal = spot.copy(minTideM = 0.1)
+        vm.loadConditions(tidal); quiet()
+        vm.loadBriefs(listOf(spot.copy(id = "s2"))); vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("while others still load", 25.0, vm.briefs["s1"]!!.speedKn[12]!!, 0.0)
+        assertEquals("the sea is not in yet", emptyList<Double?>(), vm.briefs["s1"]!!.seaLevelM)
+        sea.complete(marine()); quiet()
+        vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("what comes in later is taken over too", 0.2, vm.briefs["s1"]!!.seaLevelM[12]!!, 0.0)
+        slow.complete(Unit); quiet()
+        assertEquals(listOf("s2"), asked)
+    }
+
+    /** Until the sea data is in, the page shows its last copy. That of a page not opened for days says nothing about today. */
+    @Test fun `the sea level of an old copy does not stay on the map either`() {
+        val old = marine().copy(times = times.map { it.replace("2026-12-2", "2026-12-1") })
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(), old, noon - 10 * 86_400_000L))
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { sea.await() }, briefsFor = { _, _ -> error("not needed") }, clock = { noon })
+        val tidal = spot.copy(minTideM = 0.1)
+        vm.loadConditions(tidal); quiet()
+        vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("not known for today", listOf(null), vm.briefs["s1"]!!.seaLevelM.distinct())
+        sea.complete(marine()); quiet()
+        vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("known", 0.2, vm.briefs["s1"]!!.seaLevelM[12])
     }
 
     @Test fun `for now the map asks for the open spot and for those whose wind suits, at a later hour for all`() {

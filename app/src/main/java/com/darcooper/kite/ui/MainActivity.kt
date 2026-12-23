@@ -119,7 +119,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
     // The logged session being changed, and the spot chosen for it when that is changed too.
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var editingSpotId by rememberSaveable { mutableStateOf<String?>(null) }
-    // Keeps what is filled in while the map is open to choose a spot.
+    // Keeps what is filled in while the map is open to choose a spot, and the state of the map and the list while a spot's page is.
     val forms = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
     val openSpot = openSpotId?.let { id -> vm.spots.firstOrNull { it.id == id } }
@@ -246,8 +246,10 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
                 text = if (active.endMs == null) "Session running · tap to stop" else "Session stopped · tap to log it")
             else if (u != null && tab != Tab.SETTINGS) UpdateBanner(u.versionName, onOpen = { tab = Tab.SETTINGS }, modifier = bar)
             Box(Modifier.weight(1f)) { when (tab) {
-                Tab.MAP -> MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it })
-                Tab.SPOTS -> SpotsScreen(vm, onOpenSpot = { openSpotId = it })
+                // On the way back from a spot's page the open card, the search and the place in the list are still there.
+                // Not on the other tabs: they open at the top, where a running session or an update stands.
+                Tab.MAP -> forms.SaveableStateProvider("map") { MapScreen(vm, onOpenSpot = { openSpotId = it }, onLogAt = { loggingFor = it }) }
+                Tab.SPOTS -> forms.SaveableStateProvider("spots") { SpotsScreen(vm, onOpenSpot = { openSpotId = it }) }
                 Tab.SESSIONS -> SessionsScreen(vm, onLog = { loggingFor = "" }, onFinish = { finishing = true }, onChooseOnMap = { mapChoice = "start" }, onEdit = { editingId = it })
                 Tab.KITES -> KitesScreen(vm)
                 Tab.SETTINGS -> SettingsScreen(vm)

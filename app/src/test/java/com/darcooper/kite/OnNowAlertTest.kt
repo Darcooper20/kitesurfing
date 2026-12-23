@@ -151,6 +151,35 @@ class OnNowAlertTest {
         assertEquals(2, shown().size)
     }
 
+    /** The background check on 21 December at the time given on the beach's clock, with the outlook [b]. */
+    private fun checkAt(time: String, b: Brief): NowVerdict {
+        val ms = java.time.LocalDateTime.parse("2026-12-21T$time").toInstant(java.time.ZoneOffset.ofHours(11)).toEpochMilli()
+        return runBlocking { Alerts.checkNow(ctx, true, ms, briefs = { l -> briefCalls++; l.map { b } }, stations = { listOf(reading(ms)) }) }.single()
+    }
+
+    /** The first alert leaves the screen when it is time to be off the water. The spot then used to stay silent until the next day. */
+    @Test fun afterTheStormThatEndedTheFirstAlertThereCanBeAnother() {
+        val b = brief().copy(weatherCode = List(48) { if (it == 13) 95 else 1 })
+        checkAt("09:00", b)
+        assertEquals("off the water by 11:00", 2 * 3_600_000L, shown().single().timeoutAfter)
+        assertEquals("not checked: already announced today", checkAt("10:55", b).line)
+        assertEquals("nothing is downloaded for that", 1, briefCalls)
+        assertNull("the storm is near", checkAt("11:30", b).on); assertNull("or only just over", checkAt("14:30", b).on)
+        val second = checkAt("15:10", b).on
+        assertNotNull(second)
+        assertEquals("this one lasts until sunset", second!!.lightLeftSec * 1000, shown().single().timeoutAfter)
+        assertEquals("so it is the last of the day", "not checked: already announced today", checkAt("16:30", b).line)
+    }
+
+    @Test fun andOnceTheWaterIsBackAboveTheLimit() {
+        store.saveUserSpots(listOf(beach.copy(minTideM = 0.0)))
+        val b = brief().copy(seaLevelM = List(48) { if (it in 12..14) -0.4 else 0.4 })
+        assertNotNull(checkAt("09:00", b).on)
+        assertEquals("not checked: already announced today", checkAt("11:55", b).line)
+        assertTrue(checkAt("12:10", b).line, checkAt("12:10", b).line.endsWith("the water is below the spot's tide limit"))
+        assertNotNull(checkAt("15:10", b).on)
+    }
+
     @Test fun windOutsideTheRangeIsNotAnnouncedAndIsLookedAtAgainLater() {
         val found = check(stationKn = 9.0)
         assertNull(found.single().on)

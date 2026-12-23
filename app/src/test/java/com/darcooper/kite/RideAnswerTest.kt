@@ -115,6 +115,39 @@ class RideAnswerTest {
         assertTrue(answer(24 + 4, wind(0..119 to 19.0), min = 10).detail.startsWith("It is dark. "))
     }
 
+    /** Hours from midnight on a day in January 2027 at St Kilda, with [kn] at some hours. The sun is up as it is there. */
+    private fun january(day: Int, vararg kn: Pair<Int, Double>, calm: Double = 8.0): Brief {
+        val from = java.time.LocalDateTime.of(2027, 1, day, 0, 0)
+        val hours = List(72) { from.plusHours(it.toLong()) }
+        return Brief(hours.map { it.toString() }, 11 * 3600, List(72) { kn.toMap()[it] ?: calm }, emptyList(), List(72) { 180.0 },
+            hours.map { if (com.darcooper.kite.domain.sunIsUp(-37.8615, 144.9690, it.toEpochSecond(java.time.ZoneOffset.ofHours(11)))) 1 else 0 }, List(72) { 0 })
+    }
+    private fun january(day: Int, h: Int, m: Int, b: Brief) = answer(spot(), b, java.time.LocalDateTime.of(2027, 1, day, h, m))
+
+    /** On 25 January the sun rises at 06:25. More than half of that hour is light, so at 06:01 the page said "Rideable now", in the dark. */
+    @Test fun `before the sun is up it is not rideable now`() {
+        val b = january(25, calm = 20.0)
+        assertEquals("Not now. Next: today, 06:25 to 20:39", january(25, 6, 1, b).headline)
+        assertEquals("The sun rises at 06:25. Then about 20 kn S. Take the 12 m.", january(25, 6, 1, b).detail)
+        assertEquals("the minute before", RideState.LATER, january(25, 6, 24, b).state)
+        assertEquals("Rideable now, until 20:39", january(25, 6, 25, b).headline)
+        assertEquals("in the night", "Not now. Next: today, 06:25 to 20:39", january(25, 5, 30, b).headline)
+        assertEquals("95 minutes, two hours to the nearest", "Not now. Next: today, 06:25 to 08:00", january(25, 6, 10, january(25, 6 to 20.0, 7 to 20.0)).headline)
+    }
+
+    /** On 5 January it rises at 06:04. */
+    @Test fun `the light of the hour it rises in is its last part, and that hour is a daylight hour too`() {
+        assertEquals("not 06:56", "It is good now, but only until 07:00. You want at least 2 h.", january(5, 6, 40, january(5, 6 to 18.0)).detail)
+        assertEquals("still down", "There is enough wind at times, but never 2 good hours in a row.", january(5, 6, 2, january(5, 6 to 18.0)).detail)
+        assertEquals("The strongest daylight hour is 14 kn, Tue 5 Jan at 06:00, under your 15 to 30 kn.", january(5, 5, 10, january(5, 6 to 14.0)).detail)
+    }
+
+    @Test fun `an hour that is mostly dark is no daylight hour`() {
+        // Midwinter: the sun sets at 17:08.
+        val b = winter.copy(speedKn = List(72) { if (it % 24 == 17) 14.0 else 8.0 })
+        assertEquals("The strongest daylight hour is 8 kn, Mon 21 Jun at 10:00, under your 15 to 30 kn.", answer(spot(), b, java.time.LocalDateTime.of(2027, 6, 21, 10, 0)).detail)
+    }
+
     @Test fun `the last hour of a window is not worth going for`() {
         val a = answer(18, wind(14..18 to 19.0, 24 + 14..24 + 18 to 19.0))
         assertEquals("Not now. Next: tomorrow, 14:00 to 19:00", a.headline)

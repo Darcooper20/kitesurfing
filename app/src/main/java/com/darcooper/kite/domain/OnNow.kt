@@ -148,6 +148,19 @@ fun onNowKey(spot: Spot, nowSec: Long): String =
     "now:${spot.id}@${Math.floorDiv(nowSec + (spot.lon / 15.0 * 3600).toLong(), 86_400L)}"
 
 /**
+ * What to remember of the alert [on], sent at [nowSec], so that it is not sent again: for the rest
+ * of the day, or only until a thunderstorm or the tide ends it. After that it can be on once more.
+ */
+fun onNowSent(on: OnNow, nowSec: Long): String =
+    onNowKey(on.spot, nowSec) + on.overSec(nowSec).let { if (it < nowSec + on.lightLeftSec) "/$it" else "" }
+
+/** Whether an alert for [spot] still stands, by what was remembered of those [sent]. */
+fun announced(spot: Spot, nowSec: Long, sent: Set<String>): Boolean {
+    val key = onNowKey(spot, nowSec)
+    return key in sent || sent.any { s -> s.startsWith("$key/") && s.substringAfterLast('/').toLong() > nowSec }
+}
+
+/**
  * Whether the stations are worth asking, which costs mobile data. They are not while the
  * forecast for this hour and the next [ON_NOW_LOOK_AHEAD_H] stays under half of the lowest
  * rideable wind. The bar is set low on purpose: a station beating the forecast is the case an

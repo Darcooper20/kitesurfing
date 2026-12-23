@@ -62,7 +62,7 @@ class WidgetTest {
 
     @Test fun `after the clocks have changed it names the hour on the clocks then`() {
         // 04:00 UTC on 4 April 2027 is 14:00 in Melbourne, an hour after the forecast's own count.
-        val b = brief.copy(times = List(72) { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }, fetchedAtMs = utc("2027-04-03T20:00:00Z"), zone = "Australia/Melbourne")
+        val b = brief.copy(times = List(72) { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }, fetchedAtMs = utc("2027-04-03T12:00:00Z"), zone = "Australia/Melbourne")
         assertEquals(listOf("Forecast 14:00 · Sandy Point", "15 kn SW · gusts 21"), widgetLines(data.copy(brief = b), utc("2027-04-04T04:00:00Z")).take(2))
     }
 

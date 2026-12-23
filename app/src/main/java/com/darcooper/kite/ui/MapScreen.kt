@@ -451,7 +451,7 @@ fun MapScreen(
         androidx.compose.runtime.derivedStateOf { badgeWinds(current, spots, if (later) vm::windAhead else null) }
     }
     val byRideable = vm.badgesByRideable
-    LaunchedEffect(style, spots, nowSnapshot, vm.briefs.toMap(), byRideable, vm.rideRange, vm.kites, vm.sessions, vm.settings.minHours, Units.speed, vm.refreshKey, hoursAhead) {
+    LaunchedEffect(style, spots, nowSnapshot, vm.briefs.toMap(), byRideable, vm.rideRange, vm.kites, vm.sessions, vm.settings.minHours, Units.speed, vm.nowMs, hoursAhead) {
         val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(vm.mapHour(s, w, if (later) hoursAhead else 0).call) } else null
         style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(ctx, style, spots, nowSnapshot, tint))
     }

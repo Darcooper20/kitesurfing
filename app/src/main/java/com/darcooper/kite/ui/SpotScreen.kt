@@ -292,9 +292,7 @@ private fun rides(vm: MainViewModel, spot: Spot, data: SpotConditions): Rides? {
     val range = vm.rangeAt(spot.id); val kites = vm.kites; val sessions = vm.sessions; val unit = Units.speed; val minHours = vm.settings.minHours
     val nowMs = vm.nowMs
     return remember(data, spot, model, nowMs, range, kites, sessions, unit, minHours) {
-        // Sea level by forecast hour. The marine forecast is shorter, so later hours have none and are not ruled out.
-        val levels = data.marine?.let { m -> val byTime = m.times.zip(m.seaLevelM).toMap(); f.times.map { byTime[it] } } ?: emptyList()
-        val b = Brief(f.times, f.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg, f.isDay, f.weatherCode, seaLevelM = levels)
+        val b = data.outlook(model)
         val wins = rideWindows(spot, b, range, firstHour(spot, b, nowMs), now + AHEAD_H, minHours, nowMs)
         Rides(now, model, b, range, wins, rideAnswer(spot, b, nowMs, wins, range, unit, minHours) { kn, peak ->
             kiteFor(kites, sessions, kn, peak, spot.id)?.name

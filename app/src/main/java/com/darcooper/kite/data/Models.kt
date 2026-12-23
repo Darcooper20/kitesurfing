@@ -181,7 +181,14 @@ data class SpotConditions(
     val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long,
     /** The sea data (water, waves, tide) did not load with this forecast. [marine] is then an older copy, or null. */
     val seaFailed: Boolean = false,
-)
+) {
+    /** What [model] says as an outlook. The marine forecast is the shorter one: for later hours the sea level is not known. */
+    fun outlook(model: ModelSeries): Brief {
+        val levels = marine?.let { it.times.zip(it.seaLevelM).toMap() }
+        return Brief(forecast.times, forecast.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg, forecast.isDay, forecast.weatherCode, fetchedAtMs,
+            if (levels == null) emptyList() else forecast.times.map { levels[it] }, forecast.zone)
+    }
+}
 
 /** A measured wind reading from a weather station: an airport (METAR), a NOAA buoy or a Bureau of Meteorology station. */
 data class Observation(
@@ -221,7 +228,7 @@ data class Brief(
     val zone: String = "",
 ) {
     /** The hours as the clocks at the place show them, which after a change of the clocks are not those in [times]. */
-    val shown: List<String> by lazy { com.darcooper.kite.domain.onTheClocks(times, utcOffsetSec, zone) }
+    val shown: List<String> by lazy { com.darcooper.kite.domain.onTheClocks(times, utcOffsetSec, zone, fetchedAtMs) }
 }
 
 /** What the home screen widget is drawn from: the first starred spot's outlook, and the next rideable window at any starred spot. */

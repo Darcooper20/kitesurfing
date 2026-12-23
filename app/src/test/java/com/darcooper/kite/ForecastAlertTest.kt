@@ -93,7 +93,7 @@ class ForecastAlertTest {
     }
 
     @Test fun `after the clocks have changed the alert tells the time of the clocks then`() {
-        val b = outlook(37 to 20.0, 38 to 20.0, 39 to 20.0).copy(times = List(72) { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }, zone = "Australia/Melbourne")
+        val b = outlook(37 to 20.0, 38 to 20.0, 39 to 20.0).copy(times = List(72) { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }, fetchedAtMs = java.time.Instant.parse("2027-04-03T00:30:00Z").toEpochMilli(), zone = "Australia/Melbourne")
         val w = com.darcooper.kite.work.upcomingWindows(north, b, com.darcooper.kite.domain.RideRange(15.0, 30.0, false), java.time.Instant.parse("2027-04-03T01:00:00Z").toEpochMilli(), minHours = 2).single()
         assertEquals("the forecast calls it 13:00 to 16:00", "Sun 12:00 to 15:00", w.weekdayText)
         assertEquals("Sun 4 Apr 12:00 to 15:00", w.whenText)

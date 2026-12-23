@@ -80,11 +80,13 @@ class ClockTest {
 
     @Test fun `and with the outlook, whose hours are then told on the clocks of the day`() {
         val hours = (0 until 48).map { java.time.LocalDateTime.of(2027, 4, 3, 0, 0).plusHours(it.toLong()).toString() }
-        fun outlook(zone: String, offset: Int = 39_600) = OpenMeteo.parseBrief("""{"utc_offset_seconds":$offset$zone,"hourly":{"time":${hours.map { "\"$it\"" }},"wind_speed_10m":[],"wind_gusts_10m":[],"wind_direction_10m":[],"is_day":[],"weather_code":[]}}""", 5L).single()
+        fun outlook(zone: String, offset: Int = 39_600) = OpenMeteo.parseBrief("""{"utc_offset_seconds":$offset$zone,"hourly":{"time":${hours.map { "\"$it\"" }},"wind_speed_10m":[],"wind_gusts_10m":[],"wind_direction_10m":[],"is_day":[],"weather_code":[]}}""", ms("2027-04-03T01:00:00Z")).single()
         val b = outlook(""","timezone":"Australia/Melbourne"""")
         assertEquals("the first hour after the change is 02:00 once more", listOf("2027-04-04T01:00", "2027-04-04T02:00", "2027-04-04T02:00", "2027-04-04T03:00"), b.shown.subList(25, 29))
         assertEquals(hours.take(27), b.shown.take(27))
         assertEquals("a place without a change, or without a name for its clocks", listOf(hours, hours), listOf(outlook(""","timezone":"Australia/Brisbane"""", 36_000).shown, outlook("").shown))
+        // As if Victoria had since kept its clocks an hour back all summer and this phone did not know: the service's word stands, and only the change is the phone's.
+        assertEquals("a phone with old rules", hours.take(26), outlook(""","timezone":"Australia/Melbourne"""", 36_000).shown.take(26))
     }
 
     @Test fun `in Adelaide a station is set against the forecast for the same half hour`() {

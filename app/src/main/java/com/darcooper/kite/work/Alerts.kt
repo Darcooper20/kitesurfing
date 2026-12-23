@@ -37,12 +37,14 @@ import com.darcooper.kite.domain.NowVerdict
 import com.darcooper.kite.domain.OnNow
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.RideWindow
+import com.darcooper.kite.domain.announced
 import com.darcooper.kite.domain.dayLabel
 import com.darcooper.kite.domain.directionKnown
 import com.darcooper.kite.domain.firstHour
 import com.darcooper.kite.domain.hourEpochs
 import com.darcooper.kite.domain.knTo
 import com.darcooper.kite.domain.onNowKey
+import com.darcooper.kite.domain.onNowSent
 import com.darcooper.kite.domain.onNowVerdict
 import com.darcooper.kite.domain.onNowWords
 import com.darcooper.kite.domain.rideRange
@@ -160,8 +162,9 @@ object Alerts {
     /**
      * Looks at the starred spots for wind that is on right now, going by the weather stations near
      * each, and returns what it found for every one of them. With [notify] (the background job)
-     * it announces a spot that is on, once per day, and skips spots already announced; without it
-     * (the button in Settings) it looks at every spot and announces nothing.
+     * it announces a spot that is on, once per day or until a storm or the tide ends it, and skips
+     * spots already announced; without it (the button in Settings) it looks at every spot and
+     * announces nothing.
      *
      * Downloads are kept down, because this runs on mobile data all day: nothing is fetched for a
      * spot in the dark, the forecast for the rest comes in one request, and the stations are only
@@ -187,7 +190,7 @@ object Alerts {
         val early = HashMap<Spot, NowVerdict>()
         for (spot in spots) {
             val dark = onNowVerdict(spot, emptyList(), range(spot), sessions, nowSec).takeIf { it.kind == NowKind.DARK }
-            val verdict = dark ?: if (notify && onNowKey(spot, nowSec) in sent) NowVerdict(spot, null, "not checked: already announced today", NowKind.SKIPPED) else null
+            val verdict = dark ?: if (notify && announced(spot, nowSec, sent)) NowVerdict(spot, null, "not checked: already announced today", NowKind.SKIPPED) else null
             if (verdict != null) early[spot] = verdict
         }
         val open = spots.filter { it !in early }
@@ -215,7 +218,7 @@ object Alerts {
         if (notify && settings.onNowOn && canNotify(ctx)) {
             val fresh = found.mapNotNull { it.on }
             fresh.forEach { postNow(ctx, it, settings.speedUnit, nowSec) }
-            if (fresh.isNotEmpty()) store.addAlerted(fresh.map { onNowKey(it.spot, nowSec) }.toSet())
+            if (fresh.isNotEmpty()) store.addAlerted(fresh.map { onNowSent(it, nowSec) }.toSet())
         }
         return found
     }

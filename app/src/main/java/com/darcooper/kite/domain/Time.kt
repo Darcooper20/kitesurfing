@@ -20,14 +20,20 @@ fun spotZone(utcOffsetSec: Int?, atMs: Long, phone: ZoneId = ZoneId.systemDefaul
     if (utcOffsetSec == null || phone.rules.getOffset(Instant.ofEpochMilli(atMs)).totalSeconds == utcOffsetSec) phone
     else ZoneOffset.ofTotalSeconds(utcOffsetSec)
 
-/** How far a place's clocks are from Greenwich at [atMs]: by the name of its [zone], or where that is not known as they stood when the forecast was made. */
-fun offsetAt(zone: String, utcOffsetSec: Int, atMs: Long): Int =
-    if (zone.isEmpty()) utcOffsetSec
-    else runCatching { ZoneId.of(zone).rules.getOffset(Instant.ofEpochMilli(atMs)).totalSeconds }.getOrDefault(utcOffsetSec)
+/**
+ * How far a place's clocks are from Greenwich at [atMs]: as the forecast made at [madeMs] said,
+ * [utcOffsetSec], and moved by what the clocks in its [zone] do in between, where its name is
+ * known. Only that change is taken from the phone, whose own list of zones can be years old.
+ */
+fun offsetAt(zone: String, utcOffsetSec: Int, madeMs: Long, atMs: Long): Int {
+    val rules = (if (zone.isEmpty()) null else runCatching { ZoneId.of(zone).rules }.getOrNull()) ?: return utcOffsetSec
+    fun offset(ms: Long) = rules.getOffset(Instant.ofEpochMilli(ms)).totalSeconds
+    return utcOffsetSec + offset(atMs) - offset(madeMs)
+}
 
-/** The hours [times] as the clocks in [zone] show them. A forecast is told on one clock throughout, so once the clocks have changed its own hours are off. */
-fun onTheClocks(times: List<String>, utcOffsetSec: Int, zone: String): List<String> {
-    val shift = hourEpochs(times, utcOffsetSec).map { at -> if (at == null) 0 else offsetAt(zone, utcOffsetSec, at * 1000) - utcOffsetSec }
+/** The hours [times] of a forecast made at [madeMs] as the clocks in [zone] show them. A forecast is told on one clock throughout, so once the clocks have changed its own hours are off. */
+fun onTheClocks(times: List<String>, utcOffsetSec: Int, zone: String, madeMs: Long): List<String> {
+    val shift = hourEpochs(times, utcOffsetSec).map { at -> if (at == null) 0 else offsetAt(zone, utcOffsetSec, madeMs, at * 1000) - utcOffsetSec }
     return if (shift.all { it == 0 }) times
     else times.mapIndexed { i, t -> if (shift[i] == 0) t else LocalDateTime.parse(t).plusSeconds(shift[i].toLong()).format(MINUTE_FMT) }
 }

@@ -138,24 +138,27 @@ class FreshTest {
         val vm = vm(grid = { pts -> asks++; if (down) throw java.net.SocketException("Connection reset"); pts.map { NodeSeries(hour, List(40) { 10.0 }, List(40) { 200.0 }, t) } })
         vm.loadWindGrid(-38.05, 144.95, -37.95, 145.05); idle()
         assertEquals("The wind layer did not load: the connection broke off. Kite tries again by itself.", vm.windLayerStatus)
-        val first = asks
+        val first = asks; val key = vm.refreshKey
         down = false; t += 60_000; vm.tick(); idle()
+        assertEquals("the map asks, for the part it then shows, and not the clock for where it was", first, asks)
+        assertTrue(vm.refreshKey != key)
+        vm.loadWindGrid(-38.05, 144.95, -37.95, 145.05); idle()
         assertTrue(asks > first)
         assertEquals(null, vm.windLayerStatus)
         assertEquals(10.0, vm.probe(-38.0, 145.0)!!.speedKn, 0.01)
-        val second = asks
+        val loaded = vm.refreshKey
         t += 60_000; vm.tick(); idle()
-        assertEquals("once it is there it is not asked for each minute", second, asks)
+        assertEquals("once it is there it is not asked for each minute", loaded, vm.refreshKey)
     }
 
     @Test fun `a service that says no is not asked again each minute`() {
         var asks = 0
         val vm = vm(grid = { asks++; error("Open-Meteo: Hourly API request limit exceeded.") })
         vm.loadWindGrid(-38.05, 144.95, -37.95, 145.05); idle()
-        assertEquals("The wind layer did not load: Open-Meteo: Hourly API request limit exceeded.", vm.windLayerStatus)
-        val first = asks
+        assertEquals("The wind layer did not load: Open-Meteo: Hourly API request limit exceeded. Kite tries again by itself.", vm.windLayerStatus)
+        val first = asks; val key = vm.refreshKey
         t += 60_000; vm.tick(); idle()
-        assertEquals(first, asks)
+        assertEquals(first, asks); assertEquals(key, vm.refreshKey)
     }
 
     @Test fun `waves that failed to load are asked for again`() {
