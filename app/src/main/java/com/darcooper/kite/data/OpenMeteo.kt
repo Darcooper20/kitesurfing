@@ -2,7 +2,9 @@ package com.darcooper.kite.data
 
 import com.darcooper.kite.domain.NodeSeries
 import com.darcooper.kite.domain.PastWind
+import com.darcooper.kite.domain.isThunder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -34,6 +36,9 @@ object OpenMeteo {
      */
     private const val ON_WATER = "&cell_selection=sea"
 
+    /** A point on land of about the place's height, what the service takes by itself. */
+    private const val ON_LAND = "&cell_selection=land"
+
     /** The point nearest to the place, land or water: for the map, and for a weather station, which may stand on either. */
     private const val AS_IT_LIES = "&cell_selection=nearest"
 
@@ -48,7 +53,34 @@ object OpenMeteo {
             "&hourly=sea_surface_temperature,sea_level_height_msl,wave_height" +
             "&timezone=auto&past_days=$PAST_DAYS&forecast_days=$MARINE_DAYS"
 
-    suspend fun fetchWind(lat: Double, lon: Double): Forecast = withContext(Dispatchers.IO) { parseForecast(httpGet(forecastUrl(lat, lon))) }
+    /**
+     * The weather over the land beside kite spots, asked for because of its thunderstorms. In warm
+     * weather they build over land, and a beach lies between the two points. From December 2025 to
+     * April 2026 one model had lightning now or within 2 hours in 204 daylight hours at the land
+     * points of Victoria's starter spots and in 108 at their water points, 78 of them the same.
+     */
+    fun stormUrl(points: List<Pair<Double, Double>>, days: Int, pastDays: Int = 0): String =
+        "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
+            "&longitude=" + points.joinToString(",") { it.second.toString() } +
+            "&hourly=weather_code&timezone=auto&past_days=$pastDays&forecast_days=$days" + ON_LAND
+
+    /** The weather of each hour of [times] over [water], but a thunderstorm when there is one over [land]. Not known where the land's is not. */
+    private fun withStorms(times: List<String>, water: List<Int?>, land: Map<String, Int?>): List<Int?> = times.mapIndexed { i, t ->
+        val w = water.getOrNull(i); val l = land[t]
+        if (isThunder(w)) w else if (l == null || isThunder(l)) l else w
+    }
+
+    private fun parseStorms(body: String): List<Map<String, Int?>> = places(body).map { o ->
+        val h = o["hourly"]!!.jsonObject
+        strings(h, "time").zip(doubles(h, "weather_code").map { it?.toInt() }).toMap()
+    }
+
+    /** The forecast of a kite spot. Without the thunderstorms over the land it counts as failed, since it could not say that it leaves them out. */
+    suspend fun fetchWind(lat: Double, lon: Double, get: (String) -> String = { httpGet(it) }): Forecast = withContext(Dispatchers.IO) {
+        val land = async { parseStorms(get(stormUrl(listOf(lat to lon), FORECAST_DAYS, PAST_DAYS))).single() }
+        val f = parseForecast(get(forecastUrl(lat, lon)))
+        f.copy(weatherCode = withStorms(f.times, f.weatherCode, land.await()))
+    }
 
     /** Water temperature, waves and sea level. Inland the answer is empty values, not an error. */
     suspend fun fetchSea(lat: Double, lon: Double): Marine = withContext(Dispatchers.IO) { parseMarine(httpGet(marineUrl(lat, lon))) }
@@ -66,12 +98,15 @@ object OpenMeteo {
         parseCurrent(httpGet(currentUrl(points)), System.currentTimeMillis())
     }
 
-    /** Open-Meteo returns one object for a single point and an array for several. */
-    fun parseCurrent(body: String, nowMs: Long): List<NowWind> {
+    /** The answer for each place, in the order asked. Open-Meteo returns one object for a single point and an array for several. */
+    private fun places(body: String): List<JsonObject> {
         val root = Json.parseToJsonElement(body)
         val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
-        return items.map { o ->
-            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+        return items.onEach { o -> o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") } }
+    }
+
+    fun parseCurrent(body: String, nowMs: Long): List<NowWind> {
+        return places(body).map { o ->
             val c = o["current"]?.jsonObject
             fun d(k: String) = c?.get(k)?.takeIf { it !is JsonNull }?.jsonPrimitive?.doubleOrNull
             NowWind(d("wind_speed_10m"), d("wind_gusts_10m"), d("wind_direction_10m"), nowMs,
@@ -90,10 +125,7 @@ object OpenMeteo {
     }
 
     fun parseGrid(body: String, nowMs: Long): List<NodeSeries> {
-        val root = Json.parseToJsonElement(body)
-        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
-        return items.map { o ->
-            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+        return places(body).map { o ->
             val hourly = o["hourly"]!!.jsonObject
             val first = strings(hourly, "time").firstOrNull() ?: error("Open-Meteo: empty grid response")
             val startHour = java.time.LocalDateTime.parse(first).toEpochSecond(java.time.ZoneOffset.UTC) / 3600
@@ -113,10 +145,7 @@ object OpenMeteo {
     }
 
     fun parseWaveGrid(body: String, nowMs: Long): List<com.darcooper.kite.domain.WaveSeries> {
-        val root = Json.parseToJsonElement(body)
-        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
-        return items.map { o ->
-            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+        return places(body).map { o ->
             val hourly = o["hourly"]!!.jsonObject
             val first = strings(hourly, "time").firstOrNull() ?: error("Open-Meteo: empty wave response")
             val startHour = java.time.LocalDateTime.parse(first).toEpochSecond(java.time.ZoneOffset.UTC) / 3600
@@ -168,16 +197,14 @@ object OpenMeteo {
             "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day,weather_code" +
             "&wind_speed_unit=kn&forecast_days=$days&timezone=auto" + ON_WATER
 
-    /** Hourly best-match outlook, each place in its own local time, in the order given. */
-    suspend fun fetchBrief(points: List<Pair<Double, Double>>, days: Int = 3): List<Brief> = withContext(Dispatchers.IO) {
-        parseBrief(httpGet(briefUrl(points, days), 30_000), System.currentTimeMillis())
+    /** Hourly best-match outlook, each place in its own local time, in the order given. As with [fetchWind], both answers are needed. */
+    suspend fun fetchBrief(points: List<Pair<Double, Double>>, days: Int = 3, get: (String) -> String = { httpGet(it, 30_000) }): List<Brief> = withContext(Dispatchers.IO) {
+        val land = async { parseStorms(get(stormUrl(points, days))) }
+        parseBrief(get(briefUrl(points, days)), System.currentTimeMillis()).zip(land.await()) { b, l -> b.copy(weatherCode = withStorms(b.times, b.weatherCode, l)) }
     }
 
     fun parseBrief(body: String, nowMs: Long): List<Brief> {
-        val root = Json.parseToJsonElement(body)
-        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
-        return items.map { o ->
-            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+        return places(body).map { o ->
             val h = o["hourly"]!!.jsonObject
             Brief(
                 times = strings(h, "time"),
@@ -268,10 +295,7 @@ object OpenMeteo {
     }
 
     fun parseSeaLevels(body: String): List<Map<String, Double>> {
-        val root = Json.parseToJsonElement(body)
-        val items = if (root is JsonArray) root.map { it.jsonObject } else listOf(root.jsonObject)
-        return items.map { o ->
-            o["reason"]?.let { error("Open-Meteo: ${it.jsonPrimitive.content}") }
+        return places(body).map { o ->
             val h = o["hourly"]!!.jsonObject
             val lv = doubles(h, "sea_level_height_msl")
             strings(h, "time").mapIndexedNotNull { i, t -> lv.getOrNull(i)?.let { t to it } }.toMap()

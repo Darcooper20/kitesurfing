@@ -6,10 +6,13 @@ import com.darcooper.kite.domain.WindowWind
 import com.darcooper.kite.domain.forecastRef
 import com.darcooper.kite.domain.overWater
 import com.darcooper.kite.domain.spotOffset
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 /**
  * The forecast of a kite spot is the one over the water. The service gives the one over the land
@@ -27,6 +30,43 @@ class OverWaterTest {
 
     @Test fun `the map and a weather station get the wind of the very place`() {
         listOf(OpenMeteo.gridUrl(at), OpenMeteo.checkUrl(-37.67, 144.83)).forEach { assertTrue(it, "&cell_selection=nearest" in it) }
+    }
+
+    private fun hourly(vararg codes: Int?, from: Int = 12, wind: Boolean = true): String {
+        val times = codes.indices.joinToString(",") { "\"2026-12-23T%02d:00\"".format(from + it) }
+        val said = codes.joinToString(",")
+        val twenty = codes.joinToString(",") { "20.0" }
+        val rest = if (!wind) "" else listOf("wind_speed_10m", "wind_gusts_10m", "wind_direction_10m", "is_day", "wind_speed_10m_best_match").joinToString("") { ",\"$it\":[$twenty]" } + ",\"weather_code_best_match\":[$said]"
+        return "{\"utc_offset_seconds\":39600,\"timezone\":\"Australia/Melbourne\",\"hourly\":{\"time\":[$times],\"weather_code\":[$said]$rest}}"
+    }
+
+    @Test fun `thunderstorms are asked for over the land beside the beach as well, for the same hours`() {
+        val page = OpenMeteo.stormUrl(at, OpenMeteo.FORECAST_DAYS, OpenMeteo.PAST_DAYS)
+        for (part in listOf("latitude=-37.88&longitude=144.81&hourly=weather_code&", "&timezone=auto&past_days=${OpenMeteo.PAST_DAYS}&forecast_days=${OpenMeteo.FORECAST_DAYS}", "&cell_selection=land")) assertTrue(page, part in page)
+        val outlook = OpenMeteo.stormUrl(at + (-38.0 to 145.0), 3)
+        for (part in listOf("latitude=-37.88,-38.0&longitude=144.81,145.0&", "&timezone=auto&past_days=0&forecast_days=3", "&cell_selection=land")) assertTrue(outlook, part in outlook)
+    }
+
+    @Test fun `a thunderstorm over the water or over the land is one`() = runBlocking {
+        // The land's answer begins an hour earlier: hours are matched by the clock, not by their place in the list.
+        val f = OpenMeteo.fetchWind(-37.88, 144.81) { if ("cell_selection=land" in it) hourly(95, 1, 96, 3, 61, from = 11, wind = false) else hourly(95, 2, 80, 61) }
+        assertEquals(listOf(95, 96, 80, 61), f.weatherCode)
+    }
+
+    @Test fun `so it is in the outlook for each of several places`() = runBlocking {
+        val b = OpenMeteo.fetchBrief(at + (-38.0 to 145.0), 3) { if ("cell_selection=land" in it) "[${hourly(1, 1, wind = false)},${hourly(1, 95, wind = false)}]" else "[${hourly(95, 2)},${hourly(3, 3)}]" }
+        assertEquals(listOf(listOf(95, 2), listOf(3, 95)), b.map { it.weatherCode })
+    }
+
+    @Test fun `hours the land's answer leaves out are not known, unless there is one over the water`() = runBlocking {
+        val f = OpenMeteo.fetchWind(-37.88, 144.81) { if ("cell_selection=land" in it) hourly(1, null, wind = false) else hourly(2, 3, 95, 3) }
+        assertEquals(listOf(2, null, 95, null), f.weatherCode)
+    }
+
+    @Test fun `without the land's answer there is no forecast, rather than one that keeps quiet about storms`() {
+        fun noLand(url: String) = if ("cell_selection=land" in url) throw IOException("timeout") else hourly(1, 1)
+        assertThrows(IOException::class.java) { runBlocking { OpenMeteo.fetchWind(-37.88, 144.81, ::noLand) } }
+        assertThrows(IOException::class.java) { runBlocking { OpenMeteo.fetchBrief(at, 3, ::noLand) } }
     }
 
     private val sea = WindowWind(kn = 16.8, gustKn = 22.4, dirDeg = 201.6, samples = 3, minKn = 15.2, maxKn = 18.1)
