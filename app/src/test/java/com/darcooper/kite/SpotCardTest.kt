@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
@@ -41,6 +42,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -102,6 +104,7 @@ class SpotCardTest {
     @Test fun `not for an hour ahead that is in the dark`() {
         card(wind(), hoursAhead = 8, forecast = wind(at = 0))
         assertEquals(0, count("Suits your"))
+        rule.onNodeWithText("It is dark.").assertIsDisplayed()
     }
 
     @Test fun `for an hour ahead that is light it is`() {
@@ -263,7 +266,9 @@ class SpotCardTest {
         vm.updateSettings(vm.settings.copy(minHours = 1))
         assertEquals(HourCall.GO, vm.mapHour(beach, wind(), 0).call)
         assertEquals("in the hour of the storm", HourCall.NO, vm.mapHour(beach, wind(), 3).call)
-        assertEquals("and once it is over", HourCall.GO, vm.mapHour(beach, wind(), 4).call)
+        assertEquals("and the one after it", HourCall.NO, vm.mapHour(beach, wind(), 4).call)
+        assertEquals("it may come late", HourCall.MAYBE, vm.mapHour(beach, wind(), 5).call)
+        assertEquals("and once it is well over", HourCall.GO, vm.mapHour(beach, wind(), 6).call)
     }
 
     @Test fun `each word has its colour`() {
@@ -302,6 +307,19 @@ class SpotCardTest {
         val slider = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).getBoundsInRoot()
         assertTrue("$slider", (slider.right - slider.left).value > 150f && slider.top >= 0.dp)
         rule.onNodeWithText("Forecast").getBoundsInRoot().let { b -> assertTrue("$b under $slider", b.top > slider.bottom && b.bottom <= 340.dp) }
+    }
+
+    /** With real letters: elsewhere here each counts as one pixel wide. */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE) fun `the hour is told in full on a narrow card`() {
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        Store(app.filesDir).saveNow(mapOf("s1" to wind()))
+        val vm = MainViewModel(app, currentFor = { throw IOException("offline") }, clock = { at(14) })
+        rule.setContent { Box(Modifier.size(320.dp, 300.dp)) { SpotPeek(vm, beach, {}, {}, {}, hoursAhead = 22, forecast = wind(at = 0)) } }
+        rule.waitForIdle()
+        val drawn = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        val label = "Forecast · Wed 12:00 there (+22 h)"
+        rule.onNodeWithText(label).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(drawn) }
+        assertEquals(label, label.take(drawn.single().run { getLineEnd(lineCount - 1) }))
     }
 
     @Test fun `where there is little room the text gives way, not the buttons`() {

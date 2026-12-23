@@ -131,6 +131,9 @@ private const val WORTH_SAYING_KN = 3.0
 /** Hours to be off the water before a forecast thunderstorm: it can easily come that much sooner. A judgement call. */
 const val STORM_CLEAR_H = 2
 
+/** Hours to stay off it after one: the advice is to wait half an hour after the last thunder, and a storm can come later than forecast. A judgement call too. */
+const val STORM_GONE_H = 1
+
 /** An hour counts as light when this many minutes of it are. */
 const val MIN_LIGHT_MIN = 30
 
@@ -175,14 +178,18 @@ fun firstHour(spot: Spot, b: Brief, nowMs: Long): Int {
     return if (i >= 0 && lightLeftMin(spot, b, i, nowMs) < MIN_LIGHT_MIN) i + 1 else i
 }
 
-/** The first hour with a thunderstorm forecast from [i] on, up to [STORM_CLEAR_H] hours later. */
-private fun stormSoon(b: Brief, i: Int): Int? = (i..i + STORM_CLEAR_H).firstOrNull { isThunder(b.weatherCode.getOrNull(it)) }
+/** The hour of the thunderstorm that rules out hour [i]: the first from [i] on, up to [STORM_CLEAR_H] hours later, or one up to [STORM_GONE_H] before. */
+private fun stormNear(b: Brief, i: Int): Int? = ((i..i + STORM_CLEAR_H) + (i - STORM_GONE_H until i)).firstOrNull { isThunder(b.weatherCode.getOrNull(it)) }
+
+/** What to say of [stormNear] for hour [i], which is [now] or a later one: "Thunderstorm forecast around 16:00." */
+private fun stormWords(i: Int, storm: Int, now: Boolean, clock: (Int) -> String): String =
+    "Thunderstorm forecast " + (if (storm == i && now) "now" else "around ${clock(storm)}") + if (storm < i) ", and it may come late." else "."
 
 private fun tideTooLow(spot: Spot, b: Brief, i: Int): Boolean = spot.minTideM != null && b.seaLevelM.getOrNull(i)?.let { it < spot.minTideM } == true
 
-/** [hourScore] of hour [i], and zero too when a thunderstorm is close behind it, most of it is dark, or the tide is known to be too low for the spot. */
+/** [hourScore] of hour [i], and zero too when a thunderstorm is close, most of it is dark, or the tide is known to be too low for the spot. */
 private fun scoreAt(spot: Spot, b: Brief, range: RideRange, i: Int): Int =
-    if (stormSoon(b, i) != null || lightMin(spot, b, i) < MIN_LIGHT_MIN || tideTooLow(spot, b, i)) 0
+    if (stormNear(b, i) != null || lightMin(spot, b, i) < MIN_LIGHT_MIN || tideTooLow(spot, b, i)) 0
     else hourScore(b.speedKn.getOrNull(i), b.gustKn.getOrNull(i), b.dirDeg.getOrNull(i), spot.seaBearing, b.weatherCode.getOrNull(i), range, spot.dirMask)
 
 /**
@@ -307,10 +314,9 @@ private fun kn(v: Double, unit: String) = knTo(v, unit).roundToInt()
 fun whyNotNow(spot: Spot, b: Brief, nowMs: Long, range: RideRange, unit: String): String? {
     val i = indexForEpoch(b.times, b.utcOffsetSec, nowMs)
     val light = if (i < 0) 60 else lightLeftMin(spot, b, i, nowMs)
-    if (light == 0) return "It is dark."
-    stormSoon(b, i)?.let { return if (it == i) "Thunderstorm forecast now." else "Thunderstorm forecast around ${clockOf(b.times[it])}." }
-    if (light < MIN_LIGHT_MIN && sunRisesIn(b, i)) return "The sun ${if (minutesGone(b, i, nowMs) < 60 - light) "rises" else "only rose"} at ${clockOf(b.times[i], 60 - light)}."
-    if (light < MIN_LIGHT_MIN) return "The sun sets at ${endOf(b.times[i], lightMin(spot, b, i))}."
+    if (light == 0) return DARK
+    stormNear(b, i)?.let { return stormWords(i, it, now = true) { n -> clockOf(b.times[n]) } }
+    if (light < MIN_LIGHT_MIN) return tooDark(spot, b, i, light, nowMs) { clockOf(b.times[i], it) }
     val speedKn = b.speedKn.getOrNull(i)
     val dirDeg = b.dirDeg.getOrNull(i)
     if (speedKn == null) return "No forecast for this hour."
@@ -334,6 +340,15 @@ private const val OFFSHORE_SHARE = 0.6
 /** One hour at a spot, as the map colours it. [MAYBE] is wind in your range that is marginal, does not last, or was not checked in full. */
 enum class HourCall { GO, MAYBE, NO, OFFSHORE }
 
+private const val DARK = "It is dark."
+
+/** What is wrong with the light of hour [i], of which only [light] minutes are light. [clock] tells the time so many minutes into it. */
+private fun tooDark(spot: Spot, b: Brief, i: Int, light: Int, nowMs: Long, clock: (Int) -> String): String = when {
+    light == 0 -> DARK
+    sunRisesIn(b, i) -> "The sun ${if (minutesGone(b, i, nowMs) < 60 - light) "rises" else "only rose"} at ${clock(60 - light)}."
+    else -> "The sun sets at ${clock(lightMin(spot, b, i))}."
+}
+
 /**
  * What the map says of one hour at a spot. [call] is null without a wind to judge. [note] is what to
  * know besides that wind, a [warning] when it rules the hour out. A kite may be named only where
@@ -346,7 +361,8 @@ data class MapHour(val call: HourCall?, val note: String? = null, val warning: B
  * the spot's own outlook [b] by the rules of [rideWindows], so that the map and the spot's page
  * agree. A go needs [minHours] rideable hours in a row: from now on, or for a later hour around it.
  * It also needs thunderstorms, the tide where the spot has a limit, and the beach direction to be
- * known, the outlook to be a recent one, and the hour to be no further ahead than the page looks.
+ * known, none of those in the [STORM_CLEAR_H] hours before, the outlook to be a recent one, and the
+ * hour to be no further ahead than the page looks.
  * Times are the spot's own, marked where the [phone] has others.
  */
 fun mapHour(
@@ -357,8 +373,8 @@ fun mapHour(
     val there = if (b == null || spotZone(offsetAt(b.zone, b.utcOffsetSec, atMs), atMs, phone) == phone) "" else " there"
     fun clock(n: Int, plusMin: Int = 0) = clockOf(b!!.shown[n], plusMin) + there
     // Said whatever the wind, even when it did not load.
-    val out = if (b == null || i < 0) null else stormSoon(b, i)
-        ?.let { "Thunderstorm forecast ${if (it == i && atMs <= nowMs) "now" else "around ${clock(it)}"}. Stay off the water." }
+    val out = if (b == null || i < 0) null else stormNear(b, i)
+        ?.let { stormWords(i, it, atMs <= nowMs) { n -> clock(n) } + " Stay off the water." }
         ?: "The tide is under this spot's limit.".takeIf { tideTooLow(spot, b, i) }
     val speedKn = w?.speedKn ?: return MapHour(null, out, out != null)
     // Red for wind that blows out to sea, unless the spot's own list says that direction works here.
@@ -370,7 +386,13 @@ fun mapHour(
         else -> lightMin(spot, b, i)
     }
     val score = if (light < MIN_LIGHT_MIN) 0 else hourScore(speedKn, w.gustKn, w.dirDeg, spot.seaBearing, b?.weatherCode?.getOrNull(i), range, spot.dirMask)
-    if (out != null || score == 0) return MapHour(HourCall.NO, out, out != null)
+    val dark = when {
+        light >= MIN_LIGHT_MIN -> null
+        b != null && i >= 0 -> tooDark(spot, b, i, light, nowMs) { clock(i, it) }
+        light == 0 -> DARK
+        else -> "Less than half an hour of daylight left."
+    }
+    if (out != null || score == 0) return MapHour(HourCall.NO, out ?: dark, out != null)
     if (b == null || i < 0) {
         val dusk = atMs <= nowMs && (light / 60.0).roundToInt() < minHours
         return MapHour(HourCall.MAYBE, (if (dusk) "Less than $minHours h of daylight left. " else "") + notChecked(true, spot.minTideM != null), peakKn = speedKn.takeIf { !dusk })
@@ -395,7 +417,9 @@ fun mapHour(
     val until = "Rideable ${if (short) "only " else ""}until ${clock(end, lightMin(spot, b, end))}" +
         (if (gone == null) "" else ", after a thunderstorm around ${clock(gone)}") +
         (if (coming == null) "" else if (gone == null) ", before a thunderstorm around ${clock(coming)}" else " and before one around ${clock(coming)}") + "."
-    val sure = !short && unchecked == null && old == null && far == null && spot.directionKnown && w.dirDeg != null
+    // One that should be over may come late.
+    val lately = (i - STORM_CLEAR_H until i).any { isThunder(b.weatherCode.getOrNull(it)) }
+    val sure = !short && !lately && unchecked == null && old == null && far == null && spot.directionKnown && w.dirDeg != null
     val peak = maxOf(speedKn, needed.drop(1).maxOfOrNull { b.speedKn[it]!! } ?: 0.0)
     return MapHour(if (score >= GO_SCORE && sure) HourCall.GO else HourCall.MAYBE, listOfNotNull(until, unchecked, old, far).joinToString(" "), peakKn = peak.takeIf { !short })
 }

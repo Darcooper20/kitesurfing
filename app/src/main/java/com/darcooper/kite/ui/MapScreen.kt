@@ -248,7 +248,8 @@ fun MapScreen(
     var style by remember { mutableStateOf<Style?>(null) }
     var granted by remember { mutableStateOf(hasLocationPermission(ctx)) }
     var newSpotAt by rememberSaveable { mutableStateOf<LatLng?>(null) }
-    var peekId by remember { mutableStateOf<String?>(null) }
+    // Kept while the phone is turned, and for the way back from the spot's page.
+    var peekId by rememberSaveable { mutableStateOf<String?>(null) }
     // True while a new spot is being placed under the crosshair.
     var adding by remember { mutableStateOf(false) }
     var layersOpen by remember { mutableStateOf(false) }
@@ -949,7 +950,7 @@ fun SpotPeek(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (future) {
                         Text(peekTimeLabel(hoursAhead, vm.nowMs, com.darcooper.kite.domain.spotZone(vm.utcOffsetOf(spot, at), at)), style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     }
                     Text(
                         if (w?.speedKn == null) (if (future) "No forecast here for this hour yet" else if (vm.nowFailed != null) "The current wind did not load." else "Loading wind…")

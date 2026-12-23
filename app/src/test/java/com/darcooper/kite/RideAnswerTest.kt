@@ -184,9 +184,17 @@ class RideAnswerTest {
 
     @Test fun `it does not say go while a storm is due within two hours`() {
         val a = answer(14, wind(13..19 to 19.0), stormAt(16))
-        assertEquals("Not now. Next: today, 17:00 to 20:00", a.headline)
-        assertTrue(a.detail, a.detail.startsWith("Thunderstorm forecast around 16:00. Then about 19 kn S, thunderstorm 1 h before."))
+        assertEquals("Not now. Next: today, 18:00 to 20:00", a.headline)
+        assertTrue(a.detail, a.detail.startsWith("Thunderstorm forecast around 16:00. Then about 19 kn S, thunderstorm 2 h before."))
         assertEquals("three hours off it may be ridden, and it says so", "Rideable now, until 15:00", answer(13, wind(13..19 to 19.0), stormAt(17)).headline)
+    }
+
+    /** Seen on an emulated phone: a green "Rideable now" two minutes after the hour of a forecast storm. */
+    @Test fun `nor just after one, for it may come late`() {
+        val a = answer(14, wind(13..19 to 19.0), stormAt(13), min = 2)
+        assertEquals("Not now. Next: today, 15:00 to 20:00", a.headline)
+        assertTrue(a.detail, a.detail.startsWith("Thunderstorm forecast around 13:00, and it may come late. Then about 19 kn S, thunderstorm 2 h before."))
+        assertEquals("an hour later", "Rideable now, until 20:00", answer(15, wind(13..19 to 19.0), stormAt(13), min = 2).headline)
     }
 
     @Test fun `a window ends two hours before a storm, and the note counts from its end`() {

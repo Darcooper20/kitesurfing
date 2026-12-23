@@ -183,7 +183,7 @@ class OnNowTest {
         // 14:00 local is hour 14 of the outlook.
         assertNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(14 to 95))))
         assertNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(16 to 96))))
-        assertNotNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(13 to 95))))
+        assertNotNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(12 to 95))))
         assertNotNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief()))
     }
 
@@ -209,6 +209,17 @@ class OnNowTest {
         assertTrue(line(tidal, b = tides { if (it < 15) 0.5 else 0.1 }).line.endsWith(", but the water falls below the spot's tide limit in about 1 h"))
         assertTrue("not known for the next hour", line(tidal, b = tides { if (it < 15) 0.5 else null }).line.endsWith(", tide not checked"))
         assertFalse("known for as long as it takes", line(tidal, b = tides { if (it < 16) 0.5 else null }).line.contains("tide"))
+    }
+
+    @Test fun aThunderstormForecastForTheLastHoursMayComeLate() {
+        assertNull("an hour ago", onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(13 to 95))))
+        assertTrue(line(b = brief(mapOf(13 to 95))).line, line(b = brief(mapOf(13 to 95))).line.endsWith(", but a thunderstorm was forecast for the last hour"))
+        val said = words(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(12 to 95)))!!).second
+        assertTrue(said, said.contains(" A thunderstorm was forecast around 12:00. It may come late. The sun sets at 20:4"))
+        assertTrue(line(b = brief(mapOf(12 to 95))).line.endsWith(", thunderstorm forecast 2 h ago"))
+        assertFalse(words(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(11 to 95)))!!).second.contains("thunderstorm"))
+        val both = words(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(12 to 95, 19 to 95)))!!).second
+        assertTrue(both, both.contains(" It may come late. A thunderstorm is forecast around 19:00: "))
     }
 
     @Test fun theAlertSaysWhatEndsTheDayBeforeTheSunset() {

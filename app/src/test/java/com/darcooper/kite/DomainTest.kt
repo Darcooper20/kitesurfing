@@ -1039,12 +1039,12 @@ class TideAndStormTest {
     }
 
     @org.junit.Test fun stormJustOutsideAWindowIsFlagged() {
-        val w = wins(emptyList(), null, listOf(1, 1, 1, 1, 2, 95, 1, 1))
-        org.junit.Assert.assertEquals("off the water two hours before it", listOf(0 to 2, 6 to 7), w.map { it.start to it.end })
+        val w = wins(emptyList(), null, listOf(1, 1, 1, 2, 95, 1, 1, 1))
+        org.junit.Assert.assertEquals("off the water two hours before it and one after", listOf(0 to 1, 6 to 7), w.map { it.start to it.end })
         org.junit.Assert.assertEquals("thunderstorm 2 h after", w[0].stormNote)
-        org.junit.Assert.assertEquals("thunderstorm 1 h before", w[1].stormNote)
+        org.junit.Assert.assertEquals("thunderstorm 2 h before", w[1].stormNote)
         org.junit.Assert.assertNull(wins(emptyList(), null)[0].stormNote)
-        org.junit.Assert.assertEquals("the one to come is not hidden by the one gone by", "thunderstorm 1 h before and 2 h after", wins(emptyList(), null, listOf(95, 1, 1, 1, 1, 1, 95, 1))[0].stormNote)
+        org.junit.Assert.assertEquals("the one to come is not hidden by the one gone by", "thunderstorm 2 h before and 2 h after", wins(emptyList(), null, listOf(95, 1, 1, 1, 1, 1, 95, 1))[0].stormNote)
     }
 
     @org.junit.Test fun seaLevelsByLocalTime() {

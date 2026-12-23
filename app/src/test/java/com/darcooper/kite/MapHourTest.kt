@@ -93,10 +93,27 @@ class MapHourTest {
     }
 
     @Test fun `a thunderstorm just gone is told, as on the page`() {
-        assertEquals(MapHour(HourCall.GO, "Rideable until 20:42, after a thunderstorm around 13:00.", peakKn = 20.0), say(outlook(codes = mapOf(13 to 95))))
+        assertEquals("Rideable until 20:42, after a thunderstorm around 12:00.", say(outlook(codes = mapOf(12 to 95))).note)
         assertEquals("Rideable until 20:42, after a thunderstorm around 14:00.", say(outlook(codes = mapOf(14 to 95)), ahead = 3).note)
         assertEquals("four hours ago", "Rideable until 20:42.", say(outlook(codes = mapOf(10 to 95))).note)
-        assertEquals("the one to come is told too", "Rideable until 15:00, after a thunderstorm around 11:00 and before one around 17:00.", say(outlook(codes = mapOf(11 to 95, 17 to 95)), hour = 12).note)
+        assertEquals("the one to come is told too", "Rideable until 15:00, after a thunderstorm around 10:00 and before one around 17:00.", say(outlook(codes = mapOf(10 to 95, 17 to 95)), hour = 12).note)
+    }
+
+    @Test fun `the hour after a forecast thunderstorm is closed too, and the next is no go yet, for it may come late`() {
+        val b = outlook(codes = mapOf(13 to 95))
+        assertEquals(MapHour(HourCall.NO, "Thunderstorm forecast around 13:00, and it may come late. Stay off the water.", warning = true), say(b))
+        assertEquals("15:00", MapHour(HourCall.MAYBE, "Rideable until 20:42, after a thunderstorm around 13:00.", peakKn = 20.0), say(b, ahead = 1))
+        assertEquals("16:00", HourCall.GO, say(b, ahead = 2).call)
+        assertEquals("the one to come is told before the one gone by", "Thunderstorm forecast around 16:00. Stay off the water.", say(outlook(codes = mapOf(13 to 95, 16 to 95))).note)
+    }
+
+    @Test fun `a no for want of light says so`() {
+        assertEquals("22:00", MapHour(HourCall.NO, "It is dark."), say(ahead = 8))
+        assertEquals("now", MapHour(HourCall.NO, "It is dark."), say(outlook(loaded = ms(22)), hour = 22))
+        assertEquals(MapHour(HourCall.NO, "The sun sets at 20:42."), say(outlook(loaded = ms(20)), hour = 20, minute = 20))
+        assertEquals("without the spot's own forecast", MapHour(HourCall.NO, "It is dark."), say(null, hour = 22))
+        assertEquals(MapHour(HourCall.NO, "Less than half an hour of daylight left."), say(null, hour = 20, minute = 20))
+        assertEquals("a storm goes first", "Thunderstorm forecast around 22:00. Stay off the water.", say(outlook(codes = mapOf(22 to 95)), ahead = 8).note)
     }
 
     @Test fun `more than five days ahead there is no go, for the page does not look that far`() {
@@ -241,6 +258,6 @@ class MapHourTest {
             }
             when (m.call) { HourCall.GO -> green++; HourCall.MAYBE -> amber++; else -> other++ }
         }
-        assertTrue("all kinds come up: $green green, $amber amber, $other other, $storms after a storm", green > 400 && amber > 400 && other > 400 && storms > 100)
+        assertTrue("all kinds come up: $green green, $amber amber, $other other, $storms after a storm", green > 400 && amber > 400 && other > 400 && storms > 50)
     }
 }

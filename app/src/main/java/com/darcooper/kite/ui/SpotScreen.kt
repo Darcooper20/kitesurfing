@@ -74,6 +74,7 @@ import com.darcooper.kite.domain.compassToDeg
 import com.darcooper.kite.domain.indexForEpoch
 import com.darcooper.kite.domain.AHEAD_H
 import com.darcooper.kite.domain.STORM_CLEAR_H
+import com.darcooper.kite.domain.STORM_GONE_H
 import com.darcooper.kite.domain.aheadWords
 import com.darcooper.kite.domain.clockChange
 import com.darcooper.kite.domain.dayLabel
@@ -667,7 +668,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
         }
         Text(
             (if (range.learned) "Range learned from your sessions. " else "Range from Settings until a kite has $MIN_FIT_SESSIONS sessions across 3 kn or more of wind. ") +
-                "Daylight only, none within $STORM_CLEAR_H h before a thunderstorm, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) 
+                "Daylight only, none within $STORM_CLEAR_H h before a thunderstorm or $STORM_GONE_H h after, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) 
                 else if (spot.minTideM != null) (if (data.seaFailed) ", tide not checked (the sea data did not load)" else ", tide not checked (no sea level forecast here)") else "") + when {
                     list != null -> ", wind from ${maskText(list)} only."
                     spot.seaBearing != null -> ", no wind blowing out to sea, and a low score for wind just off the land."
