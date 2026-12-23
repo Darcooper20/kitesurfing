@@ -38,6 +38,7 @@ import com.darcooper.kite.domain.OnNow
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.RideWindow
 import com.darcooper.kite.domain.announced
+import com.darcooper.kite.domain.announcedBefore
 import com.darcooper.kite.domain.dayLabel
 import com.darcooper.kite.domain.directionKnown
 import com.darcooper.kite.domain.firstHour
@@ -162,9 +163,9 @@ object Alerts {
     /**
      * Looks at the starred spots for wind that is on right now, going by the weather stations near
      * each, and returns what it found for every one of them. With [notify] (the background job)
-     * it announces a spot that is on, once per day or until a storm or the tide ends it, and skips
-     * spots already announced; without it (the button in Settings) it looks at every spot and
-     * announces nothing.
+     * it announces a spot that is on, once per day or until a storm or the tide ends it, then again
+     * once a forecast says that this is over, and skips spots already announced; without it (the
+     * button in Settings) it looks at every spot and announces nothing.
      *
      * Downloads are kept down, because this runs on mobile data all day: nothing is fetched for a
      * spot in the dark, the forecast for the rest comes in one request, and the stations are only
@@ -205,7 +206,12 @@ object Alerts {
                     NowVerdict(spot, null, "not checked: the forecast is under half of your lowest rideable wind", NowKind.SKIPPED)
                 } else {
                     runCatching { stations(spot) }.fold(
-                        { onNowVerdict(spot, it, range(spot), sessions, nowSec, brief, settings.speedUnit) },
+                        { readings ->
+                            val v = onNowVerdict(spot, readings, range(spot), sessions, nowSec, brief, settings.speedUnit)
+                            // Whether what ended the alert before is over, only a forecast can tell.
+                            val blind = v.on != null && (v.on.stormUnchecked || v.on.tideUnchecked)
+                            if (notify && blind && announcedBefore(spot, nowSec, sent)) NowVerdict(spot, null, "not checked: no forecast to tell whether it is on again", NowKind.FAILED) else v
+                        },
                         { e ->
                             if (e is kotlinx.coroutines.CancellationException) throw e
                             NowVerdict(spot, null, "not checked: the stations could not be read (${Net.words(e)})", NowKind.FAILED)

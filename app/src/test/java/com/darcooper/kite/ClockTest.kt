@@ -38,6 +38,16 @@ class ClockTest {
         assertNull("saved by an older version", clockChange("", 0, Long.MAX_VALUE / 4)); assertNull(clockChange("Nowhere/Land", 0, Long.MAX_VALUE / 4))
     }
 
+    @Test fun `a sea level known before fills the hours that have none, but not after the clocks have changed`() {
+        fun outlook(from: Int, offset: Int, vararg level: Double?) = com.darcooper.kite.data.Brief(List(3) { "2027-04-04T%02d:00".format(from + it) }, offset, List(3) { 20.0 }, List(3) { 24.0 }, List(3) { 200.0 }, List(3) { 1 }, List(3) { 1 }, seaLevelM = level.toList())
+        val before = outlook(1, 39_600, 0.1, 0.2, 0.3)
+        assertEquals(listOf(0.2, 0.3, null), outlook(2, 39_600).withSeaOf(before).seaLevelM)
+        assertEquals("its own first", listOf(0.9, 0.3, null), outlook(2, 39_600, 0.9, null, null).withSeaOf(before).seaLevelM)
+        assertEquals("03:00 is another moment by the new clocks", emptyList<Double?>(), outlook(2, 36_000).withSeaOf(before).seaLevelM)
+        assertEquals("nothing known", listOf(null, null, null), outlook(4, 39_600, null, null, null).withSeaOf(before).seaLevelM)
+        assertEquals(before, before.withSeaOf(null))
+    }
+
     @Test fun `an hour that starts on the half has a now too`() {
         val half = listOf("2026-12-22T13:30", "2026-12-22T14:30", "2026-12-22T15:30")
         fun at(utc: String) = indexForEpoch(half, 37_800, ms(utc))

@@ -160,6 +160,9 @@ fun announced(spot: Spot, nowSec: Long, sent: Set<String>): Boolean {
     return key in sent || sent.any { s -> s.startsWith("$key/") && s.substringAfterLast('/').toLong() > nowSec }
 }
 
+/** Whether a thunderstorm or the tide has ended an alert for [spot] today, when none stands any more. */
+fun announcedBefore(spot: Spot, nowSec: Long, sent: Set<String>): Boolean = sent.any { it.startsWith(onNowKey(spot, nowSec) + "/") }
+
 /**
  * Whether the stations are worth asking, which costs mobile data. They are not while the
  * forecast for this hour and the next [ON_NOW_LOOK_AHEAD_H] stays under half of the lowest

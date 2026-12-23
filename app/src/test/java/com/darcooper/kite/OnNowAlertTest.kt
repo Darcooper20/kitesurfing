@@ -151,10 +151,10 @@ class OnNowAlertTest {
         assertEquals(2, shown().size)
     }
 
-    /** The background check on 21 December at the time given on the beach's clock, with the outlook [b]. */
-    private fun checkAt(time: String, b: Brief): NowVerdict {
+    /** The background check on 21 December at the time given on the beach's clock, with the outlook [b], or none when it does not load. */
+    private fun checkAt(time: String, b: Brief?): NowVerdict {
         val ms = java.time.LocalDateTime.parse("2026-12-21T$time").toInstant(java.time.ZoneOffset.ofHours(11)).toEpochMilli()
-        return runBlocking { Alerts.checkNow(ctx, true, ms, briefs = { l -> briefCalls++; l.map { b } }, stations = { listOf(reading(ms)) }) }.single()
+        return runBlocking { Alerts.checkNow(ctx, true, ms, briefs = { l -> briefCalls++; l.map { b ?: throw IOException("no route to host") } }, stations = { listOf(reading(ms)) }) }.single()
     }
 
     /** The first alert leaves the screen when it is time to be off the water. The spot then used to stay silent until the next day. */
@@ -177,6 +177,24 @@ class OnNowAlertTest {
         assertNotNull(checkAt("09:00", b).on)
         assertEquals("not checked: already announced today", checkAt("11:55", b).line)
         assertTrue(checkAt("12:10", b).line, checkAt("12:10", b).line.endsWith("the water is below the spot's tide limit"))
+        assertNotNull(checkAt("15:10", b).on)
+    }
+
+    /** Without a forecast nobody knows whether that storm is over. An alert into it would have been the last of the day, too. */
+    @Test fun butNotWhileItCannotBeToldThatTheStormIsOver() {
+        val b = brief().copy(weatherCode = List(48) { if (it == 13) 95 else 1 })
+        checkAt("09:00", b)
+        val blind = checkAt("12:00", null)
+        assertNull(blind.on); assertEquals("asked for again in a moment", NowKind.FAILED, blind.kind)
+        assertEquals("nothing new on the screen", 2 * 3_600_000L, shown().single().timeoutAfter)
+        assertNotNull("the storm is over", checkAt("15:10", b).on)
+    }
+
+    @Test fun norWhetherTheWaterIsBack() {
+        store.saveUserSpots(listOf(beach.copy(minTideM = 0.0)))
+        val b = brief().copy(seaLevelM = List(48) { if (it in 12..14) -0.4 else 0.4 })
+        checkAt("09:00", b)
+        assertEquals("the wind loaded, the sea level did not", NowKind.FAILED, checkAt("12:10", brief()).kind)
         assertNotNull(checkAt("15:10", b).on)
     }
 

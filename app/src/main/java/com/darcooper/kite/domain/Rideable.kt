@@ -347,13 +347,13 @@ private const val DARK = "It is dark."
 
 /**
  * What is wrong with the light of hour [i], or null when enough of it is light. In the hour [nowMs]
- * is in only what is left counts, and nothing before the sun is up. [clock] tells the time so many
- * minutes into it.
+ * is in only what is left counts, and nothing before the sun is up. Without [nowMs] the hour is
+ * looked at as a whole, as one to come. [clock] tells the time so many minutes into it.
  */
-private fun tooDark(spot: Spot, b: Brief, i: Int, nowMs: Long, clock: (Int) -> String): String? {
+private fun tooDark(spot: Spot, b: Brief, i: Int, nowMs: Long?, clock: (Int) -> String): String? {
     val light = lightOf(spot, b, i)
-    val left = lightLeftMin(spot, b, i, nowMs)
-    val gone = minutesGone(b, i, nowMs)
+    val left = if (nowMs == null) light.min else lightLeftMin(spot, b, i, nowMs)
+    val gone = if (nowMs == null) -1 else minutesGone(b, i, nowMs)
     return when {
         left == 0 -> DARK
         light.from > 0 && (left < MIN_LIGHT_MIN || gone in 0 until light.from) -> "The sun ${if (gone < light.from) "rises" else "only rose"} at ${clock(light.from)}."
@@ -396,7 +396,8 @@ fun mapHour(
     // Without the spot's own forecast there is only the sun to go by.
     val sunMin = if (i >= 0) 60 else (daylightLeftSec(spot.lat, spot.lon, atMs / 1000) / 60).toInt()
     val dark = when {
-        b != null && i >= 0 -> tooDark(spot, b, i, nowMs) { clock(i, it) }
+        // Where clocks are half an hour off, a later moment can lie in the hour that has begun.
+        b != null && i >= 0 -> tooDark(spot, b, i, nowMs.takeIf { atMs <= it }) { clock(i, it) }
         sunMin == 0 -> DARK
         sunMin < MIN_LIGHT_MIN -> "Less than half an hour of daylight left."
         else -> null

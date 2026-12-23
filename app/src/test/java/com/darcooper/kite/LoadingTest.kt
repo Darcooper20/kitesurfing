@@ -413,6 +413,37 @@ class LoadingTest {
         assertEquals("the waves", 2, vm.asksAgainAfter(minute))
     }
 
+    /** With one word for both, the round each minute after a lost connection took the refusing service along: 31 times an hour instead of 14. */
+    @Test fun `a service that goes on refusing is left alone while another loses its connection`() {
+        var now = noon; var winds = 0; var waves = 0
+        val grid = com.darcooper.kite.domain.gridFor(-38.2, 144.8, -37.8, 145.2)!!
+        val vm = MainViewModel(app, currentFor = { winds++; error("Open-Meteo: Daily API request limit exceeded.") }, wavesFor = { waves++; throw IOException("no route to host") }, clock = { now })
+        vm.setWindGridForTest(grid, buildMap { for (iy in 0 until grid.ny) for (ix in 0 until grid.nx) put(grid.key(ix, iy), com.darcooper.kite.domain.NodeSeries(noon / 3_600_000, List(40) { 10.0 }, List(40) { 200.0 }, noon)) })
+        vm.washMode = com.darcooper.kite.domain.Wash.WAVE; quiet()
+        waves = 0
+        var key = -1L
+        repeat(31) {
+            vm.tick()
+            if (vm.refreshKey != key) { key = vm.refreshKey; vm.refreshNow(listOf(spot)); vm.loadWindGrid(-38.2, 144.8, -37.8, 145.2); quiet() }
+            now += 60_000
+        }
+        assertEquals("at 12:00, once more at 12:02, and then every five minutes until 12:30", 8, winds)
+        assertTrue("the other each minute: $waves", waves >= 31)
+    }
+
+    /** The wind for the map comes in several requests at once. Only the last one's failure counted. */
+    @Test fun `one refusal among several lost connections starts the pause`() {
+        for (refused in listOf(0, 1)) {
+            var asked = 0; var winds = 0
+            val vm = MainViewModel(app, gridOf = { if (asked++ == refused) error("Open-Meteo: Minutely API request limit exceeded.") else throw IOException("no route to host") }, currentFor = { winds++; throw IOException("no route to host") }, clock = { noon })
+            vm.loadWindGrid(-38.6, 144.4, -37.4, 145.6); quiet()
+            assertTrue("$asked", asked > 1)
+            assertTrue("$refused: ${vm.windLayerStatus}", vm.windLayerStatus.orEmpty().contains("limit exceeded"))
+            vm.refreshNow(listOf(spot)); quiet()
+            assertEquals("$refused", 0, winds)
+        }
+    }
+
     @Test fun `what was already on its way when a service said no does not end the pause`() {
         val late = CompletableDeferred<Unit>(); var asked = 0
         val vm = MainViewModel(app, currentFor = { l -> late.await(); l.map { NowWind(20.0, 24.0, 200.0, noon) } }, briefsFor = { _, _ -> asked++; error("Open-Meteo: Minutely API request limit exceeded.") }, clock = { noon })
@@ -448,8 +479,7 @@ class LoadingTest {
         assertEquals("while others still load", 25.0, vm.briefs["s1"]!!.speedKn[12]!!, 0.0)
         assertEquals("the sea is not in yet", emptyList<Double?>(), vm.briefs["s1"]!!.seaLevelM)
         sea.complete(marine()); quiet()
-        vm.loadBriefs(listOf(tidal)); quiet()
-        assertEquals("what comes in later is taken over too", 0.2, vm.briefs["s1"]!!.seaLevelM[12]!!, 0.0)
+        assertEquals("what comes in later is taken over too, at once", 0.2, vm.briefs["s1"]!!.seaLevelM[12]!!, 0.0)
         slow.complete(Unit); quiet()
         assertEquals(listOf("s2"), asked)
     }
@@ -462,10 +492,56 @@ class LoadingTest {
         val tidal = spot.copy(minTideM = 0.1)
         vm.loadConditions(tidal); quiet()
         vm.loadBriefs(listOf(tidal)); quiet()
-        assertEquals("not known for today", listOf(null), vm.briefs["s1"]!!.seaLevelM.distinct())
+        assertEquals("not known for today, which is no sea level to go by", emptyList<Double?>(), vm.briefs["s1"]!!.seaLevelM)
         sea.complete(marine()); quiet()
-        vm.loadBriefs(listOf(tidal)); quiet()
         assertEquals("known", 0.2, vm.briefs["s1"]!!.seaLevelM[12])
+    }
+
+    /** The page's wind is in before its sea data. That emptied the sea level the map had, and with it the word that the tide is too low. */
+    @Test fun `a tide already known stays when the page is opened`() {
+        val tidal = spot.copy(minTideM = 0.1)
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { sea.await() }, briefsFor = { l, days -> l.map { outlook(20.0, days).copy(seaLevelM = List(days * 24) { h -> h / 100.0 }) } }, clock = { noon })
+        vm.loadBriefs(listOf(tidal)); quiet()
+        vm.loadConditions(tidal); quiet()
+        vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("the page's wind", 25.0, vm.briefs["s1"]!!.speedKn[12])
+        assertEquals("with the tide of before", 0.12, vm.briefs["s1"]!!.seaLevelM[12]!!, 1e-9)
+        sea.completeExceptionally(IOException("timeout")); quiet()
+        vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("also when the page gets none", 0.12, vm.briefs["s1"]!!.seaLevelM[12]!!, 1e-9)
+    }
+
+    /** The sea level comes with a request of its own, which can fail when the wind's does not. */
+    @Test fun `nor does the map's own next download take it away`() {
+        var now = noon; var levels = List<Double?>(72) { 0.12 }; var asked = 0
+        val tidal = spot.copy(minTideM = 0.3)
+        val vm = MainViewModel(app, briefsFor = { l, days -> asked++; l.map { outlook(20.0 + asked, days).copy(seaLevelM = levels, fetchedAtMs = now) } }, clock = { now })
+        vm.loadBriefs(listOf(tidal)); quiet()
+        levels = emptyList(); now += 61 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("the new wind", 22.0, vm.briefs["s1"]!!.speedKn[0])
+        assertEquals("the tide of before", 0.12, vm.briefs["s1"]!!.seaLevelM[13])
+        levels = List(72) { 0.5 }; now += 61 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("until a new one is in", 0.5, vm.briefs["s1"]!!.seaLevelM[13])
+    }
+
+    /** Without a connection the page shows its last copy and says how old it is. The map and the list of spots would not, so they do without. */
+    @Test fun `an old forecast of the page is not taken over`() {
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(25.0), null, noon - 3 * 86_400_000L))
+        val vm = MainViewModel(app, windFor = { throw IOException("no route to host") }, briefsFor = { _, _ -> throw IOException("no route to host") }, clock = { noon })
+        vm.loadConditions(spot); quiet()
+        assertEquals("the page has it", 25.0, (vm.conditions["s1"] as LoadState.Ready).data.forecast.models.single().speedKn[12])
+        vm.loadBriefs(listOf(spot)); quiet()
+        assertNull(vm.briefs["s1"])
+    }
+
+    @Test fun `nor one from the future, after the phone's clock was set back`() {
+        var now = noon + 2 * 3_600_000; var asked = 0
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { marine() }, briefsFor = { l, days -> asked++; l.map { outlook(20.0, days).copy(fetchedAtMs = now) } }, clock = { now })
+        vm.loadConditions(spot); quiet()
+        now = noon
+        repeat(3) { vm.loadBriefs(listOf(spot)); quiet() }
+        assertEquals("the map loads its own, once", 1, asked)
+        assertEquals(20.12, vm.briefs["s1"]!!.speedKn[12]!!, 1e-9)
     }
 
     @Test fun `for now the map asks for the open spot and for those whose wind suits, at a later hour for all`() {
@@ -487,6 +563,20 @@ class LoadingTest {
         vm.badgesByRideable = false
         vm.loadMapBriefs(calm, seen, 3); quiet()
         assertEquals("their wind is that of their own forecast", listOf("out", "unknown"), asked.last())
+    }
+
+    /** They were asked for with the first refresh after sunrise, so the badges stood on "not checked" for up to five minutes. */
+    @Test fun `the forecasts for the morning are there when the sun rises`() {
+        // It does so at 05:54 at this beach.
+        var now = noon - (6 * 60 + 25) * 60_000; val asked = ArrayList<String>()
+        val beach = spot.copy(seaBearing = 200)
+        val vm = MainViewModel(app, currentFor = { l -> l.map { NowWind(20.0, 24.0, 200.0, now) } }, briefsFor = { l, days -> asked += l.map { it.id }; l.map { outlook(20.0, days) } }, clock = { now })
+        vm.badgesByRideable = true
+        vm.refreshNow(listOf(beach)); quiet()
+        vm.loadMapBriefs(null, listOf(beach), 0); quiet()
+        assertEquals("05:35: not in the night", emptyList<String>(), asked)
+        now += 15 * 60_000; vm.tick(); vm.loadMapBriefs(null, listOf(beach), 0); quiet()
+        assertEquals("05:50, the last refresh before", listOf("s1"), asked)
     }
 
     @Test fun `spots asked for while others load are loaded after them`() {

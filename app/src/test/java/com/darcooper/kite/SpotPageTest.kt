@@ -283,6 +283,15 @@ class SpotPageTest {
         assertEquals("in the list below too, with the reason", 1, count("tide not checked (the sea data did not load)"))
     }
 
+    /** The map had loaded the sea level by itself. It said that the tide is too low, and the page "Rideable now". */
+    @Test fun `without sea data of its own the page goes by the tide the map knows`() {
+        val vm = show(spot = beach.copy(minTideM = 0.5), sea = null, seaFailed = true)
+        vm.briefs["s1"] = com.darcooper.kite.data.Brief(times, zone.totalSeconds, List(240) { 20.0 }, List(240) { 24.0 }, List(240) { 225.0 }, List(240) { 1 }, List(240) { 1 }, now, List(240) { if (it < 24) 0.1 else 0.8 })
+        rule.waitForIdle()
+        assertEquals(0, count("Tide not checked")); assertEquals(0, count("Rideable now"))
+        rule.onNodeWithText("but the tide is under this spot's limit", substring = true).assertIsDisplayed()
+    }
+
     @Test fun `an empty cell in the table is explained, for the wind and for the rain`() {
         show(rain = List(240) { 0.0 })
         assertEquals(1, count("Empty wind cells are past that model's range. Rain under 20% or 0.1 mm is left empty."))

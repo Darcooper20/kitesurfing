@@ -29,24 +29,30 @@ class MapHourTest {
 
     /** The hours are those of three days from here on, Tue 22 Dec 2026 unless changed. At the made-up beach it is then light from 6 to 20 and the sun sets at 20:42. */
     private var day = LocalDateTime.of(2026, 12, 22, 0, 0)
-    private val lights = HashMap<LocalDateTime, List<Int>>()
-    private val light get() = lights.getOrPut(day) { List(72) { if (com.darcooper.kite.domain.sunIsUp(place().lat, place().lon, ms(it) / 1000)) 1 else 0 } }
-    private fun ms(hour: Int, minute: Int = 0) = day.plusHours(hour.toLong()).plusMinutes(minute.toLong()).toEpochSecond(ZoneOffset.ofHours(11)) * 1000
+    /** The beach is near Melbourne, or near Adelaide. There the clocks are half an hour off, and the slider goes by whole hours in Greenwich: it shows half past the hour. */
+    private var zone = melbourne
+    private val adelaide = ZoneId.of("Australia/Adelaide")
+    private fun there(s: Spot) = if (zone == adelaide) s.copy(lat = -34.84, lon = 138.47) else s
+    private val lights = HashMap<Pair<LocalDateTime, ZoneId>, List<Int>>()
+    private val light get() = lights.getOrPut(day to zone) { there(place()).let { s -> List(72) { if (com.darcooper.kite.domain.sunIsUp(s.lat, s.lon, ms(it) / 1000)) 1 else 0 } } }
+    private fun ms(hour: Int, minute: Int = 0) = day.plusHours(hour.toLong()).plusMinutes(minute.toLong()).toEpochSecond(zone.rules.getOffset(day)) * 1000
     private fun outlook(
         kn: List<Double?> = List(72) { 20.0 }, codes: Map<Int, Int?> = emptyMap(), level: (Int) -> Double? = { null }, dir: (Int) -> Double = { 200.0 }, loaded: Long = ms(14),
     ): Brief {
         val levels = List(72, level)
-        return hours(kn, dirDeg = List(72, dir), codes = List(72) { if (it in codes) codes[it] else 1 }, isDay = light, levelM = if (levels.all { it == null }) emptyList() else levels, from = day.toString()).copy(fetchedAtMs = loaded)
+        return hours(kn, dirDeg = List(72, dir), codes = List(72) { if (it in codes) codes[it] else 1 }, isDay = light, levelM = if (levels.all { it == null }) emptyList() else levels, from = day.toString()).copy(fetchedAtMs = loaded, utcOffsetSec = zone.rules.getOffset(day).totalSeconds)
     }
 
     /** The word on [spot] at 14:10, or [ahead] hours from then. The wind is the outlook's own unless given. */
     private fun say(
-        b: Brief? = outlook(), spot: Spot = place(200), ahead: Int = 0, hour: Int = 14, minute: Int = 10, min: Int = 2, w: NowWind? = null, phone: ZoneId = melbourne,
+        b: Brief? = outlook(), spot: Spot = there(place(200)), ahead: Int = 0, hour: Int = 14, minute: Int = 10, min: Int = 2, w: NowWind? = null, phone: ZoneId = zone,
     ): MapHour {
         val now = ms(hour, minute)
-        val at = if (ahead > 0) ms(hour + ahead) else now
-        return mapHour(spot, w ?: b?.let { wind(it, hour + ahead) } ?: NowWind(20.0, 24.0, 200.0, 0), b, range, at, now, min, phone)
+        val at = if (ahead > 0) (now / 3_600_000 + ahead) * 3_600_000 else now
+        return mapHour(spot, w ?: b?.let { wind(it, hourShown(hour, minute, ahead)) } ?: NowWind(20.0, 24.0, 200.0, 0), b, range, at, now, min, phone)
     }
+    /** The hour of the outlook that the moment [ahead] hours on lies in: near Adelaide that is one less before half past. */
+    private fun hourShown(hour: Int, minute: Int, ahead: Int) = hour + ahead - if (zone == adelaide && ahead > 0 && minute < 30) 1 else 0
     private fun wind(b: Brief, i: Int) = NowWind(b.speedKn[i], b.gustKn[i], b.dirDeg[i], 0)
 
     @Test fun `good for long enough and everything checked is a go, and it says until when`() {
@@ -157,6 +163,15 @@ class MapHourTest {
         assertEquals("the one after it", "Rideable until 20:39.", say(dawn, hour = 5, minute = 40, ahead = 2).note)
     }
 
+    /** At 07:05 near Adelaide the slider's next stop is 07:30: the hour that has begun, but not the present. */
+    @Test fun `a later moment in the hour that has begun does not go by the present darkness`() {
+        zone = adelaide; day = LocalDateTime.of(2026, 7, 22, 0, 0)
+        val b = outlook(loaded = ms(7))
+        assertEquals(MapHour(HourCall.NO, "The sun rises at 07:18."), say(b, hour = 7, minute = 5))
+        assertEquals("by half past it is up", MapHour(HourCall.GO, "Rideable from 07:18 until 17:00.", peakKn = 20.0), say(b, hour = 7, minute = 5, ahead = 1))
+        assertEquals("as it said before that hour began", MapHour(HourCall.GO, "Rideable from 07:18 until 17:00.", peakKn = 20.0), say(b, hour = 6, minute = 50, ahead = 1))
+    }
+
     @Test fun `dusk is too short as well`() {
         val b = outlook(loaded = ms(19))
         assertEquals(HourCall.GO, say(b, hour = 19).call)
@@ -228,38 +243,44 @@ class MapHourTest {
      */
     @Test fun `the map and the page agree`() {
         val r = java.util.Random(20261223)
-        var green = 0; var amber = 0; var other = 0; var storms = 0; var dawns = 0; var waits = 0
+        var green = 0; var amber = 0; var other = 0; var storms = 0; var dawns = 0; var waits = 0; var begun = 0
         // With the sun up at 05:55, 06:04, 06:25 and 06:37: 5, 56, 35 and 23 minutes of the hour it rises in are light.
         val days = listOf(LocalDateTime.of(2026, 12, 22, 0, 0), LocalDateTime.of(2027, 1, 5, 0, 0), LocalDateTime.of(2027, 1, 25, 0, 0), LocalDateTime.of(2027, 2, 5, 0, 0))
-        repeat(6_000) { n ->
-            day = days[r.nextInt(4)]
+        // Near Adelaide at 07:18, 06:49 and 05:58, and it sets at 17:28, 17:50 and 20:29.
+        val daysThere = listOf(LocalDateTime.of(2026, 7, 22, 0, 0), LocalDateTime.of(2026, 8, 22, 0, 0), LocalDateTime.of(2026, 12, 22, 0, 0))
+        repeat(9_000) { n ->
+            zone = if (r.nextInt(3) == 0) adelaide else melbourne
+            // Now and then the sun is about to rise near Adelaide, and the next stop of the slider is in the same hour.
+            val dawn = zone == adelaide && r.nextInt(5) == 0
+            day = if (dawn) daysThere[0] else if (zone == adelaide) daysThere[r.nextInt(3)] else days[r.nextInt(4)]
             val min = 1 + r.nextInt(4)
-            val spot = place(seaBearing = if (r.nextInt(6) > 0) 200 else null, minTideM = if (r.nextInt(3) == 0) 0.3 else null)
+            val spot = there(place(seaBearing = if (r.nextInt(6) > 0) 200 else null, minTideM = if (r.nextInt(3) == 0) 0.3 else null))
             val base = 12 + r.nextInt(12); val swing = r.nextInt(14); val phase = r.nextInt(24); val turn = r.nextInt(360); val veer = r.nextInt(8)
             val stormy = r.nextInt(3) == 0; val levels = r.nextInt(4) > 0
             val b = outlook(
                 List(72) { h -> base + swing * sin((h + phase) / 4.0) }, codes = List(72) { h -> h to when { stormy && r.nextInt(12) == 0 -> 95; r.nextInt(10) == 0 -> 80; else -> 1 } }.toMap(),
                 level = { h -> if (levels) 0.5 + 0.8 * sin((h + phase) / 2.0) else null }, dir = { h -> (200.0 + (if (n % 3 == 0) turn else 0) + veer * h) % 360 }, loaded = 0,
             )
-            val hour = if (r.nextInt(6) == 0) 6 else 4 + r.nextInt(20); val minute = r.nextInt(60)
+            val hour = if (dawn) 7 else if (r.nextInt(6) == 0) 6 else 4 + r.nextInt(20); val minute = r.nextInt(if (dawn) 18 else 60)
             val now = ms(hour, minute)
             val fresh = b.copy(fetchedAtMs = now - r.nextInt(3_600) * 1000L)
             // Now, at any later hour, or at sunrise tomorrow.
-            val ahead = if (r.nextBoolean()) 0 else if (r.nextInt(4) == 0) 30 - hour else 1 + r.nextInt(47 - hour)
+            val ahead = if (dawn) 1 else if (r.nextBoolean()) 0 else if (r.nextInt(4) == 0) 30 - hour else 1 + r.nextInt(47 - hour)
+            val shown = hourShown(hour, minute, ahead)
             val windows = rideWindows(spot, fresh, range, firstHour(spot, fresh, now), minHours = min, nowMs = now)
             var peak = 0.0
             val page = rideAnswer(spot, fresh, now, windows, range, "kn", min) { _, strongest -> peak = strongest; null }
-            val window = if (ahead == 0) windows.firstOrNull().takeIf { page.state == RideState.NOW } else windows.firstOrNull { hour + ahead in it.start..it.end }
+            val window = if (ahead == 0) windows.firstOrNull().takeIf { page.state == RideState.NOW } else windows.firstOrNull { shown in it.start..it.end }
             val go = window != null
             val m = say(fresh, spot, ahead, hour, minute, min)
-            val case = "case $n: $day, $min h from ${hour + ahead}:00 (now $hour:$minute), $m, ${fresh.speedKn.subList(hour, hour + 6)}"
+            val case = "case $n: $zone $day, $min h from hour $shown (now $hour:$minute, $ahead on), $m, ${fresh.speedKn.subList(hour, hour + 6)}"
             assertEquals(case, go, m.peakKn != null)
             assertEquals(case, go, m.call == HourCall.GO || m.call == HourCall.MAYBE && m.note?.startsWith("Rideable only") != true)
             if (window != null) {
                 val note = m.note!!
                 val opens = window.clock(fresh.times).take(5)
-                val from = if (ahead > 0 && hour + ahead == window.start && !opens.endsWith(":00")) "from $opens " else ""
-                if (from != "") dawns++
+                val from = if (ahead > 0 && shown == window.start && !opens.endsWith(":00")) "from $opens " else ""
+                if (from != "") { dawns++; if (shown == hour) begun++ }
                 assertTrue(case, note.startsWith("Rideable ${from}until ${window.endClock(fresh.times)}"))
                 assertEquals(case, window.stormBeforeH != null, "after a thunderstorm" in note)
                 assertEquals(case, window.stormAfterH != null, "before a thunderstorm" in note || "before one" in note)
@@ -273,7 +294,7 @@ class MapHourTest {
             if (ahead == 0 && page.detail.startsWith("The sun rises") && windows.firstOrNull()?.start == hour) waits++
             when (m.call) { HourCall.GO -> green++; HourCall.MAYBE -> amber++; else -> other++ }
         }
-        assertTrue("all kinds come up: $green green, $amber amber, $other other, $storms after a storm, $dawns from sunrise on, $waits just before it",
-            green > 400 && amber > 400 && other > 400 && storms > 50 && dawns > 20 && waits > 20)
+        assertTrue("all kinds come up: $green green, $amber amber, $other other, $storms after a storm, $dawns from sunrise on, $begun of them in that very hour, $waits just before it",
+            green > 400 && amber > 400 && other > 400 && storms > 50 && dawns > 20 && waits > 20 && begun > 10)
     }
 }

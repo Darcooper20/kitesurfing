@@ -102,14 +102,12 @@ class MainViewModel @JvmOverloads constructor(
     /** Changes every few minutes of [nowMs], and sooner when a download failed. Screens ask for their data again when it does; what is still fresh is not downloaded. */
     val refreshKey: Long get() = nowMs / REFRESH_MS + retries
     private var retries by androidx.compose.runtime.mutableLongStateOf(0L)
-    /** Something did not load and is worth asking for again before the next refresh. */
-    private var askAgain = false
 
     fun tick() {
         nowMs = clock()
         rebuildField()
-        // Not during a pause: nothing would be asked for. The screens ask, because only they know what is in view by now.
-        if (askAgain && windPause.why == null && wavePause.why == null) { askAgain = false; retries++ }
+        // The screens ask, because only they know what is in view by now. Both are looked at: one round will do for the two.
+        if (windPause.over() or wavePause.over()) retries++
         // It is saved in the background.
         readBackupPlace()
     }
@@ -347,18 +345,28 @@ class MainViewModel @JvmOverloads constructor(
     var rankStatus by mutableStateOf<String?>(null); private set
     private var briefLoading = false
     private var pendingBriefs: Pair<List<Spot>, Int>? = null
-    /** A service that refuses, such as for too many requests, is left alone for a while, however often the map is moved. */
+    /**
+     * A service that refuses, such as for too many requests, is left alone for a while, however often the map is moved:
+     * for a minute and, if it then refuses again, until everything is refreshed next. A lost connection is no refusal:
+     * it can be back in a moment. Each service has a pause of its own, so that one's trouble does not hold up or hurry the other.
+     */
     private inner class Pause {
         private var last: Pair<Long, String>? = null
+        private var twice = false
+        private var again = false
         /** Why it refused, while the pause lasts. */
-        val why: String? get() = last?.takeIf { (at, _) -> fresh(at, REFUSED_PAUSE_MS) }?.second
-        /** A lost connection is no refusal: it can be back in a moment. After a refusal it is worth asking once more when the pause is over, and no more often than usual if that is refused too. */
+        val why: String? get() = last?.takeIf { (at, _) -> fresh(at, REFUSED_PAUSE_MS) || twice && at / REFRESH_MS == clock() / REFRESH_MS }?.second
         fun failed(e: Throwable) {
-            val refused = e !is java.io.IOException
-            if (!refused || last == null) askAgain = true
-            if (refused) last = clock() to Net.words(e)
+            // Of the same round as the refusal before.
+            if (why != null) return
+            again = true
+            if (e is java.io.IOException) return
+            twice = last != null
+            last = clock() to Net.words(e)
         }
         fun worked() { if (why == null) last = null }
+        /** Whether it is time to ask this service again ahead of the next refresh. Says so once. */
+        fun over(): Boolean = (again && why == null).also { if (it) again = false }
     }
     private val windPause = Pause()
     private val wavePause = Pause()
@@ -378,20 +386,24 @@ class MainViewModel @JvmOverloads constructor(
     fun loadMapBriefs(open: Spot?, seen: List<Spot>, hoursAhead: Int) {
         val badges = when {
             hoursAhead > 0 -> seen
-            badgesByRideable -> seen.filter { com.darcooper.kite.domain.mapHour(it, windNow(it), null, rangeAt(it.id), nowMs, nowMs, 1).call == HourCall.MAYBE }
+            // Also where the sun is up by the next refresh, which would be the first to ask otherwise.
+            badgesByRideable -> seen.filter { s -> listOf(nowMs, nowMs + REFRESH_MS).any { com.darcooper.kite.domain.mapHour(s, windNow(s), null, rangeAt(s.id), it, it, 1).call == HourCall.MAYBE } }
             else -> emptyList()
         }
         loadBriefs(listOfNotNull(open) + badges, hoursAhead)
     }
 
-    /** Makes the forecast of the spot's page its outlook, unless the outlook is newer. With one forecast for both, page and map cannot say different things. */
+    /**
+     * Makes the forecast of the spot's page its outlook, unless the outlook is newer. With one forecast for both, page and map
+     * cannot say different things. Not one too old for an outlook: the page says how old it is, the map does not.
+     */
     private fun fromPage(spot: Spot) {
-        val page = (conditions[spot.id] as? LoadState.Ready)?.data ?: return
+        val page = (conditions[spot.id] as? LoadState.Ready)?.data?.takeIf { fresh(it.fetchedAtMs, BRIEF_CACHE_MS) } ?: return
         val best = page.forecast.models.firstOrNull { it.model == WindModel.BEST } ?: return
         val b = briefs[spot.id]
         if (b != null && b.fetchedAtMs > page.fetchedAtMs) return
         // The page's sea data comes in after its wind, so the same forecast can have more to say by now.
-        page.outlook(best).let { if (it != b) briefs[spot.id] = it }
+        page.outlook(best).withSeaOf(b).let { if (it != b) briefs[spot.id] = it }
     }
 
     /** Loads the outlook of the first of [wanted] that have none, an old one, or one without the sea level a tide limit needs, or that ends too soon for [hoursAhead] from now. */
@@ -415,7 +427,7 @@ class MainViewModel @JvmOverloads constructor(
         rankStatus = "Loading forecasts for ${need.size} spots…"
         viewModelScope.launch {
             runCatching { briefsFor(need, if (near) 3 else OpenMeteo.FORECAST_DAYS) }
-                .onSuccess { r -> need.zip(r).forEach { (s, b) -> if (!moved(s)) briefs[s.id] = b }; rankStatus = null; windPause.worked() }
+                .onSuccess { r -> need.zip(r).forEach { (s, b) -> if (!moved(s)) briefs[s.id] = b.withSeaOf(briefs[s.id]) }; rankStatus = null; windPause.worked() }
                 .onFailure { rankStatus = "Could not load forecasts: ${Net.words(it)}"; windPause.failed(it) }
             briefLoading = false
             pendingBriefs?.let { (w, h) -> pendingBriefs = null; loadBriefs(w, h) }
@@ -686,10 +698,10 @@ class MainViewModel @JvmOverloads constructor(
             var failure: Throwable? = null
             results.forEach { (chunk, r) ->
                 r.onSuccess { series -> chunk.zip(series).forEach { (m, n) -> gridNodes[m.first] = n } }
-                    .onFailure { failure = it }
+                    .onFailure { failure = it; windPause.failed(it) }
             }
             if (failure == null) { lastCompleteGrid = g; windPause.worked() }
-            windLayerStatus = failure?.let { windPause.failed(it); notLoaded(Net.words(it)) }
+            windLayerStatus = failure?.let { notLoaded(windPause.why ?: Net.words(it)) }
             gridVersion++
             rebuildField()
             gridLoading = false
@@ -826,6 +838,7 @@ class MainViewModel @JvmOverloads constructor(
         val now = conditions[spot.id] as? LoadState.Ready ?: return
         val data = if (marine != null) now.data.copy(marine = marine, seaFailed = false) else now.data
         conditions[spot.id] = now.copy(data = data, seaLoading = false)
+        fromPage(spot)
         if (marine != null) withContext(Dispatchers.IO) { runCatching { store.saveConditions(spot.id, data) } }
     }
 

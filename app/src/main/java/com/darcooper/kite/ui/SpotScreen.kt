@@ -291,8 +291,9 @@ private fun rides(vm: MainViewModel, spot: Spot, data: SpotConditions): Rides? {
     if (now < 0) return null
     val range = vm.rangeAt(spot.id); val kites = vm.kites; val sessions = vm.sessions; val unit = Units.speed; val minHours = vm.settings.minHours
     val nowMs = vm.nowMs
-    return remember(data, spot, model, nowMs, range, kites, sessions, unit, minHours) {
-        val b = data.outlook(model)
+    val before = vm.briefs[spot.id]
+    return remember(data, spot, model, nowMs, range, kites, sessions, unit, minHours, before) {
+        val b = data.outlook(model).withSeaOf(before)
         val wins = rideWindows(spot, b, range, firstHour(spot, b, nowMs), now + AHEAD_H, minHours, nowMs)
         Rides(now, model, b, range, wins, rideAnswer(spot, b, nowMs, wins, range, unit, minHours) { kn, peak ->
             kiteFor(kites, sessions, kn, peak, spot.id)?.name
