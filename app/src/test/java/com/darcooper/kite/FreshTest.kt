@@ -20,18 +20,17 @@ import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.Store
 import com.darcooper.kite.data.WindModel
 import com.darcooper.kite.domain.GridSpec
+import com.darcooper.kite.domain.HourCall
 import com.darcooper.kite.domain.NodeKey
 import com.darcooper.kite.domain.NodeSeries
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.Wash
 import com.darcooper.kite.domain.WaveSeries
 import com.darcooper.kite.domain.gridFor
+import com.darcooper.kite.domain.mapHour
 import com.darcooper.kite.ui.KeepTime
 import com.darcooper.kite.ui.MainViewModel
 import com.darcooper.kite.ui.SpotScreen
-import com.darcooper.kite.ui.TINT_GO
-import com.darcooper.kite.ui.TINT_NO
-import com.darcooper.kite.ui.rideTint
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -190,8 +189,9 @@ class FreshTest {
     @Test fun `a badge is not green in the dark`() {
         val w = NowWind(20.0, 24.0, 225.0, 0)
         val range = RideRange(15.0, 30.0, false)
-        assertEquals(TINT_GO, rideTint(w, spot, range, at(14, 0) / 1000))
-        assertEquals(TINT_NO, rideTint(w, spot, range, at(2, 0) / 1000))
+        fun call(h: Int) = mapHour(spot, w, null, range, at(h, 0), at(h, 0), 2).call
+        assertEquals("with nothing else known", HourCall.MAYBE, call(14))
+        assertEquals(HourCall.NO, call(2))
     }
 
     @Test fun `choices made on the map and the spot page are kept for next time`() {

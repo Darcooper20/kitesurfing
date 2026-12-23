@@ -1,25 +1,40 @@
 package com.darcooper.kite
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.Kite
 import com.darcooper.kite.data.NowWind
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.Store
+import com.darcooper.kite.domain.HourCall
 import com.darcooper.kite.ui.MainViewModel
-import com.darcooper.kite.domain.RideRange
+import com.darcooper.kite.ui.SliderAndCard
 import com.darcooper.kite.ui.SpotPeek
 import com.darcooper.kite.ui.TINT_DANGER
 import com.darcooper.kite.ui.TINT_GO
 import com.darcooper.kite.ui.TINT_MAYBE
 import com.darcooper.kite.ui.TINT_NO
+import com.darcooper.kite.ui.WindTimeBar
 import com.darcooper.kite.ui.rideTint
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -29,6 +44,7 @@ import org.robolectric.annotation.Config
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.TimeZone
 
 /** The card over the map, and the colour of the badges beside it. Both go by the rules of the spot's page. Numbers are made up. */
 @RunWith(RobolectricTestRunner::class)
@@ -39,7 +55,11 @@ class SpotCardTest {
     private val beach = Spot("s1", "Beach", -38.0, 145.0, seaBearing = 225)
     private fun at(h: Int, m: Int = 10) = LocalDate.of(2026, 12, 22).atTime(h, m).toInstant(ZoneOffset.ofHours(11)).toEpochMilli()
 
+    private val before = TimeZone.getDefault()
+    @After fun tearDown() = TimeZone.setDefault(before)
+
     @Before fun setUp() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Australia/Melbourne"))
         app.filesDir.listFiles()?.forEach { it.deleteRecursively() }
         Store(app.filesDir).run {
             saveUserSpots(listOf(beach)); saveKites(listOf(Kite("k9", "9 m", 9.0)))
@@ -99,9 +119,11 @@ class SpotCardTest {
         assertEquals(0, count("Read off the map"))
     }
 
-    /** The spot's own forecast from this midnight on, with the weather [codes] of some hours. */
-    private fun outlook(codes: Map<Int, Int> = emptyMap(), level: Double? = null) =
-        hours(List(72) { 20.0 }, codes = List(72) { codes[it] ?: 0 }, levelM = if (level == null) emptyList() else List(72) { level }, from = "2026-12-22T00:00")
+    /** The spot's own forecast from this midnight on, just loaded, with the weather [codes] of some hours. The sun sets at 20:43. */
+    private fun outlook(codes: Map<Int, Int?> = emptyMap(), level: Double? = null) = hours(
+        List(72) { 20.0 }, codes = List(72) { if (it in codes) codes[it] else 0 }, isDay = List(72) { if (it % 24 in 6..20) 1 else 0 },
+        levelM = if (level == null) emptyList() else List(72) { level }, from = "2026-12-22T00:00",
+    ).copy(fetchedAtMs = at(14, 0))
     private fun MainViewModel.outlook(vararg codes: Pair<Int, Int>, level: Double? = null) { briefs["s1"] = outlook(codes.toMap(), level) }
 
     @Test fun `a thunderstorm close behind is named, and no kite`() {
@@ -112,11 +134,25 @@ class SpotCardTest {
         assertEquals(0, count("Suits your") + count("not checked"))
     }
 
-    @Test fun `one further off is not, and neither is dry weather`() {
+    @Test fun `one further off ends the time there is, and that can be too short for a kite`() {
         val vm = card(wind())
         vm.outlook(17 to 95)
+        rule.onNodeWithText("Rideable only until 15:00, before a thunderstorm around 17:00.").assertIsDisplayed()
+        assertEquals(0, count("Suits your"))
+        vm.outlook()
+        rule.onNodeWithText("Rideable until 20:43.").assertIsDisplayed()
         rule.onNodeWithText("Suits your 9 m", substring = true).assertIsDisplayed()
-        assertEquals(0, count("Thunderstorm"))
+    }
+
+    @Test fun `a thunderstorm is told even when the wind did not load`() {
+        card(null).outlook(16 to 95)
+        rule.onNodeWithText("Thunderstorm forecast around 16:00. Stay off the water.").assertIsDisplayed()
+    }
+
+    @Test fun `on a phone with other clocks the times are marked`() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Lisbon"))
+        card(wind()).outlook(17 to 95)
+        rule.onNodeWithText("Rideable only until 15:00 there, before a thunderstorm around 17:00 there.").assertIsDisplayed()
     }
 
     @Test fun `for a later hour the storm is the one of that hour`() {
@@ -144,10 +180,30 @@ class SpotCardTest {
         assertEquals(0, count("The tide is under"))
     }
 
+    @Test fun `a tide limit that could not be checked is said`() {
+        val vm = card(wind(), spot = beach.copy(minTideM = 0.5))
+        rule.onNodeWithText("Thunderstorms and tide not checked.").assertIsDisplayed()
+        vm.outlook()
+        rule.onNodeWithText("Rideable until 20:43. Tide not checked.").assertIsDisplayed()
+        rule.onNodeWithText("Suits your 9 m", substring = true).assertIsDisplayed()
+        vm.outlook(level = 0.6)
+        assertEquals(0, count("not checked"))
+    }
+
+    @Test fun `without a beach direction it says that too, for nothing then tells whether the wind blows out to sea`() {
+        card(wind(), spot = beach.copy(seaBearing = null)).outlook()
+        rule.onNodeWithText("Beach direction not set · Suits your 9 m").assertIsDisplayed()
+    }
+
+    @Test fun `with a list of working directions it is known well enough`() {
+        card(wind(), spot = beach.copy(seaBearing = null, dirMask = 0xFFFF)).outlook()
+        assertEquals(0, count("not set"))
+    }
+
     @Test fun `an hour whose weather is missing is not called checked`() {
         val vm = card(wind())
-        vm.briefs["s1"] = hours(List(72) { 20.0 }, codes = List(72) { if (it == 15) null else 0 }, from = "2026-12-22T00:00")
-        rule.onNodeWithText("Thunderstorms not checked.").assertIsDisplayed()
+        vm.briefs["s1"] = outlook(mapOf(15 to null))
+        rule.onNodeWithText("Rideable until 20:43. Thunderstorms not checked.").assertIsDisplayed()
         rule.onNodeWithText("Suits your 9 m", substring = true).assertIsDisplayed()
     }
 
@@ -164,19 +220,47 @@ class SpotCardTest {
         rule.onNodeWithText("Suits your 9 m", substring = true).assertIsDisplayed()
     }
 
-    @Test fun `the badge has the colour of the spot's page`() {
-        val range = RideRange(15.0, 30.0, false)
-        fun tint(codes: Map<Int, Int>, hour: Int = 14, dir: Double = 225.0, level: Double? = null, spot: Spot = beach) = rideTint(wind(dir), spot, range, at(hour) / 1000, outlook(codes, level))
-        assertEquals(TINT_GO, tint(emptyMap()))
-        assertEquals("a storm in that hour", TINT_NO, tint(mapOf(14 to 95)))
-        assertEquals("two hours later", TINT_NO, tint(mapOf(16 to 95)))
-        assertEquals("three hours later", TINT_GO, tint(mapOf(17 to 95)))
-        assertEquals("the storm is over", TINT_GO, tint(mapOf(14 to 95), hour = 15))
-        assertEquals("wind out to sea stays the red warning", TINT_DANGER, tint(mapOf(14 to 95), dir = 45.0))
-        assertEquals("too little water", TINT_NO, tint(emptyMap(), level = 0.2, spot = beach.copy(minTideM = 0.5)))
-        assertEquals(TINT_GO, tint(emptyMap(), level = 0.6, spot = beach.copy(minTideM = 0.5)))
-        fun wet(code: Int) = rideTint(NowWind(18.0, 24.0, 180.0, 0), beach, range, at(14) / 1000, outlook(mapOf(14 to code)))
-        assertEquals("showers bring squalls", listOf(TINT_GO, TINT_MAYBE), listOf(wet(0), wet(80)))
+    @Test fun `the badge goes by the same word, for the hour shown and your shortest window`() {
+        val vm = card(wind()); vm.outlook(17 to 95)
+        assertEquals("two hours, as set to begin with", HourCall.MAYBE, vm.mapHour(beach, wind(), 0).call)
+        vm.updateSettings(vm.settings.copy(minHours = 1))
+        assertEquals(HourCall.GO, vm.mapHour(beach, wind(), 0).call)
+        assertEquals("in the hour of the storm", HourCall.NO, vm.mapHour(beach, wind(), 3).call)
+        assertEquals("and once it is over", HourCall.GO, vm.mapHour(beach, wind(), 4).call)
+    }
+
+    @Test fun `each word has its colour`() {
+        assertEquals(listOf(TINT_GO, TINT_MAYBE, TINT_NO, TINT_DANGER), HourCall.entries.map(::rideTint))
+        assertNull(rideTint(null))
+    }
+
+    /** The map's space on a phone 360 dp wide that is held sideways: the bars at the top and at the bottom take the rest. */
+    @Test @Config(qualifiers = "w800dp-h360dp-land-420dpi") fun `held sideways there is room for the slider and for the card with its buttons`() {
+        Store(app.filesDir).saveNow(mapOf("s1" to wind()))
+        val vm = MainViewModel(app, currentFor = { throw IOException("offline") }, clock = { at(14) })
+        vm.briefs["s1"] = outlook(mapOf(17 to 95))
+        rule.setContent {
+            Box(Modifier.size(800.dp, 232.dp)) {
+                SliderAndCard(Modifier.align(Alignment.BottomEnd), { WindTimeBar(3, {}, null, onPlay = {}, nowMs = at(14)) }) { SpotPeek(vm, beach, {}, {}, {}, hoursAhead = 1, forecast = wind(at = 0)) }
+            }
+        }
+        rule.waitForIdle()
+        val buttons = listOf("Forecast", "Log session").map { rule.onNodeWithText(it).getBoundsInRoot() }
+        val slider = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).getBoundsInRoot()
+        buttons.forEach { b -> assertTrue("$b", b.bottom <= 232.dp && b.height >= 16.dp) }
+        rule.onNodeWithText("Beach").assertIsDisplayed()
+        assertTrue("$slider beside $buttons", slider.right < buttons.minOf { it.left } && slider.right.value > 150f)
+        assertTrue("the slider is whole: $slider", slider.top >= 0.dp && slider.bottom <= 232.dp)
+    }
+
+    @Test fun `where there is little room the text gives way, not the buttons`() {
+        Store(app.filesDir).saveNow(mapOf("s1" to wind()))
+        val vm = MainViewModel(app, currentFor = { throw IOException("offline") }, clock = { at(14) })
+        vm.outlook(17 to 95)
+        rule.setContent { Box(Modifier.size(320.dp, 120.dp)) { SpotPeek(vm, beach, {}, {}, {}) } }
+        rule.waitForIdle()
+        for (t in listOf("Forecast", "Log session")) rule.onNodeWithText(t).getBoundsInRoot().let { b -> assertTrue("$t $b", b.bottom <= 120.dp && b.height >= 36.dp) }
+        rule.onNodeWithText("Rideable only until 15:00, before a thunderstorm around 17:00.").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun `this morning's wind is not the wind now`() {

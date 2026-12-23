@@ -15,3 +15,10 @@ fun hours(
     val start = java.time.LocalDateTime.parse(from)
     return Brief(List(speedKn.size) { start.plusHours(it.toLong()).toString() }, 11 * 3600, speedKn, speedKn.map { it?.times(1.2) }, dirDeg, isDay, codes, seaLevelM = levelM)
 }
+
+/** The map's word on [spot] on that Tuesday at 14:00, with the same wind before and after and nothing else against it. */
+fun steady(kn: Double?, dirDeg: Double?, spot: Spot, range: com.darcooper.kite.domain.RideRange): com.darcooper.kite.domain.HourCall? {
+    val now = java.time.Instant.parse("2026-12-22T03:00:00Z").toEpochMilli()
+    val b = hours(List(12) { kn }, dirDeg = List(12) { dirDeg }).copy(fetchedAtMs = now)
+    return com.darcooper.kite.domain.mapHour(spot, com.darcooper.kite.data.NowWind(kn, kn?.let { it + 4 }, dirDeg, now), b, range, now, now, minHours = 2).call
+}

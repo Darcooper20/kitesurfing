@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -25,9 +24,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.darcooper.kite.data.NowWind
+import com.darcooper.kite.domain.HourCall
 import com.darcooper.kite.domain.compass
+import com.darcooper.kite.domain.directionKnown
 import com.darcooper.kite.domain.kiteFor
-import com.darcooper.kite.domain.shoreRating
 import com.darcooper.kite.domain.stationKind
 import com.darcooper.kite.domain.stationSource
 import kotlin.math.roundToInt
@@ -175,32 +175,19 @@ private fun badgeId(w: NowWind?, tint: Int?): String {
     return "badge-$kn-${dir ?: "x"}-${Units.speed}-${tint ?: "w"}"
 }
 
-/** Badge colours when badges show suitability: go, marginal, no, and blowing out to sea. */
+/** Badge colours when badges show suitability: go, maybe, no, and blowing out to sea. */
 const val TINT_GO = 0xFF3DDC84.toInt()
 const val TINT_MAYBE = 0xFFF6C445.toInt()
 const val TINT_NO = 0xFF7A8690.toInt()
 const val TINT_DANGER = 0xFFE8453C.toInt()
 
-/**
- * Colour for a spot's badge from the rider's own wind range and the directions that work at the
- * spot. With [atSec] also from whether it is light there then, and with the spot's own [outlook]
- * from thunderstorms, rain and the spot's tide limit, by the rules of its page.
- */
-fun rideTint(w: NowWind?, spot: Spot, range: com.darcooper.kite.domain.RideRange, atSec: Long? = null, outlook: com.darcooper.kite.data.Brief? = null): Int? {
-    val kn = w?.speedKn ?: return null
-    // Red for wind that blows out to sea, unless the spot's own list says that direction works here.
-    val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution &&
-        com.darcooper.kite.domain.directionWorks(w.dirDeg, spot.seaBearing, spot.dirMask) != true
-    if (offshore && kn >= range.lowKn * 0.6) return TINT_DANGER
-    if (atSec != null && com.darcooper.kite.domain.besidesWind(spot, outlook, atSec * 1000, atSec * 1000)?.second == true) return TINT_NO
-    val isDay = atSec?.let { if (com.darcooper.kite.domain.daylightLeftSec(spot.lat, spot.lon, it) >= com.darcooper.kite.domain.MIN_LIGHT_MIN * 60) 1 else 0 }
-    val code = if (atSec == null) null else outlook?.run { weatherCode.getOrNull(com.darcooper.kite.domain.indexForEpoch(times, utcOffsetSec, atSec * 1000)) }
-    val score = com.darcooper.kite.domain.hourScore(kn, w.gustKn, w.dirDeg, spot.seaBearing, isDay, code, range, spot.dirMask)
-    return when {
-        score >= 70 -> TINT_GO
-        score > 0 -> TINT_MAYBE
-        else -> TINT_NO
-    }
+/** Colour of a spot's badge for the map's word on it. */
+fun rideTint(call: HourCall?): Int? = when (call) {
+    HourCall.GO -> TINT_GO
+    HourCall.MAYBE -> TINT_MAYBE
+    HourCall.NO -> TINT_NO
+    HourCall.OFFSHORE -> TINT_DANGER
+    null -> null
 }
 
 /** Builds the marker features and makes sure every badge image they use exists in the style. */
@@ -462,10 +449,8 @@ fun MapScreen(
         androidx.compose.runtime.derivedStateOf { badgeWinds(current, spots, if (later) vm::windAhead else null) }
     }
     val byRideable = vm.badgesByRideable
-    val shownSec = if (later) vm.windEpochHour * 3600 else vm.nowMs / 1000
-    val outlooks = vm.briefs.toMap()
-    LaunchedEffect(style, spots, nowSnapshot, outlooks, byRideable, vm.rideRange, vm.kites, vm.sessions, Units.speed, vm.refreshKey, hoursAhead) {
-        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(w, s, vm.rangeAt(s.id), shownSec, outlooks[s.id]) } else null
+    LaunchedEffect(style, spots, nowSnapshot, vm.briefs.toMap(), byRideable, vm.rideRange, vm.kites, vm.sessions, vm.settings.minHours, Units.speed, vm.refreshKey, hoursAhead) {
+        val tint: ((Spot, NowWind?) -> Int?)? = if (byRideable) { s, w -> rideTint(vm.mapHour(s, w, if (later) hoursAhead else 0).call) } else null
         style?.getSourceAs<GeoJsonSource>(SRC)?.setGeoJson(toFeatures(ctx, style, spots, nowSnapshot, tint))
     }
     val stations = if (vm.stationsOn && !picking) vm.stations else emptyList()
@@ -527,10 +512,10 @@ fun MapScreen(
         vm.loadWindGrid(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
         vm.loadStations(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, m.cameraPosition.zoom)
     }
-    // The forecast of the spots themselves, for a later hour and for the thunderstorms: of the one whose card is open first.
-    LaunchedEffect(map, spots, idleTick, later, hoursAhead > 48, peekId, vm.refreshKey) {
+    // The spots' own forecasts. For now they depend on the current wind, so they are looked at again when that comes in.
+    LaunchedEffect(map, spots, idleTick, later, hoursAhead > 48, peekId, byRideable, vm.refreshKey, if (later) null else current) {
         val m = map ?: return@LaunchedEffect
-        if (!picking) vm.loadBriefs(spots.filter { it.id == peekId } + onScreen(spots, m.projection.visibleRegion.latLngBounds), if (later) hoursAhead else 0)
+        if (!picking) vm.loadMapBriefs(spots.firstOrNull { it.id == peekId }, onScreen(spots, m.projection.visibleRegion.latLngBounds), if (later) hoursAhead else 0)
     }
     // Wind shadow follows the map, the wind layer's hour and any direction set by hand.
     LaunchedEffect(map, idleTick, vm.shadowOn, vm.shadowManualDir, vm.windField) {
@@ -673,10 +658,7 @@ fun MapScreen(
                 far = remember(map, idleTick) { map?.cameraPosition?.target?.let { farFromPhone(it.longitude, vm.nowMs) } == true })
         }
         when {
-            // The slider stays above the card, so the card can be watched while the time is moved. With the
-            // phone held sideways the two keep to the right, clear of the legend.
-            peek != null -> Column(Modifier.align(Alignment.BottomEnd).padding(12.dp).widthIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                timeBar()
+            peek != null -> SliderAndCard(Modifier.align(Alignment.BottomEnd).padding(12.dp), timeBar) {
                 SpotPeek(
                     vm, peek,
                     onOpen = { openSpot(peek.id) },
@@ -913,6 +895,24 @@ fun BearingOverlay(
     }
 }
 
+/**
+ * The time slider and the open card over the map, together, so that the card can be watched while
+ * the time is moved: the slider above the card or, with the phone held sideways, beside it, where
+ * there is no room for one above the other.
+ */
+@Composable
+fun SliderAndCard(modifier: Modifier = Modifier, slider: @Composable () -> Unit, card: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomEnd) {
+        if (maxWidth > maxHeight) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
+            Box(Modifier.weight(1f)) { slider() }
+            Box(Modifier.weight(1f)) { card() }
+        } else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            slider()
+            card()
+        }
+    }
+}
+
 /** Summary card shown over the map when a spot is tapped. */
 @Composable
 fun SpotPeek(
@@ -928,9 +928,9 @@ fun SpotPeek(
 ) {
     val future = hoursAhead > 0
     val w = if (future) forecast else vm.windNow(spot)
-    // A later hour is a full one, as it is for the wind.
-    val at = if (future) (vm.nowMs / 3_600_000 + hoursAhead) * 3_600_000 else vm.nowMs
-    val outlook = vm.briefs[spot.id]
+    val at = vm.shownMs(hoursAhead)
+    // Not of use when a spot is only being chosen.
+    val say = if (chooseLabel == null) vm.mapHour(spot, w, hoursAhead) else null
     Surface(
         modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -939,10 +939,11 @@ fun SpotPeek(
         shadowElevation = 8.dp,
     ) {
         Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // The buttons keep their place where there is little room: then the text scrolls.
+            Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
                 WindBadge(w?.speedKn, w?.dirDeg, 56.dp)
                 Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     Text(spot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (future) {
@@ -958,17 +959,16 @@ fun SpotPeek(
                         Text("Read off the map's wind, which is coarse on a coast. The spot's own forecast is not loaded yet.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    // Not of use when a spot is only being chosen.
-                    if (w?.speedKn != null && chooseLabel == null) com.darcooper.kite.domain.besidesWind(spot, outlook, at, vm.nowMs)?.let { (line, out) ->
-                        Text(line, style = MaterialTheme.typography.bodySmall, color = if (out) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                    say?.note?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = if (say.warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     val rating = com.darcooper.kite.domain.dirNote(w?.dirDeg, spot.seaBearing, spot.dirMask)
                     val bits = listOfNotNull(
                         vm.distanceTo(spot)?.let(::fmtKm),
                         rating?.text,
+                        "Beach direction not set".takeIf { w?.speedKn != null && !spot.directionKnown },
                         // Not "take": which kite is right for a whole window is told on the spot's own page.
-                        w?.speedKn?.takeIf { rideTint(w, spot, vm.rangeAt(spot.id), at / 1000, outlook).let { it == TINT_GO || it == TINT_MAYBE } }
-                            ?.let { kiteFor(vm.kites, vm.sessions, it, spotId = spot.id) }?.let { "Suits your ${it.name}" },
+                        w?.speedKn?.takeIf { say?.kite == true }?.let { kiteFor(vm.kites, vm.sessions, it, spotId = spot.id) }?.let { "Suits your ${it.name}" },
                     )
                     if (bits.isNotEmpty()) {
                         Text(bits.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
@@ -1043,7 +1043,7 @@ fun RideLegend(modifier: Modifier = Modifier) {
     Surface(modifier, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
         contentColor = MaterialTheme.colorScheme.onSurface) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            listOf(TINT_GO to "Go", TINT_MAYBE to "Marginal", TINT_NO to "No", TINT_DANGER to "Offshore").forEach { (c, l) ->
+            listOf(TINT_GO to "Go", TINT_MAYBE to "Maybe", TINT_NO to "No", TINT_DANGER to "Offshore").forEach { (c, l) ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Canvas(Modifier.size(10.dp)) { drawCircle(androidx.compose.ui.graphics.Color(c)) }
                     Text(l, style = MaterialTheme.typography.labelSmall)
@@ -1144,7 +1144,7 @@ fun LayersPanel(
             fun row(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) = SwitchRow(title, sub, on, Modifier.padding(end = 8.dp), set)
             row("Rain radar", "Measured rain from the last few minutes, where radar exists. Not a forecast. Needs signal.", vm.radarOn) { vm.radarOn = it }
             row("Satellite", "Aerial imagery instead of the street map. Needs signal.", vm.satelliteOn) { vm.satelliteOn = it }
-            row("Rideable badges", "Green, amber or grey for your wind range. Grey also in the dark, before a thunderstorm and when the tide is too low. Red when it blows out to sea.", vm.badgesByRideable) { vm.badgesByRideable = it }
+            row("Rideable badges", "Green for wind in your range that lasts ${vm.settings.minHours} h or more, with thunderstorms, tide and beach direction checked. Amber when it is marginal, too short or not all checked. Grey for no, also in the dark and before a thunderstorm. Red when it blows out to sea.", vm.badgesByRideable) { vm.badgesByRideable = it }
             row("Weather stations", "Measured wind at airports and coastal stations, as square badges." +
                 (vm.mapStationsFailed?.let { " They did not load here: ${it.trimEnd('.')}." } ?: ""), vm.stationsOn) { vm.stationsOn = it; onRedraw() }
             row("Wind shadow", "Water sheltered by high ground upwind. Experimental.", vm.shadowOn) { vm.shadowOn = it }

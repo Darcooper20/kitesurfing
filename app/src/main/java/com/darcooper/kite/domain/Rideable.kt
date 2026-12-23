@@ -2,6 +2,7 @@ package com.darcooper.kite.domain
 
 import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Kite
+import com.darcooper.kite.data.NowWind
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Settings
 import com.darcooper.kite.data.Spot
@@ -305,20 +306,80 @@ fun whyNotNow(spot: Spot, b: Brief, nowMs: Long, range: RideRange, unit: String)
     return null
 }
 
+/** A forecast older than this says so, and is not good enough for a green light on the map. */
+const val OLD_FORECAST_MS = 2 * 3_600_000L
+
+/** Wind out to sea is a warning from this share of the lowest rideable wind on. Below it the hour is only a no. */
+private const val OFFSHORE_SHARE = 0.6
+
+/** One hour at a spot, as the map colours it. [MAYBE] is wind in your range that is marginal, does not last, or was not checked in full. */
+enum class HourCall { GO, MAYBE, NO, OFFSHORE }
+
 /**
- * What the map has to say about a spot at [atMs] besides its wind, going by the spot's own
- * forecast [b] and the rules of [rideWindows]: the line to show, and whether it rules the hour out
- * whatever the wind. Null when there is nothing to say.
+ * What the map says of one hour at a spot. [call] is null without a wind to judge. [note] is what to
+ * know besides that wind, a [warning] when it rules the hour out. A [kite] may be named for the wind
+ * when nothing known speaks against going.
  */
-fun besidesWind(spot: Spot, b: Brief?, atMs: Long, nowMs: Long): Pair<String, Boolean>? {
+data class MapHour(val call: HourCall?, val note: String? = null, val warning: Boolean = false, val kite: Boolean = false)
+
+/**
+ * What the map says of [spot] at [atMs], now or a later hour: the wind [w] shown there, set against
+ * the spot's own outlook [b] by the rules of [rideWindows], so that the map and the spot's page
+ * agree. A go needs [minHours] rideable hours in a row: from now on, or for a later hour around it.
+ * It also needs thunderstorms, the tide where the spot has a limit, and the beach direction to be
+ * known, and the outlook to be a recent one. Times are the spot's own, marked where the [phone] has others.
+ */
+fun mapHour(
+    spot: Spot, w: NowWind?, b: Brief?, range: RideRange, atMs: Long, nowMs: Long, minHours: Int,
+    phone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): MapHour {
     val i = b?.let { indexForEpoch(it.times, it.utcOffsetSec, atMs) } ?: -1
-    if (b == null || i < 0) return NO_STORM_CHECK to false
-    stormSoon(b, i)?.let { return "Thunderstorm forecast ${if (it == i && atMs <= nowMs) "now" else "around ${clockOf(b.times[it])}"}. Stay off the water." to true }
-    if (tideTooLow(spot, b, i)) return "The tide is under this spot's limit." to true
-    return if ((i..i + STORM_CLEAR_H).any { b.weatherCode.getOrNull(it) == null }) NO_STORM_CHECK to false else null
+    val there = if (b == null || spotZone(b.utcOffsetSec, atMs, phone) == phone) "" else " there"
+    // Said whatever the wind, even when it did not load.
+    val out = if (b == null || i < 0) null else stormSoon(b, i)
+        ?.let { "Thunderstorm forecast ${if (it == i && atMs <= nowMs) "now" else "around ${clockOf(b.times[it])}$there"}. Stay off the water." }
+        ?: "The tide is under this spot's limit.".takeIf { tideTooLow(spot, b, i) }
+    val speedKn = w?.speedKn ?: return MapHour(null, out, out != null)
+    // Red for wind that blows out to sea, unless the spot's own list says that direction works here.
+    val offshore = w.dirDeg != null && spot.seaBearing != null && shoreRating(w.dirDeg, spot.seaBearing).caution && directionWorks(w.dirDeg, spot.seaBearing, spot.dirMask) != true
+    if (offshore && speedKn >= range.lowKn * OFFSHORE_SHARE) return MapHour(HourCall.OFFSHORE, out, out != null)
+    val light = when {
+        b == null || i < 0 -> (daylightLeftSec(spot.lat, spot.lon, atMs / 1000) / 60).toInt()
+        atMs <= nowMs -> lightLeftMin(spot, b, i, nowMs)
+        else -> lightMin(spot, b, i)
+    }
+    val score = if (light < MIN_LIGHT_MIN) 0 else hourScore(speedKn, w.gustKn, w.dirDeg, spot.seaBearing, 1, b?.weatherCode?.getOrNull(i), range, spot.dirMask)
+    if (out != null || score == 0) return MapHour(HourCall.NO, out, out != null)
+    if (b == null || i < 0) return MapHour(HourCall.MAYBE, notChecked(true, spot.minTideM != null), kite = true)
+    // The run of rideable hours this one belongs to. What has gone by does not count.
+    var end = i
+    while (scoreAt(spot, b, range, end + 1) > 0) end++
+    var start = i
+    if (atMs > nowMs) {
+        val first = firstHour(spot, b, nowMs).coerceAtLeast(0)
+        while (start > first && scoreAt(spot, b, range, start - 1) > 0) start--
+    }
+    val short = end - start + 1 < minHours
+    val needed = i..minOf(end, i + minHours - 1)
+    val unchecked = notChecked((i..needed.last + STORM_CLEAR_H).any { b.weatherCode.getOrNull(it) == null }, spot.minTideM != null && needed.any { b.seaLevelM.getOrNull(it) == null })
+    val ageMs = nowMs - b.fetchedAtMs
+    val old = if (ageMs <= OLD_FORECAST_MS) null else "By a forecast loaded " + (if (ageMs < 48 * 3_600_000L) "${ageMs / 3_600_000} h" else "${ageMs / 86_400_000} days") + " ago."
+    val storm = (end + 1..end + 1 + STORM_NEAR_H).firstOrNull { isThunder(b.weatherCode.getOrNull(it)) }
+    val until = "Rideable ${if (short) "only " else ""}until ${endOf(b.times[end], lightMin(spot, b, end))}$there" +
+        (storm?.let { ", before a thunderstorm around ${clockOf(b.times[it])}$there" } ?: "") + "."
+    val sure = !short && unchecked == null && old == null && spot.directionKnown && w.dirDeg != null
+    return MapHour(if (score >= GO_SCORE && sure) HourCall.GO else HourCall.MAYBE, listOfNotNull(until, unchecked, old).joinToString(" "), kite = !short)
 }
 
-private const val NO_STORM_CHECK = "Thunderstorms not checked."
+/** An hour's score from which the map shows it green. */
+private const val GO_SCORE = 70
+
+private fun notChecked(storms: Boolean, tide: Boolean): String? = when {
+    storms && tide -> "Thunderstorms and tide not checked."
+    storms -> "Thunderstorms not checked."
+    tide -> "Tide not checked."
+    else -> null
+}
 
 /** How many hours from [now] on the outlook has wind for, up to [aheadH]. */
 fun hoursKnown(b: Brief, now: Int, aheadH: Int): Int = (aheadH downTo 1).firstOrNull { b.speedKn.getOrNull(now + it - 1) != null } ?: 0

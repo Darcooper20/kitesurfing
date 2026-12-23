@@ -173,7 +173,7 @@ fun SpotScreen(
                         )
                     }
                     val age = vm.nowMs - state.data.fetchedAtMs
-                    if (state.offline == "Refreshing…" && age > SAY_AGE_MS) Banner("This forecast was loaded ${fmtAge(age)}. A newer one is loading.")
+                    if (state.offline == "Refreshing…" && age > com.darcooper.kite.domain.OLD_FORECAST_MS) Banner("This forecast was loaded ${fmtAge(age)}. A newer one is loading.")
                     // From the answer down to the details: can I ride, what the wind does, when, with what, and only then how good the forecast is.
                     val rides = rides(vm, spot, state.data)
                     Hero(vm, spot, state, rides)
@@ -274,9 +274,6 @@ private fun SetUpNotice(spot: Spot, onMove: () -> Unit, onSetBearing: () -> Unit
         noDirection -> Banner("Set which way the beach faces to get onshore and offshore warnings.", action = "Set direction", onAction = onSetBearing)
     }
 }
-
-/** A forecast older than this says so while a newer one loads. */
-private const val SAY_AGE_MS = 2 * 3_600_000L
 
 /** Hours ahead that the answer at the top and the list of windows look at. */
 private const val AHEAD_H = 120

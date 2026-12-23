@@ -305,6 +305,82 @@ class LoadingTest {
         assertNull(vm.rankStatus)
     }
 
+    @Test fun `past the second day all there is is asked for at once, not when three days run out`() {
+        val asked = ArrayList<Int>()
+        val vm = MainViewModel(app, briefsFor = { l, days -> asked += days; l.map { outlook(20.0, days) } }, clock = { noon })
+        vm.loadBriefs(listOf(spot), 48); quiet()
+        vm.loadBriefs(listOf(spot), 49); quiet()
+        assertEquals("three days still reach 49 hours from noon, but nothing would ask again at 60", listOf(3, 14), asked)
+        vm.loadBriefs(listOf(spot), 60); vm.loadBriefs(listOf(spot), 312); vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals(listOf(3, 14), asked)
+    }
+
+    @Test fun `a sea level that did not come is asked for again, but one that is not there is not`() {
+        var now = noon; var asked = 0; var levels = emptyList<Double?>()
+        val tidal = spot.copy(minTideM = 0.3)
+        val vm = MainViewModel(app, briefsFor = { l, days -> asked++; l.map { outlook(20.0, days).copy(seaLevelM = levels, fetchedAtMs = now) } }, clock = { now })
+        vm.loadBriefs(listOf(tidal)); quiet()
+        now += 4 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("not at once", 1, asked)
+        levels = List(72) { null }
+        now += 2 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals(2, asked)
+        now += 50 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("inland there is none", 2, asked)
+        vm.loadBriefs(listOf(spot.copy(id = "s2"))); quiet(); levels = emptyList()
+        now += 6 * 60_000; vm.loadBriefs(listOf(spot.copy(id = "s2"))); quiet()
+        assertEquals("nor where there is no limit", 3, asked)
+    }
+
+    @Test fun `with a new tide limit the outlook is loaded anew, for it came without the sea level`() {
+        val vm = MainViewModel(app, briefsFor = { l, days -> l.map { outlook(20.0, days) } }, clock = { noon })
+        vm.saveSpot(spot); vm.loadBriefs(listOf(spot)); quiet()
+        vm.saveSpot(spot.copy(name = "Another name"))
+        assertEquals("a new name changes nothing", 72, vm.briefs["s1"]?.times?.size)
+        vm.saveSpot(spot.copy(minTideM = 0.3))
+        assertNull(vm.briefs["s1"])
+        vm.loadBriefs(listOf(spot.copy(minTideM = 0.3))); quiet()
+        vm.saveSpot(spot.copy(minTideM = 0.5))
+        assertEquals("another limit goes with the same sea level", 72, vm.briefs["s1"]?.times?.size)
+    }
+
+    @Test fun `a service that refuses is left alone for a minute, a lost connection is not`() {
+        var now = noon; var asked = 0
+        var failure: Exception = IllegalStateException("Open-Meteo: Daily API request limit exceeded. Please try again tomorrow.")
+        val vm = MainViewModel(app, briefsFor = { _, _ -> asked++; throw failure }, clock = { now })
+        vm.loadBriefs(listOf(spot)); quiet()
+        now += 50_000; vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("the map was moved", 1, asked)
+        assertTrue("${vm.rankStatus}", vm.rankStatus.orEmpty().contains("limit exceeded"))
+        vm.briefs["s2"] = outlook(20.0, 3); vm.loadBriefs(listOf(spot.copy(id = "s2"))); assertNull("nothing missing here", vm.rankStatus)
+        vm.loadBriefs(listOf(spot)); assertTrue("but there, and why is said again", vm.rankStatus.orEmpty().contains("limit exceeded"))
+        failure = IOException("no route to host")
+        now += 20_000; vm.loadBriefs(listOf(spot)); quiet()
+        now += 1_000; vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals(3, asked)
+    }
+
+    @Test fun `for now the map asks for the open spot and for those whose wind suits, at a later hour for all`() {
+        val asked = ArrayList<List<String>>()
+        fun beach(id: String, lat: Double) = Spot(id, id, lat, 145.0, seaBearing = 200)
+        val good = beach("good", -38.1); val calm = beach("calm", -38.2); val out = beach("out", -38.3); val unknown = beach("unknown", -38.4)
+        val winds = mapOf(-38.1 to NowWind(20.0, 24.0, 200.0, noon), -38.2 to NowWind(5.0, 7.0, 200.0, noon), -38.3 to NowWind(20.0, 24.0, 20.0, noon))
+        val vm = MainViewModel(app, currentFor = { l -> l.map { winds.getValue(it.first) } }, briefsFor = { l, days -> asked += l.map { it.id }; l.map { outlook(20.0, days) } }, clock = { noon })
+        vm.refreshNow(listOf(good, calm, out)); quiet()
+        val seen = listOf(calm, good, out, unknown)
+        vm.badgesByRideable = false
+        vm.loadMapBriefs(null, seen, 0); quiet()
+        assertEquals("the colours go by the wind alone", emptyList<List<String>>(), asked)
+        vm.badgesByRideable = true
+        vm.loadMapBriefs(null, seen, 0); quiet()
+        vm.loadMapBriefs(calm, seen, 0); quiet()
+        vm.loadMapBriefs(calm, seen, 0); quiet()
+        assertEquals(listOf(listOf("good"), listOf("calm")), asked)
+        vm.badgesByRideable = false
+        vm.loadMapBriefs(calm, seen, 3); quiet()
+        assertEquals("their wind is that of their own forecast", listOf("out", "unknown"), asked.last())
+    }
+
     @Test fun `spots asked for while others load are loaded after them`() {
         val slow = CompletableDeferred<Unit>(); val asked = ArrayList<List<String>>()
         val vm = MainViewModel(app, briefsFor = { l, days -> asked += l.map { it.id }; slow.await(); l.map { outlook(20.0, days) } }, clock = { noon })

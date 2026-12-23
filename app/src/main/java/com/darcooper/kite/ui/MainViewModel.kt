@@ -25,6 +25,8 @@ import com.darcooper.kite.domain.Wash
 import com.darcooper.kite.domain.WaveSeries
 import com.darcooper.kite.domain.buildScalar
 import com.darcooper.kite.domain.ElevationGrid
+import com.darcooper.kite.domain.HourCall
+import com.darcooper.kite.domain.MapHour
 import com.darcooper.kite.domain.PastWind
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.ShadowMask
@@ -341,24 +343,57 @@ class MainViewModel @JvmOverloads constructor(
     var rankStatus by mutableStateOf<String?>(null); private set
     private var briefLoading = false
     private var pendingBriefs: Pair<List<Spot>, Int>? = null
+    /** When the service last refused, such as for too many requests, and the words for it. It is then left alone for a while, however often the map is moved. */
+    private var briefsRefused: Pair<Long, String>? = null
 
-    /** Loads the outlook of the first of [wanted] that have none, or an old one, or one that ends before [hoursAhead] from now. */
+    /** The moment the map shows with its slider at [hoursAhead]. A later hour is a full one, as it is for the wind. */
+    fun shownMs(hoursAhead: Int): Long = if (hoursAhead > 0) (nowMs / 3_600_000 + hoursAhead) * 3_600_000 else nowMs
+
+    /** What the map says of [spot] with its slider at [hoursAhead], where it shows the wind [w] there. The badge and the card both go by it. */
+    fun mapHour(spot: Spot, w: NowWind?, hoursAhead: Int): MapHour =
+        com.darcooper.kite.domain.mapHour(spot, w, briefs[spot.id], rangeAt(spot.id), shownMs(hoursAhead), nowMs, settings.minHours)
+
+    /**
+     * Loads the outlooks the map needs with its slider at [hoursAhead]: for the spot of the [open]
+     * card first, then for the badges of the spots [seen]. At a later hour all of those show their own
+     * forecast. For now only a colour can need it, and only where the wind suits: elsewhere it changes nothing.
+     */
+    fun loadMapBriefs(open: Spot?, seen: List<Spot>, hoursAhead: Int) {
+        val badges = when {
+            hoursAhead > 0 -> seen
+            badgesByRideable -> seen.filter { com.darcooper.kite.domain.mapHour(it, windNow(it), null, rangeAt(it.id), nowMs, nowMs, 1).call == HourCall.MAYBE }
+            else -> emptyList()
+        }
+        loadBriefs(listOfNotNull(open) + badges, hoursAhead)
+    }
+
+    /** Loads the outlook of the first of [wanted] that have none, an old one, or one without the sea level a tide limit needs, or that ends too soon for [hoursAhead] from now. */
     fun loadBriefs(wanted: List<Spot>, hoursAhead: Int = 0) {
         // Not dropped: the map has moved on while the last request was running.
         if (briefLoading) { pendingBriefs = wanted to hoursAhead; return }
-        val until = clock() + hoursAhead * 3_600_000L
+        // Three days are today, tomorrow and the day after, wherever the spot is. Past two days all there is is
+        // loaded at once: three days reach a little further, but nothing would ask again when they run out.
+        val near = hoursAhead <= 48
+        val until = clock() + (if (near) hoursAhead else MAX_HOURS_AHEAD) * 3_600_000L
         val need = wanted.distinctBy { it.id }.filter { s ->
-            briefs[s.id].let { it == null || !fresh(it.fetchedAtMs, BRIEF_CACHE_MS) || indexForEpoch(it.times, it.utcOffsetSec, until) < 0 }
+            val b = briefs[s.id]
+            b == null || !fresh(b.fetchedAtMs, BRIEF_CACHE_MS) || indexForEpoch(b.times, b.utcOffsetSec, until) < 0 ||
+                s.minTideM != null && b.seaLevelM.isEmpty() && !fresh(b.fetchedAtMs, SEA_AGAIN_MS)
         }.take(OpenMeteo.MAX_BATCH)
         // What failed before was for spots that are not wanted now.
         if (need.isEmpty()) { rankStatus = null; return }
+        briefsRefused?.let { (at, words) -> if (fresh(at, REFUSED_PAUSE_MS)) { rankStatus = words; return } }
         briefLoading = true
         rankStatus = "Loading forecasts for ${need.size} spots…"
         viewModelScope.launch {
-            // Three days are today, tomorrow and the day after, wherever the spot is.
-            runCatching { briefsFor(need, if (hoursAhead <= 48) 3 else OpenMeteo.FORECAST_DAYS) }
+            runCatching { briefsFor(need, if (near) 3 else OpenMeteo.FORECAST_DAYS) }
                 .onSuccess { r -> need.zip(r).forEach { (s, b) -> if (!moved(s)) briefs[s.id] = b }; rankStatus = null }
-                .onFailure { rankStatus = "Could not load forecasts: ${Net.words(it)}" }
+                .onFailure {
+                    val words = "Could not load forecasts: ${Net.words(it)}"
+                    rankStatus = words
+                    // A lost connection can be back in a moment.
+                    if (it !is java.io.IOException) briefsRefused = clock() to words
+                }
             briefLoading = false
             pendingBriefs?.let { (w, h) -> pendingBriefs = null; loadBriefs(w, h) }
         }
@@ -771,6 +806,8 @@ class MainViewModel @JvmOverloads constructor(
 
     fun saveSpot(spot: Spot) {
         if (moved(spot)) forget(spot.id)
+        // The outlook at hand was loaded without the sea level.
+        if (spot.minTideM != null && spots.none { it.id == spot.id && it.minTideM != null }) briefs.remove(spot.id)
         userSpots = userSpots.filter { it.id != spot.id } + spot
         keep { store.saveUserSpots(userSpots) }
     }
@@ -1097,6 +1134,9 @@ class MainViewModel @JvmOverloads constructor(
         const val GRID_CHUNK = 10
         const val OBS_CACHE_MS = 10 * 60 * 1000L
         const val BRIEF_CACHE_MS = 60 * 60 * 1000L
+        /** A sea level that did not come with an outlook is asked for again after this time. */
+        const val SEA_AGAIN_MS = 5 * 60 * 1000L
+        const val REFUSED_PAUSE_MS = 60 * 1000L
         const val SHADOW_MIN_ZOOM = 10.5
     }
 }

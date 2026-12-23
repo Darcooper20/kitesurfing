@@ -672,13 +672,12 @@ class MapLayersTest {
         val range = com.darcooper.kite.domain.RideRange(15.0, 25.0, true)
         // Beach faces south (sea to the south): a southerly is onshore, a northerly blows out to sea.
         val spot = com.darcooper.kite.data.Spot("s", "S", -38.0, 145.0, seaBearing = 180)
-        fun now(kn: Double?, dir: Double?) = com.darcooper.kite.data.NowWind(kn, kn?.let { it + 4 }, dir, 0)
-        org.junit.Assert.assertNull(com.darcooper.kite.ui.rideTint(now(null, null), spot, range))
-        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_GO, com.darcooper.kite.ui.rideTint(now(20.0, 200.0), spot, range))
-        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_NO, com.darcooper.kite.ui.rideTint(now(5.0, 200.0), spot, range))
-        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_DANGER, com.darcooper.kite.ui.rideTint(now(20.0, 0.0), spot, range))
+        org.junit.Assert.assertNull(steady(null, null, spot, range))
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.HourCall.GO, steady(20.0, 200.0, spot, range))
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.HourCall.NO, steady(5.0, 200.0, spot, range))
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.HourCall.OFFSHORE, steady(20.0, 0.0, spot, range))
         // A dead-calm offshore breeze is just "no", not a warning.
-        org.junit.Assert.assertEquals(com.darcooper.kite.ui.TINT_NO, com.darcooper.kite.ui.rideTint(now(4.0, 0.0), spot, range))
+        org.junit.Assert.assertEquals(com.darcooper.kite.domain.HourCall.NO, steady(4.0, 0.0, spot, range))
     }
 
     @org.junit.Test fun markersTravelInBackups() {

@@ -4,6 +4,7 @@ import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.domain.ALL_SECTORS
 import com.darcooper.kite.domain.DirNote
+import com.darcooper.kite.domain.HourCall
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.dirNote
 import com.darcooper.kite.domain.directionWorks
@@ -155,11 +156,11 @@ class DirectionsTest {
 
     @Test fun theMapBadgeFollowsTheSpotsList() {
         val r = RideRange(15.0, 25.0, true)
-        fun now(kn: Double, dir: Double) = com.darcooper.kite.data.NowWind(kn, kn + 4, dir, 0)
-        assertEquals(com.darcooper.kite.ui.TINT_GO, com.darcooper.kite.ui.rideTint(now(20.0, 225.0), listed, r))
-        assertEquals("side-shore on this beach, but not on the list", com.darcooper.kite.ui.TINT_NO, com.darcooper.kite.ui.rideTint(now(20.0, 90.0), listed, r))
-        assertEquals("blows out to sea, but the list says it works: no red warning", com.darcooper.kite.ui.TINT_GO, com.darcooper.kite.ui.rideTint(now(20.0, 0.0), listed, r))
-        assertEquals("blows out to sea and is not on the list: still the red warning", com.darcooper.kite.ui.TINT_DANGER, com.darcooper.kite.ui.rideTint(now(20.0, 45.0), listed, r))
+        fun call(dir: Double) = steady(20.0, dir, listed, r)
+        assertEquals(HourCall.GO, call(225.0))
+        assertEquals("side-shore on this beach, but not on the list", HourCall.NO, call(90.0))
+        assertEquals("blows out to sea, but the list says it works: no red warning", HourCall.GO, call(0.0))
+        assertEquals("blows out to sea and is not on the list: still the red warning", HourCall.OFFSHORE, call(45.0))
     }
 
     /** A day of steady 20 kn in daylight from 06:00 to 20:00: south-west from 10:00 to 13:00, east otherwise. */

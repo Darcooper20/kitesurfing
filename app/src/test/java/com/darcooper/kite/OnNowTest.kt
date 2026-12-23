@@ -183,9 +183,20 @@ class OnNowTest {
         // 14:00 local is hour 14 of the outlook.
         assertNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(14 to 95))))
         assertNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(16 to 96))))
-        assertNotNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(17 to 95))))
         assertNotNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(13 to 95))))
         assertNotNull(onNow(beach, listOf(station()), range, emptyList(), afternoon, brief()))
+    }
+
+    @Test fun aThunderstormCutsTheDayShortAsTheSunsetDoes() {
+        // Off the water two hours before it, and as before the sunset 90 minutes are needed to get there, rig and ride.
+        assertNull("off by 15:00, an hour from now", onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(17 to 95))))
+        assertNotNull("off by 16:00", onNow(beach, listOf(station()), range, emptyList(), afternoon, brief(mapOf(18 to 95))))
+        val later = afternoon + 35 * 60
+        assertNull("85 minutes", onNow(beach, listOf(station(now = later)), range, emptyList(), later, brief(mapOf(18 to 95))))
+        assertEquals(
+            "not on: Pound Creek (Bureau of Meteorology station, 12 km away) read 20 kn SW, gusts 26, 10 min ago, but a thunderstorm is forecast in about 3 h",
+            line(b = brief(mapOf(17 to 95))).line,
+        )
     }
 
     @Test fun waterBelowTheSpotsTideLimitRulesItOut() {
@@ -256,8 +267,9 @@ class OnNowTest {
     }
 
     @Test fun theVerdictSaysWhenAStormOrTheTideStandsInTheWay() {
+        assertTrue(line(b = brief(mapOf(14 to 95))).line.endsWith(", but a thunderstorm is forecast now"))
         assertEquals(
-            "not on: Pound Creek (Bureau of Meteorology station, 12 km away) read 20 kn SW, gusts 26, 10 min ago, but a thunderstorm is forecast within 2 h",
+            "not on: Pound Creek (Bureau of Meteorology station, 12 km away) read 20 kn SW, gusts 26, 10 min ago, but a thunderstorm is forecast in about 1 h",
             line(b = brief(mapOf(15 to 95))).line,
         )
         assertEquals(
