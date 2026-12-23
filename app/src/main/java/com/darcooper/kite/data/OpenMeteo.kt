@@ -1,6 +1,7 @@
 package com.darcooper.kite.data
 
 import com.darcooper.kite.domain.NodeSeries
+import com.darcooper.kite.domain.PastWind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -25,11 +26,22 @@ object OpenMeteo {
     /** The marine API serves a shorter range, so tides, waves and water temperature stop sooner. */
     const val MARINE_DAYS = 7
 
+    /**
+     * Which point of a model's grid stands for a place. Left alone the service takes one on land,
+     * and over land the wind is slower than on the beach. Set against a year of measurements at 27
+     * beaches and piers, the point on land had 50% as many days of 15 kn as were measured and the
+     * one on water 95%: see README. Where there is no water near it takes the nearest point.
+     */
+    private const val ON_WATER = "&cell_selection=sea"
+
+    /** The point nearest to the place, land or water: for the map, and for a weather station, which may stand on either. */
+    private const val AS_IT_LIES = "&cell_selection=nearest"
+
     fun forecastUrl(lat: Double, lon: Double): String =
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,temperature_2m,precipitation_probability,precipitation,weather_code,is_day" +
             "&models=" + WindModel.forLocation(lat, lon).joinToString(",") { it.apiName } +
-            "&wind_speed_unit=kn&timezone=auto&past_days=$PAST_DAYS&forecast_days=$FORECAST_DAYS"
+            "&wind_speed_unit=kn&timezone=auto&past_days=$PAST_DAYS&forecast_days=$FORECAST_DAYS" + ON_WATER
 
     fun marineUrl(lat: Double, lon: Double): String =
         "https://marine-api.open-meteo.com/v1/marine?latitude=$lat&longitude=$lon" +
@@ -47,7 +59,7 @@ object OpenMeteo {
     fun currentUrl(points: List<Pair<Double, Double>>): String =
         "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
-            "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn&timezone=auto"
+            "&current=wind_speed_10m,wind_gusts_10m,wind_direction_10m&wind_speed_unit=kn$ON_WATER&timezone=auto"
 
     /** Current best-match wind for several points in one request, in the order given. */
     suspend fun fetchCurrent(points: List<Pair<Double, Double>>): List<NowWind> = withContext(Dispatchers.IO) {
@@ -70,7 +82,7 @@ object OpenMeteo {
     fun gridUrl(points: List<Pair<Double, Double>>): String =
         "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
-            "&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation&wind_speed_unit=kn&forecast_days=$FORECAST_DAYS&timezone=GMT"
+            "&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m,precipitation&wind_speed_unit=kn&forecast_days=$FORECAST_DAYS&timezone=GMT" + AS_IT_LIES
 
     /** Hourly best-match wind (UTC) for several points in one request, in the order given. */
     suspend fun fetchGrid(points: List<Pair<Double, Double>>): List<NodeSeries> = withContext(Dispatchers.IO) {
@@ -154,7 +166,7 @@ object OpenMeteo {
         "https://api.open-meteo.com/v1/forecast?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
             "&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m,is_day,weather_code" +
-            "&wind_speed_unit=kn&forecast_days=$days&timezone=auto"
+            "&wind_speed_unit=kn&forecast_days=$days&timezone=auto" + ON_WATER
 
     /** Hourly best-match outlook, each place in its own local time, in the order given. */
     suspend fun fetchBrief(points: List<Pair<Double, Double>>, days: Int = 3): List<Brief> = withContext(Dispatchers.IO) {
@@ -185,7 +197,7 @@ object OpenMeteo {
     fun checkUrl(lat: Double, lon: Double): String =
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=wind_speed_10m,wind_direction_10m" +
             "&models=" + WindModel.forLocation(lat, lon).joinToString(",") { it.apiName } +
-            "&wind_speed_unit=kn&timezone=GMT&past_days=$CHECK_DAYS&forecast_days=1"
+            "&wind_speed_unit=kn&timezone=GMT&past_days=$CHECK_DAYS&forecast_days=1" + AS_IT_LIES
 
     /** What each model said for the last [CHECK_DAYS] days at a point, to set against a station there. */
     suspend fun fetchCheck(lat: Double, lon: Double): Map<WindModel, List<com.darcooper.kite.domain.WindSample>> = withContext(Dispatchers.IO) {
@@ -214,7 +226,7 @@ object OpenMeteo {
 
     fun pastWindUrl(lat: Double, lon: Double, startMs: Long, endMs: Long): String =
         "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=wind_speed_10m,wind_gusts_10m,wind_direction_10m" +
-            "&wind_speed_unit=kn&timezone=GMT&start_date=${utcDay(startMs - 3_600_000)}&end_date=${utcDay(endMs + 3_600_000)}"
+            "&wind_speed_unit=kn&timezone=GMT&start_date=${utcDay(startMs - 3_600_000)}&end_date=${utcDay(endMs + 3_600_000)}" + ON_WATER
 
     /** What the best-match model says for hours gone by, for a session logged days later. */
     suspend fun fetchPastWind(lat: Double, lon: Double, startMs: Long, endMs: Long): List<com.darcooper.kite.domain.WindSample> =
@@ -279,6 +291,42 @@ object OpenMeteo {
         val out = briefs.toMutableList()
         tidal.zip(levels).forEach { (s, lv) -> out[s.index] = briefs[s.index].let { b -> b.copy(seaLevelM = b.times.map { lv[it] }) } }
         return out
+    }
+
+    fun seasonUrl(lat: Double, lon: Double, firstYear: Int, lastYear: Int): String =
+        "https://archive-api.open-meteo.com/v1/archive?latitude=$lat&longitude=$lon&start_date=$firstYear-01-01&end_date=$lastYear-12-31" +
+            "&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=kn&timezone=GMT" + ON_WATER
+
+    /** The wind of whole years gone by, hour by hour, as weather models have worked it out from the observations of the time. */
+    suspend fun fetchSeason(lat: Double, lon: Double, firstYear: Int, lastYear: Int): PastWind =
+        withContext(Dispatchers.IO) { parseSeason(httpGet(seasonUrl(lat, lon, firstYear, lastYear), 90_000)) }
+
+    fun parseSeason(body: String): PastWind = pastWind(parseRoot(body)["hourly"]!!.jsonObject, "")
+
+    /** The earliest forecasts kept for looking back at, in days before the hour they are for. */
+    const val AHEAD_DAYS = 7
+
+    fun aheadUrl(lat: Double, lon: Double): String =
+        "https://previous-runs-api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&hourly=" +
+            (0..AHEAD_DAYS).joinToString(",") { "wind_speed_10m${madeAhead(it)},wind_direction_10m${madeAhead(it)}" } +
+            "&wind_speed_unit=kn&timezone=GMT&past_days=$PAST_LIMIT_DAYS&forecast_days=1" + ON_WATER
+
+    private fun madeAhead(days: Int) = if (days == 0) "" else "_previous_day$days"
+
+    /** What the best-match model said for the last [PAST_LIMIT_DAYS] days: its last word, and what it had said 1 to [AHEAD_DAYS] days earlier. The service has been seen to take 52 s over it. */
+    suspend fun fetchAhead(lat: Double, lon: Double): Pair<PastWind, Map<Int, PastWind>> =
+        withContext(Dispatchers.IO) { parseAhead(httpGet(aheadUrl(lat, lon), 90_000), System.currentTimeMillis() / 1000) }
+
+    /** Hours after [nowSec] have no last word yet and are left empty. */
+    fun parseAhead(body: String, nowSec: Long): Pair<PastWind, Map<Int, PastWind>> {
+        val h = parseRoot(body)["hourly"]!!.jsonObject
+        return pastWind(h, "", nowSec) to (1..AHEAD_DAYS).filter { "wind_speed_10m${madeAhead(it)}" in h }.associateWith { pastWind(h, madeAhead(it), nowSec) }
+    }
+
+    private fun pastWind(hourly: JsonObject, suffix: String, nowSec: Long = Long.MAX_VALUE): PastWind {
+        val start = utcSec(strings(hourly, "time").firstOrNull() ?: error("Open-Meteo: no wind for this place"))
+        val kn = doubles(hourly, "wind_speed_10m$suffix").mapIndexed { i, v -> v.takeIf { start + i * 3600L <= nowSec } }
+        return PastWind.of(start, kn, doubles(hourly, "wind_direction_10m$suffix"))
     }
 
     private fun parseRoot(body: String): JsonObject {

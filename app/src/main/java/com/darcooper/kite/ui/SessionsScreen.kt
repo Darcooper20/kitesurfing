@@ -318,7 +318,8 @@ fun LogSessionScreen(
             onMap = onPickOnMap?.let { go -> { pickingSpot = false; go() } })
     }
     LaunchedEffect(spot?.id) { spot?.let { vm.loadConditions(it); vm.loadObservations(it) } }
-    val forecast = (spot?.let { vm.conditions[it.id] } as? LoadState.Ready)?.data?.forecast
+    val loaded = (spot?.let { vm.conditions[it.id] } as? LoadState.Ready)?.data
+    val forecast = loaded?.forecast
     val now = remember { System.currentTimeMillis() }
     // A new session is entered on the spot's own clock, and keeps it, so the list and this form always show the same hour.
     val zone: ZoneId = if (edit != null) spotZone(edit.utcOffsetSec, edit.epochMs) else spotZone(forecast?.utcOffsetSec, now)
@@ -379,7 +380,7 @@ fun LogSessionScreen(
     val here = found?.takeIf { it.spotId == spot?.id && it.win == win }
     val stationWin = here?.station
     val looked = here?.done == true
-    val loadedWin = forecast?.models?.firstOrNull()?.let { m ->
+    val loadedWin = forecast?.takeIf { loaded.overWater }?.models?.firstOrNull()?.let { m ->
         com.darcooper.kite.domain.windowWind(
             com.darcooper.kite.domain.forecastSamples(forecast.times, forecast.utcOffsetSec, m.speedKn, m.gustKn, m.dirDeg), win.first, win.second)
     }
@@ -397,9 +398,9 @@ fun LogSessionScreen(
 
     // What your own readings at this spot have shown against each source, once there are enough.
     val stationOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id, com.darcooper.kite.domain.stationRef(stationWin?.station?.stationId))?.takeIf { it.usable }
-    val modelOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id) { it.modelKn }?.takeIf { it.usable }
+    val modelOffset = com.darcooper.kite.domain.spotOffset(vm.sessions, spot?.id, com.darcooper.kite.domain.forecastRef)?.takeIf { it.usable }
     fun offsetNote(o: com.darcooper.kite.domain.SpotOffset?, what: String) = o?.let {
-        ". Adjusted %+d kn: your %d readings here run that far %s %s".format(it.offsetKn.roundToInt(), it.sessions, if (it.offsetKn > 0) "above" else "below", what)
+        ". ${com.darcooper.kite.domain.ADJUSTED} %+d kn: your %d readings here run that far %s %s".format(it.offsetKn.roundToInt(), it.sessions, if (it.offsetKn > 0) "above" else "below", what)
     } ?: ""
     fun useStation(w: MainViewModel.StationWindow) {
         val add = stationOffset?.offsetKn ?: 0.0
@@ -412,7 +413,7 @@ fun LogSessionScreen(
         val add = modelOffset?.offsetKn ?: 0.0
         wind = (w.kn + add).roundToInt().coerceAtLeast(1); gust = w.gustKn?.let { (it + add).roundToInt() }; dir = w.dirDeg?.roundToInt() ?: dir
         windSource = "model"
-        windDetail = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)" + offsetNote(modelOffset, "the forecast")
+        windDetail = com.darcooper.kite.domain.forecastDetail(w) + offsetNote(modelOffset, "the forecast")
     }
     // Prefer a station close enough to stand in for the beach, else the forecast.
     LaunchedEffect(win, stationWin, looked, modelWin?.kn, windFixed) {
@@ -440,6 +441,7 @@ fun LogSessionScreen(
                 stationKn = if (same) edit?.stationKn else stationWin?.wind?.kn,
                 stationId = if (same) edit?.stationId else stationWin?.station?.stationId,
                 modelKn = if (same) edit?.modelKn else modelWin?.kn,
+                modelOverWater = if (same) edit?.modelOverWater == true else true,
                 utcOffsetSec = if (edit != null) edit.utcOffsetSec else zone.rules.getOffset(Instant.ofEpochMilli(start)).totalSeconds,
             )
         )

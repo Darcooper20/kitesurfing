@@ -27,11 +27,15 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.ActiveSession
+import com.darcooper.kite.data.Forecast
 import com.darcooper.kite.data.Kite
+import com.darcooper.kite.data.ModelSeries
 import com.darcooper.kite.data.Observation
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
+import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.Store
+import com.darcooper.kite.data.WindModel
 import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.ui.LogSessionScreen
 import com.darcooper.kite.ui.MainViewModel
@@ -190,6 +194,23 @@ class SessionFormTest {
         assertEquals("the length is kept", 90 * 60_000L, s.endMs!! - s.epochMs)
         assertEquals(24.0, s.windKn, 1e-9); assertEquals("model", s.windSource)
         assertNull(s.stationKn); assertNull(s.stationId); assertEquals(24.0, s.modelKn!!, 1e-9)
+        assertTrue("and that is the forecast over the water", s.modelOverWater)
+    }
+
+    @Test fun `a forecast over land left from an earlier version is not logged, the one over the water is looked up`() {
+        val first = ms(1, 0, 0)
+        val times = List(48) { java.time.Instant.ofEpochMilli(first).atZone(zone).toLocalDateTime().plusHours(it.toLong()).toString() }
+        val land = Forecast(times, zone.rules.getOffset(java.time.Instant.ofEpochMilli(first)).totalSeconds, List(48) { 20.0 },
+            listOf(ModelSeries(WindModel.BEST, List(48) { 11.0 }, List(48) { 14.0 }, List(48) { 200.0 })))
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(land, null, System.currentTimeMillis() - 60_000))
+        val vm = vm(past = { a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 17.0, 22.0, 210.0) } })
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, onPickSpot = {}) }
+        tap("Yesterday")
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("17").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("the old copy is no help", 0, rule.onAllNodesWithText("11").fetchSemanticsNodes().size)
+        tap("9 m"); tap("Ideal"); rule.onNodeWithText("Save session").performScrollTo().performClick()
+        val s = vm.sessions.single()
+        assertEquals(17.0, s.modelKn!!, 1e-9); assertTrue(s.modelOverWater)
     }
 
     @Test fun `wind the app found for other hours does not stay when nothing is found for the new ones`() {

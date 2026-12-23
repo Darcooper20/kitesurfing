@@ -5,6 +5,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import com.darcooper.kite.domain.PastWind
 import com.darcooper.kite.domain.keepForecasts
 import com.darcooper.kite.domain.keepOutlook
 import com.darcooper.kite.domain.snapshotOf
@@ -63,7 +64,9 @@ class Store(private val dir: File) {
     // ---- Forecasts kept as they stood, to compare with what happened ---------------------------
 
     private fun keptFile(spotId: String) = "kept_" + spotId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json"
-    fun loadKept(spotId: String): KeptForecasts? = readOne(keptFile(spotId), KeptForecasts.serializer(), compact)
+    /** Those kept by versions before 0.15.0 are for the wind over land and would not fit the forecast they are drawn with. */
+    fun loadKept(spotId: String): KeptForecasts? = readOne(keptFile(spotId), KeptForecasts.serializer(), compact)?.takeIf { it.overWater }
+    private fun saveKept(spotId: String, v: KeptForecasts) = writeOne(keptFile(spotId), KeptForecasts.serializer(), v.copy(overWater = true), compact)
     fun dropKept(spotId: String) { File(dir, keptFile(spotId)).delete() }
 
     /**
@@ -73,8 +76,8 @@ class Store(private val dir: File) {
     fun keepDownload(spotId: String, last: SpotConditions?, fresh: SpotConditions): KeptForecasts? = synchronized(keptLock) {
         val before = loadKept(spotId)
         val snap = snapshotOf(fresh.forecast, fresh.fetchedAtMs / 1000) ?: return before
-        val after = keepForecasts(before, last?.let { snapshotOf(it.forecast, it.fetchedAtMs / 1000) }, snap, fresh.forecast.utcOffsetSec)
-        if (after !== before) writeOne(keptFile(spotId), KeptForecasts.serializer(), after, compact)
+        val after = keepForecasts(before, last?.takeIf { it.overWater }?.let { snapshotOf(it.forecast, it.fetchedAtMs / 1000) }, snap, fresh.forecast.utcOffsetSec)
+        if (after !== before) saveKept(spotId, after)
         after
     }
 
@@ -85,9 +88,40 @@ class Store(private val dir: File) {
         val asForecast = Forecast(brief.times, brief.utcOffsetSec, emptyList(), listOf(ModelSeries(WindModel.BEST, brief.speedKn, brief.gustKn, brief.dirDeg)))
         val snap = snapshotOf(asForecast, brief.fetchedAtMs / 1000) ?: return before
         val after = keepOutlook(before, snap, brief.utcOffsetSec)
-        if (after !== before) writeOne(keptFile(spotId), KeptForecasts.serializer(), after, compact)
+        if (after !== before) saveKept(spotId, after)
         after
     }
+
+    // ---- Wind of months and years gone by, downloaded once ------------------------------------
+
+    /** The past at a place as hourly wind: by how many days ahead it was forecast, 0 for the last word. */
+    @kotlinx.serialization.Serializable
+    private class PastFile(val lat: Double, val lon: Double, val takenMs: Long, val startSec: Long, val kn: Map<Int, String>, val dir: Map<Int, String>)
+
+    private fun pastFile(kind: String, spotId: String) = kind + "_" + spotId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json"
+
+    /** Null too when the spot has been moved since: the wind is then another place's. */
+    private fun loadPast(kind: String, spot: Spot): Pair<Long, Map<Int, PastWind>>? = runCatching {
+        val f = readOne(pastFile(kind, spot.id), PastFile.serializer(), compact)?.takeIf { it.lat == spot.lat && it.lon == spot.lon } ?: return null
+        val b64 = java.util.Base64.getDecoder()
+        f.takenMs to f.kn.mapValues { (k, v) -> PastWind(f.startSec, b64.decode(v), b64.decode(f.dir.getValue(k))) }
+    }.getOrNull()
+
+    private fun savePast(kind: String, spot: Spot, series: Map<Int, PastWind>, takenMs: Long) {
+        val b64 = java.util.Base64.getEncoder()
+        writeOne(pastFile(kind, spot.id), PastFile.serializer(), PastFile(spot.lat, spot.lon, takenMs, series.values.first().startSec,
+            series.mapValues { b64.encodeToString(it.value.kn) }, series.mapValues { b64.encodeToString(it.value.dir) }), compact)
+    }
+
+    fun loadSeason(spot: Spot): PastWind? = loadPast("season", spot)?.second?.get(0)
+    fun saveSeason(spot: Spot, w: PastWind, takenMs: Long) = savePast("season", spot, mapOf(0 to w), takenMs)
+
+    /** What was forecast for the hours of [last], 1 to 7 days ahead, as it was downloaded at [takenMs]. */
+    class Ahead(val takenMs: Long, val last: PastWind, val ahead: Map<Int, PastWind>)
+    fun loadAhead(spot: Spot): Ahead? = loadPast("ahead", spot)?.let { (taken, all) -> all[0]?.let { Ahead(taken, it, all - 0) } }
+    fun saveAhead(spot: Spot, last: PastWind, ahead: Map<Int, PastWind>, takenMs: Long) = savePast("ahead", spot, ahead + (0 to last), takenMs)
+
+    fun dropPast(spotId: String) { File(dir, pastFile("season", spotId)).delete(); File(dir, pastFile("ahead", spotId)).delete() }
 
     fun loadNow(): Map<String, NowWind> =
         readOne("now.json", MapSerializer(String.serializer(), NowWind.serializer()), compact) ?: emptyMap()

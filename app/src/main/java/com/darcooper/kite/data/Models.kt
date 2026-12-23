@@ -95,6 +95,8 @@ data class Session(
     val seaLevelM: Double? = null,
     /** How far the clock the session was entered on is from Greenwich, so it reads the same from anywhere. Null for sessions of older versions. */
     val utcOffsetSec: Int? = null,
+    /** Whether [modelKn] is the forecast over the water. Up to version 0.14.0 it was the one over the land beside the spot, which reads lower at most beaches. */
+    val modelOverWater: Boolean = false,
 ) {
     val endOrGuessMs: Long get() = endMs ?: (epochMs + GUESS_MS)
 
@@ -154,7 +156,11 @@ data class ForecastSnapshot(val takenSec: Long, val startSec: Long, val models: 
  * before [first], so a starred spot has a forecast from early in the day even if it was not opened.
  */
 @Serializable
-data class KeptForecasts(val first: ForecastSnapshot? = null, val prev: ForecastSnapshot? = null, val early: ForecastSnapshot? = null)
+data class KeptForecasts(
+    val first: ForecastSnapshot? = null, val prev: ForecastSnapshot? = null, val early: ForecastSnapshot? = null,
+    /** Whether they are for the wind over the water. See [Session.modelOverWater]. */
+    val overWater: Boolean = false,
+)
 
 @Serializable
 data class Marine(
@@ -177,6 +183,8 @@ data class SpotConditions(
     val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long,
     /** The sea data (water, waves, tide) did not load with this forecast. [marine] is then an older copy, or null. */
     val seaFailed: Boolean = false,
+    /** Whether the wind is that over the water. See [Session.modelOverWater]. */
+    val overWater: Boolean = false,
 )
 
 /** A measured wind reading from a weather station: an airport (METAR), a NOAA buoy or a Bureau of Meteorology station. */

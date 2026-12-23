@@ -97,6 +97,9 @@ fun stationRef(stationId: String?): (Session) -> Double? = { s ->
     }
 }
 
+/** The forecast of a session, for [spotOffset], counted only when it was the one over the water, which is the one shown now. */
+val forecastRef: (Session) -> Double? = { s -> s.modelKn?.takeIf { s.modelOverWater } }
+
 /** Who runs a station, for the line under its reading: "BoM", "NOAA" or an airport's ICAO code. */
 fun stationSource(stationId: String): String = when {
     stationId.startsWith(com.darcooper.kite.data.Bom.PREFIX) -> "BoM"

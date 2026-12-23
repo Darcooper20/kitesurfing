@@ -25,6 +25,7 @@ import com.darcooper.kite.domain.Wash
 import com.darcooper.kite.domain.WaveSeries
 import com.darcooper.kite.domain.buildScalar
 import com.darcooper.kite.domain.ElevationGrid
+import com.darcooper.kite.domain.PastWind
 import com.darcooper.kite.domain.RideRange
 import com.darcooper.kite.domain.ShadowMask
 import com.darcooper.kite.domain.ShoreFix
@@ -57,6 +58,9 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+/** What a status says while its download is under way. */
+const val LOADING = "Loading…"
+
 sealed interface LoadState {
     data object Loading : LoadState
     /** [offline] is set when a refresh failed and [data] is the last copy kept on the phone. */
@@ -81,6 +85,9 @@ class MainViewModel @JvmOverloads constructor(
     /** Stations between the south, west, north and east edges given. */
     private val stationsIn: suspend (Double, Double, Double, Double) -> List<Observation> = { s, w, n, e -> Stations.inBox(s, w, n, e) },
     private val newestFor: suspend () -> com.darcooper.kite.data.UpdateInfo = { com.darcooper.kite.data.Updater.check() },
+    /** The wind of whole years at a spot, from the first to the last given. */
+    private val seasonFor: suspend (Spot, Int, Int) -> PastWind = { s, first, last -> OpenMeteo.fetchSeason(s.lat, s.lon, first, last) },
+    private val aheadFor: suspend (Spot) -> Pair<PastWind, Map<Int, PastWind>> = { OpenMeteo.fetchAhead(it.lat, it.lon) },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AndroidViewModel(app) {
     private val store = Store(app.filesDir)
@@ -140,6 +147,8 @@ class MainViewModel @JvmOverloads constructor(
     /** Whether what was loaded at [atMs] is no older than [maxMs]. Not when it is from the future: after the phone's clock was set back it would count as new until that time came round again. */
     private fun fresh(atMs: Long?, maxMs: Long, now: Long = clock()) = atMs != null && now - atMs in -CLOCK_SLACK_MS..maxMs
 
+    /** One over land, from an earlier version, never is. */
+    private fun SpotConditions.isCurrent() = overWater && fresh(fetchedAtMs, CACHE_MS)
     private fun NowWind.isCurrent() = fresh(fetchedAtMs, NOW_SHOWN_MS, nowMs)
 
     /** The current wind at [spot], or null when none is known or what is known is no longer current. */
@@ -156,9 +165,9 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Drops everything kept about a spot, because all of it belongs to the place it was at. */
     private fun forget(id: String) {
-        listOf(conditions, keptForecasts, nowWind, observations, stationsFailed, tides, stationHistory, historyFailed, modelChecks, modelCheckStatus, briefs).forEach { it.remove(id) }
+        listOf(conditions, keptForecasts, nowWind, observations, stationsFailed, tides, stationHistory, historyFailed, modelChecks, modelCheckStatus, briefs, seasons, aheads, aheadStatus).forEach { it.remove(id) }
         listOf(obsAt, tidesAt, historyAt).forEach { it.remove(id) }
-        store.dropConditions(id); store.dropKept(id)
+        store.dropConditions(id); store.dropKept(id); store.dropPast(id)
         runCatching { store.saveNow(nowWind.toMap()) }
     }
 
@@ -265,6 +274,66 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
     fun setModelCheckForTest(spotId: String, r: ModelCheckResult) { modelChecks[spotId] = r }
+
+    // ---- Wind of months and years gone by -------------------------------------------------
+
+    /** The wind of [SEASON_YEARS] whole years per spot id, for the best months. A large download, so it is made once and kept. */
+    val seasons = mutableStateMapOf<String, PastWind>()
+    /** Whose years are loading, or null. */
+    var seasonStatus by mutableStateOf<String?>(null); private set
+    /** Whose years did not load the last time, and why. */
+    var seasonFailed by mutableStateOf<Pair<Spot, String>?>(null); private set
+
+    /** What was forecast days ahead over the last months, per spot id. */
+    val aheads = mutableStateMapOf<String, Store.Ahead>()
+    /** [LOADING], or why it did not load. */
+    val aheadStatus = mutableStateMapOf<String, String>()
+
+    /** Shows what is kept on the phone about a spot's past. Asks nobody. */
+    fun openPast(spot: Spot) {
+        if (spot.id in seasons && spot.id in aheads) return
+        viewModelScope.launch {
+            val (season, ahead) = withContext(Dispatchers.IO) { store.loadSeason(spot) to store.loadAhead(spot) }
+            if (moved(spot)) return@launch
+            if (season != null) seasons.getOrPut(spot.id) { season }
+            if (ahead != null) aheads.getOrPut(spot.id) { ahead }
+        }
+    }
+
+    /** Loads the years of those of [wanted] that are missing, one after the other. The service counts each as many requests, so the first refusal ends it. */
+    fun loadSeasons(wanted: List<Spot>) {
+        if (seasonStatus != null) return
+        seasonStatus = LOADING; seasonFailed = null
+        viewModelScope.launch {
+            val last = java.time.Instant.ofEpochMilli(clock()).atOffset(java.time.ZoneOffset.UTC).year - 1
+            val missing = wanted.filter { it.id !in seasons }
+            for ((n, spot) in missing.withIndex()) {
+                seasonStatus = "Loading ${spot.name}" + (if (missing.size > 1) ", ${n + 1} of ${missing.size}…" else "…")
+                val r = runCatching {
+                    withContext(Dispatchers.IO) { store.loadSeason(spot) } ?: seasonFor(spot, last - SEASON_YEARS + 1, last).also { w ->
+                        if (!moved(spot)) withContext(Dispatchers.IO) { runCatching { store.saveSeason(spot, w, clock()) } }
+                    }
+                }
+                r.onSuccess { if (!moved(spot)) seasons[spot.id] = it }.onFailure { seasonFailed = spot to Net.words(it) }
+                if (r.isFailure) break
+            }
+            seasonStatus = null
+        }
+    }
+
+    fun loadAhead(spot: Spot) {
+        if (aheadStatus[spot.id] == LOADING) return
+        aheadStatus[spot.id] = LOADING
+        viewModelScope.launch {
+            val at = clock()
+            val r = runCatching { aheadFor(spot) }
+            if (moved(spot)) return@launch
+            r.onSuccess { (last, ahead) ->
+                aheads[spot.id] = Store.Ahead(at, last, ahead); aheadStatus.remove(spot.id)
+                withContext(Dispatchers.IO) { runCatching { store.saveAhead(spot, last, ahead, at) } }
+            }.onFailure { aheadStatus[spot.id] = "Could not load: ${Net.words(it)}" }
+        }
+    }
 
     /** Short hourly outlook per spot id, for ranking. */
     val briefs = mutableStateMapOf<String, Brief>()
@@ -632,10 +701,10 @@ class MainViewModel @JvmOverloads constructor(
         store.loadKept(spot.id)?.let { keptForecasts[spot.id] = it }
         val current = conditions[spot.id]
         if (current is LoadState.Loading || (current as? LoadState.Ready)?.offline == "Refreshing…") return
-        if (!force && current is LoadState.Ready && fresh(current.data.fetchedAtMs, CACHE_MS)) return loadSeaAgain(spot)
+        if (!force && current is LoadState.Ready && current.data.isCurrent()) return loadSeaAgain(spot)
         // Show the copy kept on the phone straight away; it is replaced when the download lands.
         val kept = (current as? LoadState.Ready)?.data ?: store.loadConditions(spot.id)
-        if (kept != null && !force && fresh(kept.fetchedAtMs, CACHE_MS)) {
+        if (kept != null && !force && kept.isCurrent()) {
             conditions[spot.id] = LoadState.Ready(kept)
             return loadSeaAgain(spot)
         }
@@ -652,7 +721,7 @@ class MainViewModel @JvmOverloads constructor(
                 return@launch
             }
             // Until the sea data lands it counts as missing, so a visit after the app was closed asks for it again.
-            val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true)
+            val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true, overWater = true)
             conditions[spot.id] = LoadState.Ready(wind, seaLoading = true)
             withContext(Dispatchers.IO) {
                 runCatching { store.saveConditions(spot.id, wind) }
@@ -920,6 +989,24 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Gives the sessions that still have the forecast over land the one over the water, as far
+     * back as it can be asked for, so that what kites and spots have shown fits the forecast the
+     * app goes by now. The first failure ends it until the app is started again.
+     */
+    fun readForecastsOverWater() {
+        viewModelScope.launch {
+            val from = clock() - OpenMeteo.PAST_LIMIT_DAYS * 86_400_000L
+            for (s in sessions.filter { !it.modelOverWater && (it.modelKn != null || it.windSource == "model") && it.epochMs > from }) {
+                val spot = spots.firstOrNull { it.id == s.spotId } ?: continue
+                val wind = runCatching { com.darcooper.kite.domain.windowWind(pastWindFor(spot, s.epochMs, s.endOrGuessMs), s.epochMs, s.endOrGuessMs) }.getOrElse { return@launch } ?: continue
+                // Left alone when it was changed or deleted meanwhile.
+                sessions = sessions.map { if (it == s) com.darcooper.kite.domain.overWater(s, wind) else it }
+                if (!keep { store.saveSessions(sessions) }) return@launch
+            }
+        }
+    }
+
     fun deleteSession(id: String) {
         sessions = sessions.filter { it.id != id }
         keep { store.saveSessions(sessions) }
@@ -970,6 +1057,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private companion object {
         const val CACHE_MS = 30 * 60 * 1000L
+        const val SEASON_YEARS = 5
         const val REFRESH_MS = 5 * 60 * 1000L
         const val TIDE_CACHE_MS = 12 * 60 * 60 * 1000L
         const val NOW_CACHE_MS = 20 * 60 * 1000L

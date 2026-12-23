@@ -66,7 +66,7 @@ class ChartUiTest {
         return SpotConditions(
             Forecast(times, offset, List(n) { 20.0 }, listOf(ModelSeries(WindModel.BEST, List(n) { 12.0 }, List(n) { 16.0 }, List(n) { 200.0 })),
                 isDay = (0 until n).map { if (it % 24 in 6..20) 1 else 0 }),
-            null, now * 1000,
+            null, now * 1000, overWater = true,
         )
     }
 

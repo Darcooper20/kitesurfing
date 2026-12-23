@@ -31,9 +31,11 @@ fun sunAltitudeDeg(lat: Double, lon: Double, epochSec: Long): Double {
     return Math.toDegrees(asin(sin(phi) * sin(declination) + cos(phi) * cos(declination) * cos(hourAngle)))
 }
 
+fun sunIsUp(lat: Double, lon: Double, epochSec: Long): Boolean = sunAltitudeDeg(lat, lon, epochSec) > SUNSET_ALTITUDE_DEG
+
 /** Seconds until sunset at a place: zero when the sun is already down, a whole day where it does not set. */
 fun daylightLeftSec(lat: Double, lon: Double, nowSec: Long): Long {
-    fun up(t: Long) = sunAltitudeDeg(lat, lon, t) > SUNSET_ALTITUDE_DEG
+    fun up(t: Long) = sunIsUp(lat, lon, t)
     if (!up(nowSec)) return 0
     val step = 300L
     var t = nowSec

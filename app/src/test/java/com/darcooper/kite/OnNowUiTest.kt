@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Surface
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -198,6 +199,25 @@ class OnNowUiTest {
         stations.complete(emptyList())
         rule.onNodeWithText("No rideable window at your starred spots in the next 48 hours.", substring = true).performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Check now").assertIsEnabled()
+    }
+
+    /** Seen on a small phone: the button stood at the foot of the screen, and the answer came below it, out of sight. */
+    @Test @Config(qualifiers = "w360dp-h560dp-320dpi")
+    fun theAnswerComesIntoViewByItself() {
+        val stations = kotlinx.coroutines.CompletableDeferred<List<NowVerdict>>()
+        val line = "not on: Pound Creek (Bureau of Meteorology station, 35 km away) read 9 kn SW, 12 min ago, outside your 15 to 30 kn"
+        val vm = show(onNow = { stations.await() })
+        rule.runOnIdle { vm.saveSpot(beach); vm.toggleFavourite(beach.id) }
+        rule.onNodeWithText("Check now").performScrollTo().performClick()
+        rule.onNodeWithText("Checking…").assertIsDisplayed()
+        stations.complete(List(3) { NowVerdict(beach, null, line, com.darcooper.kite.domain.NowKind.OFF) })
+        rule.waitForIdle()
+        val answer = rule.onNodeWithText("Checked at", substring = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("all of it: $answer", answer.top.value >= 0 && answer.bottom.value <= 560)
+        // Once seen, it leaves the page alone.
+        rule.onNodeWithText("Units").performScrollTo()
+        rule.waitForIdle()
+        rule.onNodeWithText("Units").assertIsDisplayed()
     }
 
     @Test fun checkNowAsksForAStarredSpotFirst() {

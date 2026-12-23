@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Dp
 import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.Forecast
@@ -19,6 +20,7 @@ import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.Store
 import com.darcooper.kite.data.WindModel
+import com.darcooper.kite.domain.PastWind
 import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.ui.LoadState
 import com.darcooper.kite.ui.MainViewModel
@@ -58,7 +60,7 @@ class SpotPageTest {
         hour: Int = 14, kn: Double = 20.0, dir: Double = 225.0, stormAt: Int? = null, spot: Spot = beach, sea: Marine? = marine,
         seaFailed: Boolean = false, seaFor: suspend (Spot) -> Marine = { throw IOException("timeout") }, station: Observation? = null,
         sessions: List<Session> = emptyList(), winds: List<Double?> = List(240) { kn }, loadedHoursAgo: Int = 0, refreshing: Boolean = false, zoneName: String = "",
-        rain: List<Double?> = emptyList(),
+        rain: List<Double?> = emptyList(), model: WindModel = WindModel.BEST,
         stationsFor: (suspend (Spot, (List<Observation>) -> Unit) -> List<Observation>)? = null, historyFor: suspend (String, Int) -> List<WindSample> = { _, _ -> throw IOException("offline") },
     ): MainViewModel {
         now = day.atTime(hour, 10).toInstant(zone).toEpochMilli()
@@ -66,10 +68,10 @@ class SpotPageTest {
         val vm = MainViewModel(app, windFor = { throw IOException("offline") }, seaFor = seaFor, historyFor = historyFor,
             stationsFor = stationsFor ?: { _, _ -> throw IOException("offline") }, clock = { now })
         vm.conditions[spot.id] = LoadState.Ready(SpotConditions(
-            Forecast(times, zone.totalSeconds, List(240) { 20.0 }, listOf(ModelSeries(WindModel.BEST, winds, winds.map { it?.times(1.2) }, List(240) { dir })),
+            Forecast(times, zone.totalSeconds, List(240) { 20.0 }, listOf(ModelSeries(model, winds, winds.map { it?.times(1.2) }, List(240) { dir })),
                 isDay = List(240) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(240) { if (it == stormAt) 95 else 0 }, zone = zoneName,
                 rainPct = rain, rainMm = rain),
-            sea, now - loadedHoursAgo * 3_600_000L, seaFailed), offline = if (refreshing) "Refreshing…" else null)
+            sea, now - loadedHoursAgo * 3_600_000L, seaFailed, overWater = true), offline = if (refreshing) "Refreshing…" else null)
         if (stationsFor == null) vm.setObservationsForTest(spot.id, listOfNotNull(station))
         rule.setContent { SpotScreen(vm, spot, {}, {}) }
         rule.waitForIdle()
@@ -86,6 +88,34 @@ class SpotPageTest {
         // The sun sets at 20:43 on this made-up beach.
         rule.onNodeWithText("Rideable now, until 20:43").assertIsDisplayed()
         rule.onNodeWithText("Take the 9 m.", substring = true).assertIsDisplayed()
+    }
+
+    /** Sixty days of past wind, in range for four hours around noon on the days that [on] picks. The first is cut short by the time zone, so 59 count. */
+    private fun lately(on: (Int) -> Boolean) = List(60 * 24) { if (it % 24 in 1..4 && on(it / 24)) 20.0 else 5.0 }.let { PastWind.of(day.minusDays(60).atStartOfDay().toEpochSecond(ZoneOffset.UTC), it, it.map { 225.0 }) }
+
+    @Test fun `a window days ahead says how such calls did lately`() {
+        val vm = show()
+        val truth = lately { it % 2 == 0 }
+        vm.aheads["s1"] = Store.Ahead(now, truth, mapOf(1 to truth, 2 to lately { true }))
+        rule.waitUntil(8_000) { rule.waitForIdle(); count("such calls") > 0 }
+        rule.onNodeWithText("1 day ahead: 29 of 29 such calls came true", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("2 days ahead: 29 of 59 such calls came true", substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals("not today's or tomorrow's", 2, count("such calls"))
+    }
+
+    @Test fun `but not when another model is asked, whose calls were not looked at`() {
+        val vm = show(model = WindModel.ICON)
+        vm.aheads["s1"] = Store.Ahead(now, lately { true }, mapOf(1 to lately { true }, 2 to lately { true }))
+        rule.waitUntil(8_000) { rule.waitForIdle(); count("Up to 2 days ahead") > 0 }
+        assertEquals(0, count("such calls"))
+    }
+
+    @Test fun `what was looked back at before is there when the page opens`() {
+        Store(app.filesDir).saveSeason(beach, lately { true }, 1)
+        show()
+        rule.waitUntil(8_000) { rule.waitForIdle(); count("rideable days") > 0 }
+        rule.onNodeWithText("Best months").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Check the last 3 months").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun `when you cannot, it says why`() {

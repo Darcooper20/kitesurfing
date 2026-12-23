@@ -16,10 +16,12 @@ import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.Store
 import com.darcooper.kite.data.TideTable
 import com.darcooper.kite.data.WindModel
+import com.darcooper.kite.domain.PastWind
 import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.ui.LoadState
 import com.darcooper.kite.ui.MainViewModel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -189,6 +191,58 @@ class LoadingTest {
         until("new wind") { ready?.data?.forecast?.models?.get(0)?.speedKn?.get(0) == 22.0 }
     }
 
+    @Test fun `a forecast over land from an earlier version is shown until the one over the water is in, however new it is`() {
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(10.0), marine(), System.currentTimeMillis() - 60_000))
+        vm.loadConditions(spot)
+        until("asked") { seaAsked == 1 }
+        assertEquals("Refreshing…", ready!!.offline)
+        wind.complete(forecast(13.0)); sea.complete(marine())
+        until("new wind") { ready?.data?.forecast?.models?.get(0)?.speedKn?.get(0) == 13.0 && !ready!!.seaLoading }
+        assertTrue(ready!!.data.overWater)
+        vm.loadConditions(spot); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("and then it is new enough", 1, seaAsked)
+    }
+
+    @Test fun `forecasts kept over land are not drawn beside those over the water`() {
+        val day = java.time.LocalDateTime.parse(times[0]).toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(39_600))
+        val store = Store(app.filesDir)
+        fun taken(h: Int, kn: Double, water: Boolean) = SpotConditions(forecast(kn), null, (day + h * 3600) * 1000, overWater = water)
+        java.io.File(app.filesDir, "kept_s1.json").writeText(Json.encodeToString(KeptForecasts.serializer(), com.darcooper.kite.domain.keepForecasts(null, null, com.darcooper.kite.domain.snapshotOf(forecast(10.0), day + 3600)!!, 39_600)))
+        assertNull(store.loadKept("s1"))
+        val kept = store.keepDownload("s1", taken(2, 10.0, false), taken(26, 13.0, true))!!
+        assertNull("nor taken for yesterday's", kept.prev)
+        assertEquals(13.0, store.loadKept("s1")!!.first!!.models[0].speedKn[0]!!, 1e-9)
+    }
+
+    private fun session(id: String, daysAgo: Long, source: String = "model", water: Boolean = false, spotId: String = "s1") =
+        com.darcooper.kite.data.Session(id, System.currentTimeMillis() - daysAgo * 86_400_000L, spotId, "Beach", "k", 14.0, null, 200, 0, windSource = source, modelKn = 14.0, modelOverWater = water)
+
+    @Test fun `sessions with the forecast over land get the one over the water, as far back as it can be had`() {
+        val all = listOf(session("new", 2, water = true), session("own", 3, source = "manual"), session("guessed", 5), session("old", 200), session("elsewhere", 4, spotId = "gone"))
+        Store(app.filesDir).run { saveUserSpots(listOf(spot)); saveSessions(all) }
+        val asked = ArrayList<Long>()
+        val vm = MainViewModel(app, pastWindFor = { _, a, _ -> asked += a; List(3) { WindSample(a / 1000 + it * 1800, 17.0, 23.0, 210.0) } })
+        vm.readForecastsOverWater()
+        until("read again") { vm.sessions.count { it.modelOverWater } == 3 }
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertEquals(setOf(all[1].epochMs, all[2].epochMs), asked.toSet()); assertEquals(2, asked.size)
+        val by = vm.sessions.associateBy { it.id }
+        assertEquals(17.0, by.getValue("guessed").windKn, 1e-9); assertEquals(14.0, by.getValue("own").windKn, 1e-9); assertEquals(17.0, by.getValue("own").modelKn!!, 1e-9)
+        for (i in listOf("new", "old", "elsewhere")) assertEquals(all.first { it.id == i }, by.getValue(i))
+        assertEquals("and on the phone", vm.sessions, Store(app.filesDir).loadSessions())
+    }
+
+    @Test fun `without a connection they stay, and it is tried once, not for each`() {
+        val all = List(3) { session("$it", 2L + it) }
+        Store(app.filesDir).run { saveUserSpots(listOf(spot)); saveSessions(all) }
+        var asked = 0
+        val vm = MainViewModel(app, pastWindFor = { _, _, _ -> asked++; throw IOException("no route to host") })
+        vm.readForecastsOverWater()
+        until("tried") { asked == 1 }
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        assertEquals(1, asked); assertEquals(all, vm.sessions); assertNull(vm.notice)
+    }
+
     private val airport = Observation("YMMB", "Moorabbin", -37.98, 145.1, 0, 12.0, null, 225.0, null, 20.0)
     private val pier = Observation("BOM:086371", "Made-up pier", -38.0, 145.01, 0, 18.0, null, 225.0, null, 2.0)
     private fun reading(kn: Double) = listOf(WindSample(0, kn, null, null))
@@ -273,17 +327,23 @@ class LoadingTest {
         stationsFailed[id] = "down"; historyFailed[id] = "down"
         briefs[id] = Brief(times, 39_600, List(48) { 20.0 }, List(48) { 24.0 }, List(48) { 225.0 }, List(48) { 1 }, List(48) { 1 })
         Store(app.filesDir).saveConditions(id, SpotConditions(forecast(), marine(), 0))
+        val past = PastWind.of(0, listOf(20.0), listOf(225.0)); val at = spots.first { it.id == id }
+        seasons[id] = past; aheads[id] = Store.Ahead(0, past, emptyMap()); aheadStatus[id] = "down"
+        Store(app.filesDir).run { saveSeason(at, past, 0); saveAhead(at, past, emptyMap(), 0) }
     }
     private fun MainViewModel.leftOf(id: String) = listOfNotNull(
         conditions[id]?.let { "conditions" }, nowWind[id]?.let { "nowWind" }, observations[id]?.let { "observations" }, stationHistory[id]?.let { "stationHistory" },
         stationsFailed[id]?.let { "stationsFailed" }, historyFailed[id]?.let { "historyFailed" }, modelChecks[id]?.let { "modelChecks" }, keptForecasts[id]?.let { "keptForecasts" }, tides[id]?.let { "tides" }, briefs[id]?.let { "briefs" },
-        Store(app.filesDir).loadConditions(id)?.let { "saved forecast" })
+        Store(app.filesDir).loadConditions(id)?.let { "saved forecast" },
+        seasons[id]?.let { "seasons" }, aheads[id]?.let { "aheads" }, aheadStatus[id]?.let { "aheadStatus" },
+        "saved years".takeIf { saved("season", id) }, "saved calls".takeIf { saved("ahead", id) })
+    private fun saved(kind: String, id: String) = java.io.File(app.filesDir, kind + "_" + id.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json").exists()
 
     @Test fun `nothing about the old place is left when a spot is moved`() {
         val vm = MainViewModel(app)
         vm.saveSpot(spot); vm.fillFor(spot.id)
         vm.saveSpot(spot.copy(name = "Renamed"))
-        assertEquals("a new name changes nothing", 11, vm.leftOf(spot.id).size)
+        assertEquals("a new name changes nothing", 16, vm.leftOf(spot.id).size)
         vm.saveSpot(spot.copy(lat = -39.0))
         assertEquals(emptyList<String>(), vm.leftOf(spot.id))
     }
@@ -304,7 +364,7 @@ class LoadingTest {
         vm.importBackup(elsewhere)
         assertEquals(-39.0, vm.spots.first { it.id == spot.id }.lat, 1e-9)
         assertEquals(emptyList<String>(), vm.leftOf(spot.id))
-        assertEquals("the others keep theirs", 11, vm.leftOf(still.id).size)
+        assertEquals("the others keep theirs", 16, vm.leftOf(still.id).size)
     }
 
     @Test fun `the wind is saved before the sea data arrives`() {

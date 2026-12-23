@@ -218,7 +218,7 @@ class ChartTest {
         val dir = java.nio.file.Files.createTempDirectory("kite").toFile()
         val store = Store(dir)
         fun download(atSec: Long, kn: Double, fromHour: Int = -24) =
-            SpotConditions(forecast(fromHour, 120, mapOf(WindModel.BEST to { _ -> kn })), null, atSec * 1000)
+            SpotConditions(forecast(fromHour, 120, mapOf(WindModel.BEST to { _ -> kn })), null, atSec * 1000, overWater = true)
         val morning = download(hour(7) + 300, 20.0)
         val noon = download(hour(12), 12.0)
         store.keepDownload("s1", null, morning)

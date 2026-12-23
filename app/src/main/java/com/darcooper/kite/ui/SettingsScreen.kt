@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -24,6 +26,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -147,7 +150,12 @@ fun SettingsScreen(
             if (blocked) Banner("Android blocks notifications from Kite, so no alert can appear.", action = "Allow", onAction = {
                 if (Build.VERSION.SDK_INT >= 33) { askedForNow = s.onNowOn; askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) } else openNotificationSettings(ctx)
             })
+            // The button can stand at the foot of the screen: what a tap brings is then moved into view, once.
+            val seen = remember { BringIntoViewRequester() }
+            var show by remember { mutableStateOf(false) }
+            LaunchedEffect(show, alerts.busy, alerts.message) { if (show) { seen.bringIntoView(); if (!alerts.busy) show = false } }
             OutlinedButton(enabled = !alerts.busy, onClick = {
+                show = true
                 val app = ctx.applicationContext
                 if (vm.favourites.isEmpty()) alerts.message = "Star at least one spot first."
                 else vm.work(alerts) {
@@ -156,7 +164,7 @@ fun SettingsScreen(
                     alerts.message = "Checked at ${java.time.Instant.ofEpochMilli(vm.nowMs).atZone(java.time.ZoneId.systemDefault()).format(CLOCK_FMT)}.\n$words"
                 }
             }) { Text("Check now") }
-            if (alerts.busy) Banner("Checking…") else alerts.message?.let { Banner(it) }
+            if (alerts.busy) Banner("Checking…", Modifier.bringIntoViewRequester(seen)) else alerts.message?.let { Banner(it, Modifier.bringIntoViewRequester(seen)) }
             Text("Both want wind in your range from a direction that works, daylight, no thunderstorm forecast and the tide above the spot's limit. One alert per spot per day.", style = small, color = dim)
             Text("Android may delay background checks to save battery, so an alert can come late or not at all. A station is not the beach: the wind there can differ, " +
                 "and less so once five of your sessions at the spot have been set against the same station. " +

@@ -1,7 +1,9 @@
 package com.darcooper.kite.domain
 
+import com.darcooper.kite.data.Session
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import kotlin.math.roundToInt
 
 /** One wind reading at a moment: a station report or one forecast hour. */
 data class WindSample(val epochSec: Long, val kn: Double, val gustKn: Double?, val dirDeg: Double?)
@@ -27,6 +29,26 @@ fun windowWind(samples: List<WindSample>, startMs: Long, endMs: Long, padSec: Lo
         samples = inside.size,
         minKn = inside.minOf { it.kn },
         maxKn = inside.maxOf { it.kn },
+    )
+}
+
+/** Where a session's wind figure came from when it was taken from the forecast. */
+fun forecastDetail(w: WindowWind): String = "Forecast average over ${w.samples} h (${w.minKn.roundToInt()} to ${w.maxKn.roundToInt()} kn)"
+
+/** Begins the note that a figure from a source was moved to what the user's own readings at the spot had shown. */
+const val ADJUSTED = "Adjusted"
+
+/**
+ * A session logged when the app still went by the forecast over the land beside a spot, given the
+ * one over the water, [sea], for the same hours. Where that was also the session's own wind
+ * figure it follows, unless your readings had moved it to what the beach gets.
+ */
+fun overWater(s: Session, sea: WindowWind): Session {
+    val read = s.copy(modelKn = sea.kn, modelOverWater = true)
+    if (s.windSource != "model" || ADJUSTED in s.windDetail) return read
+    return read.copy(
+        windKn = sea.kn.roundToInt().coerceAtLeast(1).toDouble(), gustKn = sea.gustKn?.roundToInt()?.toDouble(), dirDeg = sea.dirDeg?.roundToInt() ?: s.dirDeg,
+        windDetail = "${forecastDetail(sea)}, read again over the water. Over land it was ${s.windKn.roundToInt()} kn.",
     )
 }
 

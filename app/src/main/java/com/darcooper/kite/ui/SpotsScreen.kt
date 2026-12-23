@@ -1,6 +1,8 @@
 package com.darcooper.kite.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -47,11 +49,13 @@ import com.darcooper.kite.domain.rideWindows
 import com.darcooper.kite.domain.compass
 import com.darcooper.kite.domain.shoreRating
 
+private const val MONTHS_MODE = 3
+
 /** Every spot as a list: favourites first, then nearest (or by name without a GPS fix). */
 @Composable
 fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    // 0 nearest, 1 best today, 2 best tomorrow.
+    // 0 nearest, 1 best today, 2 best tomorrow, 3 best months.
     var mode by rememberSaveable { mutableStateOf(initialMode) }
     val favs = vm.favourites
     val byDistance = vm.spots
@@ -65,14 +69,14 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
     val candidates = byDistance.filter { s -> s.id in favs || (vm.distanceTo(s)?.let { it <= vm.settings.rankRadiusKm } ?: false) }
     val range = vm.rideRange
     val now = vm.nowMs
-    val ranked: Map<String, Ranked> = if (mode == 0) emptyMap() else candidates.mapNotNull { s ->
+    val ranked: Map<String, Ranked> = if (mode == 0 || mode == MONTHS_MODE) emptyMap() else candidates.mapNotNull { s ->
         val b = vm.briefs[s.id] ?: return@mapNotNull null
         bestWindow(s, b, vm.rangeAt(s.id), now, dayOffset = mode - 1, minHours = vm.settings.minHours)
             ?.let { w -> s.id to Ranked(w, b, goScore(w, vm.distanceTo(s))) }
     }.toMap()
     val sorted = if (mode == 0) byDistance else
         candidates.sortedWith(compareByDescending<Spot> { ranked[it.id]?.score ?: -1 }.thenBy { vm.distanceTo(it) ?: Double.MAX_VALUE })
-    LaunchedEffect(mode, candidates.map { it.id }, vm.refreshKey) { if (mode != 0) vm.loadBriefs(candidates) }
+    LaunchedEffect(mode, candidates.map { it.id }, vm.refreshKey) { if (mode != 0 && mode != MONTHS_MODE) vm.loadBriefs(candidates) }
     // Wind for the top of the list; more loads as the cache fills on later visits.
     LaunchedEffect(sorted.take(40).map { it.id }, vm.refreshKey) { vm.refreshNow(sorted) }
 
@@ -86,10 +90,14 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
             shape = RoundedCornerShape(50),
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Nearest", "Best today", "Best tomorrow").forEachIndexed { i, l ->
+        Row(Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Nearest", "Best today", "Best tomorrow", "Best months").forEachIndexed { i, l ->
                 FilterChip(mode == i, { mode = i }, { Text(l) })
             }
+        }
+        if (mode == MONTHS_MODE) {
+            MonthsList(vm, byDistance.filter { it.id in favs }.sortedBy { it.name }, onOpenSpot)
+            return@Column
         }
         if (mode != 0) {
             Text(
