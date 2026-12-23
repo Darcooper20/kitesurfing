@@ -181,12 +181,14 @@ data class SpotConditions(
     val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long,
     /** The sea data (water, waves, tide) did not load with this forecast. [marine] is then an older copy, or null. */
     val seaFailed: Boolean = false,
+    /** When [marine] was loaded, or 0 when that is not known. */
+    val seaAtMs: Long = if (seaFailed) 0 else fetchedAtMs,
 ) {
     /** What [model] says as an outlook. The marine forecast is the shorter one, or an old copy: for hours it does not cover the sea level is not known. */
     fun outlook(model: ModelSeries): Brief {
         val levels = marine?.run { times.zip(seaLevelM).toMap() }.orEmpty()
         return Brief(forecast.times, forecast.utcOffsetSec, model.speedKn, model.gustKn, model.dirDeg, forecast.isDay, forecast.weatherCode, fetchedAtMs,
-            forecast.times.map { levels[it] }, forecast.zone, seaFailed)
+            forecast.times.map { levels[it] }, forecast.zone, seaFailed, seaAtMs)
     }
 }
 
@@ -228,20 +230,26 @@ data class Brief(
     val zone: String = "",
     /** The sea level did not load with this outlook. What there is of [seaLevelM] was known before. */
     val seaFailed: Boolean = false,
+    /** When the newest of [seaLevelM] was loaded, or 0 when that is not known. */
+    val seaAtMs: Long = 0,
 ) {
     /** The hours as the clocks at the place show them, which after a change of the clocks are not those in [times]. */
     val shown: List<String> by lazy { com.darcooper.kite.domain.onTheClocks(times, utcOffsetSec, zone, fetchedAtMs) }
 
+    /** This outlook with the sea level that was loaded along with it, by local time. For the other hours it is not known. */
+    fun withSea(levels: Map<String, Double>): Brief = copy(seaLevelM = times.map { levels[it] }, seaAtMs = fetchedAtMs)
+
     /**
-     * This outlook with the sea level of the one [before] for the hours it has none for: that comes with a download of its
-     * own, which can be late or fail. When it did fail, all there is here is an older copy, and what was known before goes
-     * first. Not after a change of the clocks, when the same time is another moment.
+     * This outlook with what the [other] knows of the sea level. That has a download of its own, which can be late or fail,
+     * so the one that was loaded later goes first, whichever wind it came with, and the other fills the hours it does not
+     * cover. Not after a change of the clocks, when the same time is another moment.
      */
-    fun withSeaOf(before: Brief?): Brief {
-        if (before == null || before.utcOffsetSec != utcOffsetSec) return this
-        val known = before.times.zip(before.seaLevelM).toMap()
-        val levels = times.mapIndexed { i, t -> seaLevelM.getOrNull(i).let { own -> if (seaFailed) known[t] ?: own else own ?: known[t] } }
-        return if (levels.any { it != null }) copy(seaLevelM = levels, seaFailed = seaFailed || seaLevelM.isEmpty()) else this
+    fun withSeaOf(other: Brief?): Brief {
+        if (other == null || other.utcOffsetSec != utcOffsetSec) return this
+        val theirs = other.times.zip(other.seaLevelM).toMap()
+        val later = other.seaAtMs > seaAtMs
+        val levels = times.mapIndexed { i, t -> seaLevelM.getOrNull(i).let { own -> if (later) theirs[t] ?: own else own ?: theirs[t] } }
+        return if (levels.any { it != null }) copy(seaLevelM = levels, seaFailed = seaFailed || seaLevelM.isEmpty(), seaAtMs = maxOf(seaAtMs, other.seaAtMs)) else this
     }
 }
 

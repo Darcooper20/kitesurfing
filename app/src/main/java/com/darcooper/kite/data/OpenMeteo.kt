@@ -314,7 +314,7 @@ object OpenMeteo {
         if (tidal.isEmpty()) return briefs
         val levels = runCatching { fetchSeaLevels(tidal.map { it.value.lat to it.value.lon }, days) }.getOrNull() ?: return briefs
         val out = briefs.toMutableList()
-        tidal.zip(levels).forEach { (s, lv) -> out[s.index] = briefs[s.index].let { b -> b.copy(seaLevelM = b.times.map { lv[it] }) } }
+        tidal.zip(levels).forEach { (s, lv) -> out[s.index] = briefs[s.index].withSea(lv) }
         return out
     }
 

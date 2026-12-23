@@ -313,7 +313,7 @@ fun checkWords(windows: Result<List<com.darcooper.kite.work.SpotWindow>>, now: R
     val ahead = windows.fold(
         { found ->
             if (found.isEmpty()) "No rideable window at your starred spots in the next 48 hours."
-            else found.take(4).joinToString("\n") { "${it.spot.name}: ${it.whenText}, ${it.windText(Units.speed)}" }
+            else found.take(4).joinToString("\n") { "${it.spot.name}: ${it.whenText}, ${it.lineText(Units.speed)}" }
         },
         { "The forecast could not be checked: ${why(it)}" },
     )

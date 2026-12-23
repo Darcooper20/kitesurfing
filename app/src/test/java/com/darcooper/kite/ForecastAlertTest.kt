@@ -60,6 +60,12 @@ class ForecastAlertTest {
         assertTrue("the widget too: " + store.loadWidget(), store.loadWidget()!!.next.contains("33 km/h SW"))
     }
 
+    @Test fun `the widget says when the tide could not be checked`() {
+        store.saveUserSpots(listOf(north.copy(minTideM = 0.3))); store.saveFavourites(setOf("n"))
+        check(); assertTrue(store.loadWidget()!!.next, store.loadWidget()!!.next.endsWith("18 kn SW, tide not checked"))
+        check(0.6); assertTrue(store.loadWidget()!!.next, store.loadWidget()!!.next.endsWith("18 kn SW"))
+    }
+
     /** Three days from 21 Dec: 8 kn but for the hours given, from the south-west, light from 6 to 20. */
     private fun outlook(vararg on: Pair<Int, Double>) = brief(null).copy(
         times = (0 until 72).map { h -> "2026-12-%02dT%02d:00".format(21 + h / 24, h % 24) },

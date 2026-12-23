@@ -274,6 +274,9 @@ class LoadingTest {
     private fun outlook(kn: Double, days: Int) = Brief(List(days * 24) { java.time.LocalDate.of(2026, 12, 22).atStartOfDay().plusHours(it.toLong()).toString().take(16) }, 39_600,
         List(days * 24) { kn + it / 100.0 }, List(days * 24) { kn + 6 }, List(days * 24) { 210.0 }, List(days * 24) { 1 }, List(days * 24) { 1 }, noon)
 
+    /** With a sea level of [m] all through, loaded with the wind. */
+    private fun Brief.tide(m: Double) = withSea(times.associateWith { m })
+
     @Test fun `at a later hour a spot has its own forecast over the water, not the map's coarse one`() {
         val asked = ArrayList<Int>()
         val vm = MainViewModel(app, briefsFor = { l, days -> asked += days; l.map { outlook(20.0, days) } }, clock = { noon })
@@ -464,7 +467,7 @@ class LoadingTest {
         vm.loadBriefs(listOf(spot)); quiet()
         assertEquals(1, asked)
         assertEquals("all of it, and the Best model's whatever the page shows",
-            Brief(times, 39_600, List(48) { 25.0 }, List(48) { 30.0 }, List(48) { 200.0 }, List(48) { 1 }, List(48) { 3 }, now, List(48) { 0.2 }, "Australia/Melbourne"), vm.briefs["s1"])
+            Brief(times, 39_600, List(48) { 25.0 }, List(48) { 30.0 }, List(48) { 200.0 }, List(48) { 1 }, List(48) { 3 }, now, List(48) { 0.2 }, "Australia/Melbourne", seaAtMs = now), vm.briefs["s1"])
         now += 61 * 60_000; vm.loadBriefs(listOf(spot)); quiet(); vm.loadBriefs(listOf(spot)); quiet()
         assertEquals("too old by now", 2, asked)
         assertEquals("and the map's newer one stays", 20.12, vm.briefs["s1"]!!.speedKn[12]!!, 1e-9)
@@ -528,13 +531,66 @@ class LoadingTest {
     @Test fun `nor is it replaced by an older one from the phone`() {
         Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(), marine(), noon - 2 * 86_400_000L))
         val tidal = spot.copy(minTideM = 0.1)
-        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { sea.await() }, briefsFor = { l, days -> l.map { outlook(20.0, days).copy(seaLevelM = List(days * 24) { 0.05 }) } }, clock = { noon })
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { sea.await() }, briefsFor = { l, days -> l.map { outlook(20.0, days).tide(0.05) } }, clock = { noon })
         vm.loadBriefs(listOf(tidal)); quiet()
         vm.loadConditions(tidal); quiet(); vm.loadBriefs(listOf(tidal)); quiet()
         assertEquals("the page's wind", 25.0, vm.briefs["s1"]!!.speedKn[12])
         assertEquals("the map's tide, under the limit", 0.05, vm.briefs["s1"]!!.seaLevelM[12])
         sea.complete(marine()); quiet()
         assertEquals("until the page has its own", 0.2, vm.briefs["s1"]!!.seaLevelM[12])
+    }
+
+    /** Wind and sea level have a download each, so the newest sea level can come with the older wind. The page had it, and the map stayed with the one before. */
+    @Test fun `the sea level loaded last counts, whichever wind it came with`() {
+        var now = noon; var works = false
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(), marine(), noon - 3 * 86_400_000L))
+        val tidal = spot.copy(minTideM = 0.1)
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { if (works) marine().copy(seaLevelM = List(48) { 0.05 }) else throw IOException("timeout") },
+            briefsFor = { l, days -> l.map { outlook(20.0, days).copy(fetchedAtMs = now) } }, clock = { now })
+        fun page() = (vm.conditions["s1"] as LoadState.Ready).data.run { outlook(forecast.models[0]) }.withSeaOf(vm.briefs["s1"])
+        vm.loadConditions(tidal); quiet(); vm.loadBriefs(listOf(tidal)); quiet()
+        now += 7 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("the map's own wind", 20.12, vm.briefs["s1"]!!.speedKn[12]!!, 1e-9)
+        assertEquals("with all there is of the sea level, three days old", 0.2, vm.briefs["s1"]!!.seaLevelM[12])
+        works = true; now += 3 * 60_000; vm.loadConditions(tidal); quiet()
+        assertEquals("the page has a new one", 0.05, page().seaLevelM[12])
+        assertEquals("and so has the map", 0.05, vm.briefs["s1"]!!.seaLevelM[12])
+        assertEquals("with the newer wind", 20.12, vm.briefs["s1"]!!.speedKn[12]!!, 1e-9)
+        works = false; now += 31 * 60_000; vm.loadConditions(tidal); quiet()
+        assertEquals("the page's next wind comes without one", 0.05, page().seaLevelM[12])
+    }
+
+    /** Page and map load at any time, in any order, and any of it can fail. Each sea level is higher than the one before, so its height tells which one it is. */
+    @Test fun `page and map always go by the sea level that was loaded last`() {
+        val r = java.util.Random(7); var fromPage = 0; var fromMap = 0; var kept = 0
+        repeat(40) { run ->
+            app.filesDir.listFiles()?.forEach { it.deleteRecursively() }
+            var now = noon; var step = 1; var wind = false; var sea = false; var map = false; var loaded = 0.0; val said = ArrayList<String>()
+            fun level() = step / 100.0
+            if (r.nextBoolean()) { Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(), marine().copy(seaLevelM = List(48) { level() }), noon - r.nextInt(5 * 1440) * 60_000L)) }
+            val tidal = spot.copy(minTideM = 0.1); val fail = { throw IOException("timeout") }
+            val vm = MainViewModel(app, windFor = { if (wind) forecast(25.0) else fail() }, seaFor = { if (sea) marine().copy(seaLevelM = List(48) { level() }) else fail() },
+                briefsFor = { l, days -> if (!map) fail(); l.map { outlook(20.0, days).copy(fetchedAtMs = now).let { b -> if (sea) { loaded = level(); fromMap++; b.tide(level()) } else b } } }, clock = { now })
+            repeat(10) {
+                step++; now += (1 + r.nextInt(40)) * 60_000L; wind = r.nextInt(4) > 0; sea = r.nextInt(2) > 0; map = r.nextInt(4) > 0
+                val open = r.nextBoolean()
+                said += "$step ${if (open) "page" else "map"} +${(now - noon) / 60_000}" + (if (wind) " wind" else "") + (if (map) " map" else "") + if (sea) " sea" else ""
+                if (open) vm.loadConditions(tidal) else vm.loadBriefs(listOf(tidal))
+                val end = System.currentTimeMillis() + 3_000
+                do { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1) } while ((vm.conditions["s1"] as? LoadState.Ready)?.let { it.seaLoading || it.offline == "Refreshing…" } == true && System.currentTimeMillis() < end)
+                repeat(3) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1) }
+                val page = (vm.conditions["s1"] as? LoadState.Ready)?.data
+                // The newest the page has itself, which can be the copy that was on the phone.
+                val own = page?.marine?.seaLevelM?.get(12) ?: 0.0
+                if (own == level()) { loaded = own; fromPage++ }
+                val b = vm.briefs["s1"]
+                val shown = b?.seaLevelM?.getOrNull(12) ?: 0.0
+                if (b != null) assertTrue("run $run, the map goes by $shown and not by $loaded: $said", shown == loaded || loaded == 0.0 && shown == own)
+                if (page != null) assertEquals("run $run, the page: $said", maxOf(loaded, own), page.outlook(page.forecast.models[0]).withSeaOf(b).seaLevelM[12] ?: 0.0, 1e-9)
+                if (shown > 0 && b!!.seaFailed) kept++
+            }
+        }
+        assertTrue("all of it comes up: $fromPage from the page, $fromMap from the map, $kept times kept from before", fromPage > 30 && fromMap > 30 && kept > 30)
     }
 
     /** What was known of the first three days passed for all there is, so the days after them stayed unchecked for an hour. */

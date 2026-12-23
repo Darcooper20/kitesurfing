@@ -48,11 +48,16 @@ class ClockTest {
         assertEquals("03:00 is another moment by the new clocks", emptyList<Double?>(), outlook(2, 36_000).withSeaOf(before).seaLevelM)
         assertEquals("nothing known", listOf(null, null, null), outlook(4, 39_600, null, null, null).withSeaOf(before).seaLevelM)
         assertEquals(before, before.withSeaOf(null))
-        // An outlook whose own sea level did not load has that of an older copy, if any.
-        val copy = outlook(2, 39_600, 0.9, 0.9, 0.9).copy(seaFailed = true)
-        assertEquals("what was known before is the newer one", listOf(0.2, 0.3, 0.9), copy.withSeaOf(before).seaLevelM)
-        assertTrue("and still none of its own", copy.withSeaOf(before).seaFailed && outlook(2, 39_600).withSeaOf(before).seaFailed)
-        assertFalse(outlook(2, 39_600, 0.9, null, null).withSeaOf(before).seaFailed)
+        // It has a download of its own, so the one loaded later goes first, whichever wind it came with.
+        val own = outlook(2, 39_600, 0.9, 0.9, 0.9).copy(seaAtMs = 5)
+        assertEquals("the other was loaded later", listOf(0.2, 0.3, 0.9), own.withSeaOf(before.copy(seaAtMs = 6)).seaLevelM)
+        assertEquals(6L, own.withSeaOf(before.copy(seaAtMs = 6)).seaAtMs)
+        assertEquals("or earlier", listOf(0.9, 0.9, 0.9), own.withSeaOf(before.copy(seaAtMs = 4)).seaLevelM)
+        assertEquals(5L, own.withSeaOf(before.copy(seaAtMs = 4)).seaAtMs)
+        assertTrue("none loaded with this outlook, which stays so", own.copy(seaFailed = true).withSeaOf(before).seaFailed && outlook(2, 39_600).withSeaOf(before).seaFailed)
+        assertFalse(own.withSeaOf(before).seaFailed)
+        assertEquals("loaded with the wind", outlook(2, 39_600, 0.4, null, 0.6).copy(fetchedAtMs = 7, seaAtMs = 7),
+            outlook(2, 39_600).copy(fetchedAtMs = 7).withSea(mapOf("2027-04-04T02:00" to 0.4, "2027-04-04T04:00" to 0.6, "2027-04-04T05:00" to 0.8)))
     }
 
     @Test fun `an hour that starts on the half has a now too`() {

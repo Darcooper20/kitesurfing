@@ -208,6 +208,7 @@ private fun RankedRow(vm: MainViewModel, spot: Spot, onOpen: (String) -> Unit, r
                         vm.briefs[spot.id] == null -> "Loading…"
                         w == null -> "No rideable window"
                         else -> (listOf(w.clock(rank.brief.shown), w.windText(Units.speed)) + w.notes + listOfNotNull(
+                            "tide not checked".takeIf { com.darcooper.kite.domain.tideUnknown(spot, rank.brief, w) },
                             kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)?.name,
                             vm.distanceTo(spot)?.let(::fmtKm),
                         )).joinToString(" · ")

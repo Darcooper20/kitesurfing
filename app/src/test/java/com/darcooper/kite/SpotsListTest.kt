@@ -70,6 +70,15 @@ class SpotsListTest {
         assertEquals("the forecast calls it 13:00 to 16:00", 1, count("12:00 to 15:00"))
     }
 
+    @Test fun `a window for which the tide could not be checked says so`() {
+        store.saveUserSpots(listOf(lagoon.copy(minTideM = 0.2), waves))
+        val vm = vm(); listOf("lagoon", "waves").forEach { vm.briefs[it] = outlook { h -> if (h in 15..17) 20.0 else 5.0 } }
+        list(vm, 1)
+        assertEquals("two windows", 2, count("15:00 to 18:00")); assertEquals("of the spot with a tide limit", 1, count("tide not checked"))
+        vm.briefs["lagoon"] = vm.briefs["lagoon"]!!.copy(seaLevelM = List(48) { 0.4 }); rule.waitForIdle()
+        assertEquals(2, count("15:00 to 18:00")); assertEquals(0, count("tide not checked"))
+    }
+
     @Test fun `yesterday's wind is not shown as the wind now`() {
         store.saveNow(mapOf("lagoon" to NowWind(22.0, 28.0, 225.0, t - 20 * hour)))
         list(vm())

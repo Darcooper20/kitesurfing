@@ -71,6 +71,8 @@ data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) 
     val endMs: Long get() = hourMs(window.end) + 3_600_000L
 
     fun windText(unit: String): String = (listOf(window.windText(unit)) + window.notes).joinToString(", ")
+    /** The same with what one line has to say of the tide. */
+    fun lineText(unit: String): String = windText(unit) + if (tideUnchecked) ", tide not checked" else ""
 
     /** The spot has a tide limit and the sea level is not known for all of the window. */
     val tideUnchecked: Boolean get() = com.darcooper.kite.domain.tideUnknown(spot, brief, window)
@@ -145,7 +147,7 @@ object Alerts {
         val next = found.firstOrNull()
         val unit = settings.speedUnit
         store.saveWidget(WidgetData(
-            spots.first().name, outlooks.first(), next?.let { "Next: ${if (it.spot.id == spots.first().id) "" else it.spot.name + ", "}${it.weekdayText}, ${it.windText(unit)}" } ?: "No rideable window in 48 h",
+            spots.first().name, outlooks.first(), next?.let { "Next: ${if (it.spot.id == spots.first().id) "" else it.spot.name + ", "}${it.weekdayText}, ${it.lineText(unit)}" } ?: "No rideable window in 48 h",
             next?.endMs ?: (nowMs + 24 * 3_600_000L), unit,
         ))
         refreshWidget(ctx)

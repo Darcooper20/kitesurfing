@@ -395,15 +395,16 @@ class MainViewModel @JvmOverloads constructor(
 
     /**
      * Makes the forecast of the spot's page its outlook, unless the outlook is newer. With one forecast for both, page and map
-     * cannot say different things. Not one that counts as old: the page says how old it is, the list of spots does not.
+     * cannot say different things. Of the sea level, which has a download of its own, both go by the newest there is. Not a
+     * forecast that counts as old: the page says how old it is, the list of spots does not.
      */
     private fun fromPage(spot: Spot) {
         val page = (conditions[spot.id] as? LoadState.Ready)?.data?.takeIf { fresh(it.fetchedAtMs, com.darcooper.kite.domain.OLD_FORECAST_MS) } ?: return
         val best = page.forecast.models.firstOrNull { it.model == WindModel.BEST } ?: return
         val b = briefs[spot.id]
-        if (b != null && b.fetchedAtMs > page.fetchedAtMs) return
+        val outlook = page.outlook(best)
         // The page's sea data comes in after its wind, so the same forecast can have more to say by now.
-        page.outlook(best).withSeaOf(b).let { if (it != b) briefs[spot.id] = it }
+        (if (b != null && b.fetchedAtMs > page.fetchedAtMs) b.withSeaOf(outlook) else outlook.withSeaOf(b)).let { if (it != b) briefs[spot.id] = it }
     }
 
     /** Loads the outlook of the first of [wanted] that have none, an old one, or one without the sea level a tide limit needs, or that ends too soon for [hoursAhead] from now. */
@@ -814,7 +815,7 @@ class MainViewModel @JvmOverloads constructor(
                 return@launch
             }
             // Until the sea data lands it counts as missing, so a visit after the app was closed asks for it again.
-            val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true)
+            val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true, seaAtMs = kept?.seaAtMs ?: 0)
             conditions[spot.id] = LoadState.Ready(wind, seaLoading = true)
             withContext(Dispatchers.IO) {
                 runCatching { store.saveConditions(spot.id, wind) }
@@ -836,7 +837,7 @@ class MainViewModel @JvmOverloads constructor(
     private suspend fun putSea(spot: Spot, marine: com.darcooper.kite.data.Marine?) {
         if (moved(spot)) return
         val now = conditions[spot.id] as? LoadState.Ready ?: return
-        val data = if (marine != null) now.data.copy(marine = marine, seaFailed = false) else now.data
+        val data = if (marine != null) now.data.copy(marine = marine, seaFailed = false, seaAtMs = clock()) else now.data
         conditions[spot.id] = now.copy(data = data, seaLoading = false)
         fromPage(spot)
         if (marine != null) withContext(Dispatchers.IO) { runCatching { store.saveConditions(spot.id, data) } }
