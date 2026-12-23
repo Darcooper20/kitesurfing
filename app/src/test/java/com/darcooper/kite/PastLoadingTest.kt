@@ -64,7 +64,7 @@ class PastLoadingTest {
         val gate = CompletableDeferred<Unit>()
         season = { if (it.id == "b") gate.await(); wind(20.0) }
         val vm = vm()
-        vm.loadSeasons(listOf(a, b, c)); until("the second place") { vm.seasonStatus == "Loading Bells, 2 of 3…" }
+        vm.loadSeasons(listOf(a, b, c)); until("the second place") { vm.seasonStatus == "Loading Bells, 2 of 3…" && asked.size == 2 }
         vm.loadSeasons(listOf(c)); shadowOf(Looper.getMainLooper()).idle()
         assertEquals("a second tap starts nothing", listOf("a 2021-2025", "b 2021-2025"), asked)
         gate.complete(Unit); until("all of them") { vm.seasons.size == 3 && vm.seasonStatus == null }
