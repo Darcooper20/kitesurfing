@@ -292,6 +292,18 @@ class SpotPageTest {
         rule.onNodeWithText("but the tide is under this spot's limit", substring = true).assertIsDisplayed()
     }
 
+    /** The map's outlook has the sea level of three days, and the list looks five days ahead. It said "tide above 0.5 m" of them all. */
+    @Test fun `a window the sea level does not reach says that the tide is not checked`() {
+        val vm = show(spot = beach.copy(minTideM = 0.5), sea = null, seaFailed = true)
+        vm.briefs["s1"] = com.darcooper.kite.data.Brief(times.take(72), zone.totalSeconds, List(72) { 20.0 }, List(72) { 24.0 }, List(72) { 225.0 }, List(72) { 1 }, List(72) { 1 }, now, List(72) { 0.8 })
+        rule.waitForIdle()
+        assertEquals("of four windows only the last is past the third day", 1, count("tide not checked"))
+        val order = listOf("Thu 24 Dec, 06:00", "Fri 25 Dec, 06:00", "tide not checked", "tide above +0.5 m where the sea level is known")
+        assertEquals(order, order.sortedBy { top(it) })
+        vm.briefs["s1"] = vm.briefs["s1"]!!.copy(times = times, seaLevelM = List(240) { 0.8 }); rule.waitForIdle()
+        assertEquals(0, count("tide not checked")); assertEquals(0, count("where the sea level is known")); assertEquals(1, count("tide above +0.5 m"))
+    }
+
     @Test fun `an empty cell in the table is explained, for the wind and for the rain`() {
         show(rain = List(240) { 0.0 })
         assertEquals(1, count("Empty wind cells are past that model's range. Rain under 20% or 0.1 mm is left empty."))

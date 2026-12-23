@@ -198,6 +198,15 @@ class OnNowAlertTest {
         assertNotNull(checkAt("15:10", b).on)
     }
 
+    /** For some places the sea model has no level at all. Waiting for one there would be for ever. */
+    @Test fun whereThereIsNoSeaLevelTheSecondAlertDoesNotWaitForOne() {
+        store.saveUserSpots(listOf(beach.copy(minTideM = 0.0)))
+        val b = brief().copy(weatherCode = List(48) { if (it == 13) 95 else 1 }, seaLevelM = List(48) { null })
+        assertNotNull(checkAt("09:00", b).on)
+        val second = checkAt("15:10", b).on
+        assertTrue("it says that the tide was not checked, as the first did", second!!.tideUnchecked)
+    }
+
     @Test fun windOutsideTheRangeIsNotAnnouncedAndIsLookedAtAgainLater() {
         val found = check(stationKn = 9.0)
         assertNull(found.single().on)

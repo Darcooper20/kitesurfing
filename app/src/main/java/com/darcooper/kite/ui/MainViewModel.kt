@@ -395,10 +395,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /**
      * Makes the forecast of the spot's page its outlook, unless the outlook is newer. With one forecast for both, page and map
-     * cannot say different things. Not one too old for an outlook: the page says how old it is, the map does not.
+     * cannot say different things. Not one that counts as old: the page says how old it is, the list of spots does not.
      */
     private fun fromPage(spot: Spot) {
-        val page = (conditions[spot.id] as? LoadState.Ready)?.data?.takeIf { fresh(it.fetchedAtMs, BRIEF_CACHE_MS) } ?: return
+        val page = (conditions[spot.id] as? LoadState.Ready)?.data?.takeIf { fresh(it.fetchedAtMs, com.darcooper.kite.domain.OLD_FORECAST_MS) } ?: return
         val best = page.forecast.models.firstOrNull { it.model == WindModel.BEST } ?: return
         val b = briefs[spot.id]
         if (b != null && b.fetchedAtMs > page.fetchedAtMs) return
@@ -418,7 +418,7 @@ class MainViewModel @JvmOverloads constructor(
         val need = wanted.distinctBy { it.id }.filter { s ->
             val b = briefs[s.id]
             b == null || !fresh(b.fetchedAtMs, BRIEF_CACHE_MS) || indexForEpoch(b.times, b.utcOffsetSec, until) < 0 ||
-                s.minTideM != null && b.seaLevelM.isEmpty() && !fresh(b.fetchedAtMs, SEA_AGAIN_MS)
+                s.minTideM != null && (b.seaFailed || b.seaLevelM.isEmpty()) && !fresh(b.fetchedAtMs, SEA_AGAIN_MS)
         }.take(OpenMeteo.MAX_BATCH)
         // What failed before was for spots that are not wanted now.
         if (need.isEmpty()) { rankStatus = null; return }

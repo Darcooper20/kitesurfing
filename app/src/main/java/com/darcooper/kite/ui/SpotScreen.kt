@@ -642,6 +642,8 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
     val range = rides.range
     val tideChecked = spot.minTideM != null && rides.outlook.seaLevelM.drop(rides.now).any { it != null }
     val wins = rides.windows.take(4)
+    // The sea level can be known for the next days only.
+    val noTide = if (tideChecked) wins.filter { com.darcooper.kite.domain.tideUnknown(spot, rides.outlook, it) } else emptyList()
     val list = spot.dirMask?.takeIf { it and ALL_SECTORS != 0 }
     // Only the calls of the best match were looked back at, and after a month that says little about new ones.
     val lookedAt = vm.aheads[spot.id]?.takenMs?.takeIf { model.model == com.darcooper.kite.data.WindModel.BEST && vm.nowMs - it < 30 * 86_400_000L }
@@ -658,7 +660,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
                     val kite = kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)
                     val lead = (w.start - rides.now + 12) / 24
                     val lately = odds?.firstOrNull { it.daysAhead == lead && it.called >= com.darcooper.kite.domain.MIN_CALLS }
-                    Text((listOf(w.windText(Units.speed)) + w.notes + listOfNotNull(kite?.let { "take the ${it.name}" },
+                    Text((listOf(w.windText(Units.speed)) + w.notes + listOfNotNull("tide not checked".takeIf { w in noTide }, kite?.let { "take the ${it.name}" },
                         lately?.let { "${counted(lead, "day")} ahead: ${it.came} of ${it.called} such calls came true" })).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -667,7 +669,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
         }
         Text(
             (if (range.learned) "Range learned from your sessions. " else "Range from Settings until a kite has $MIN_FIT_SESSIONS sessions across 3 kn or more of wind. ") +
-                "Daylight only, none within $STORM_CLEAR_H h before a thunderstorm or $STORM_GONE_H h after, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) 
+                "Daylight only, none within $STORM_CLEAR_H h before a thunderstorm or $STORM_GONE_H h after, rain lowers the score" + (if (tideChecked) ", tide above %+.1f m".format(spot.minTideM) + (if (noTide.isEmpty()) "" else " where the sea level is known")
                 else if (spot.minTideM != null) (if (data.seaFailed) ", tide not checked (the sea data did not load)" else ", tide not checked (no sea level forecast here)") else "") + when {
                     list != null -> ", wind from ${maskText(list)} only."
                     spot.seaBearing != null -> ", no wind blowing out to sea, and a low score for wind just off the land."

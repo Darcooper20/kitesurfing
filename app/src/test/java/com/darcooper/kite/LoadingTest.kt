@@ -428,7 +428,7 @@ class LoadingTest {
             now += 60_000
         }
         assertEquals("at 12:00, once more at 12:02, and then every five minutes until 12:30", 8, winds)
-        assertTrue("the other each minute: $waves", waves >= 31)
+        assertTrue("the other each minute, with its three requests: $waves", waves >= 3 * 31)
     }
 
     /** The wind for the map comes in several requests at once. Only the last one's failure counted. */
@@ -477,7 +477,7 @@ class LoadingTest {
         vm.loadConditions(tidal); quiet()
         vm.loadBriefs(listOf(spot.copy(id = "s2"))); vm.loadBriefs(listOf(tidal)); quiet()
         assertEquals("while others still load", 25.0, vm.briefs["s1"]!!.speedKn[12]!!, 0.0)
-        assertEquals("the sea is not in yet", emptyList<Double?>(), vm.briefs["s1"]!!.seaLevelM)
+        assertTrue("the sea is not in yet", vm.briefs["s1"]!!.run { seaFailed && seaLevelM.all { it == null } })
         sea.complete(marine()); quiet()
         assertEquals("what comes in later is taken over too, at once", 0.2, vm.briefs["s1"]!!.seaLevelM[12]!!, 0.0)
         slow.complete(Unit); quiet()
@@ -492,7 +492,7 @@ class LoadingTest {
         val tidal = spot.copy(minTideM = 0.1)
         vm.loadConditions(tidal); quiet()
         vm.loadBriefs(listOf(tidal)); quiet()
-        assertEquals("not known for today, which is no sea level to go by", emptyList<Double?>(), vm.briefs["s1"]!!.seaLevelM)
+        assertEquals("not known for today", List<Double?>(48) { null }, vm.briefs["s1"]!!.seaLevelM)
         sea.complete(marine()); quiet()
         assertEquals("known", 0.2, vm.briefs["s1"]!!.seaLevelM[12])
     }
@@ -522,6 +522,60 @@ class LoadingTest {
         assertEquals("the tide of before", 0.12, vm.briefs["s1"]!!.seaLevelM[13])
         levels = List(72) { 0.5 }; now += 61 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
         assertEquals("until a new one is in", 0.5, vm.briefs["s1"]!!.seaLevelM[13])
+    }
+
+    /** The sea data of the page did not load, so the page goes by its last copy. The map has loaded the sea level since then, and it is lower. */
+    @Test fun `nor is it replaced by an older one from the phone`() {
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(), marine(), noon - 2 * 86_400_000L))
+        val tidal = spot.copy(minTideM = 0.1)
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { sea.await() }, briefsFor = { l, days -> l.map { outlook(20.0, days).copy(seaLevelM = List(days * 24) { 0.05 }) } }, clock = { noon })
+        vm.loadBriefs(listOf(tidal)); quiet()
+        vm.loadConditions(tidal); quiet(); vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("the page's wind", 25.0, vm.briefs["s1"]!!.speedKn[12])
+        assertEquals("the map's tide, under the limit", 0.05, vm.briefs["s1"]!!.seaLevelM[12])
+        sea.complete(marine()); quiet()
+        assertEquals("until the page has its own", 0.2, vm.briefs["s1"]!!.seaLevelM[12])
+    }
+
+    /** What was known of the first three days passed for all there is, so the days after them stayed unchecked for an hour. */
+    @Test fun `a sea level known for some hours only is asked for again too`() {
+        var now = noon; val asked = ArrayList<Int>(); var works = true
+        val tidal = spot.copy(minTideM = 0.3)
+        val vm = MainViewModel(app, briefsFor = { l, days -> asked += days; l.map { outlook(20.0, days).copy(seaLevelM = if (works) List(days * 24) { 0.5 } else emptyList(), fetchedAtMs = now) } }, clock = { now })
+        vm.loadBriefs(listOf(tidal)); quiet()
+        works = false; now += 20 * 60_000; vm.loadBriefs(listOf(tidal), 76); quiet()
+        assertEquals("today's is still known", 0.5, vm.briefs["s1"]!!.seaLevelM[13])
+        assertNull("that day's is not", vm.briefs["s1"]!!.seaLevelM[12 + 76])
+        works = true; now += 4 * 60_000; vm.loadBriefs(listOf(tidal), 76); quiet()
+        assertEquals("not at once", 2, asked.size)
+        now += 2 * 60_000; vm.loadBriefs(listOf(tidal), 76); quiet()
+        assertEquals(0.5, vm.briefs["s1"]!!.seaLevelM[12 + 76])
+        now += 30 * 60_000; vm.loadBriefs(listOf(tidal), 76); quiet()
+        assertEquals("and then no more", 3, asked.size)
+    }
+
+    /** The copy of a page last opened a week ago ends with this morning. */
+    @Test fun `also when all there is comes from the page's old copy`() {
+        var now = noon; var asked = 0
+        Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(), marine().copy(seaLevelM = List(48) { if (it < 6) 0.2 else null }), noon - 7 * 86_400_000L))
+        val tidal = spot.copy(minTideM = 0.1)
+        val vm = MainViewModel(app, windFor = { forecast(25.0) }, seaFor = { throw IOException("timeout") }, briefsFor = { l, days -> asked++; l.map { outlook(20.0, days).copy(seaLevelM = List(days * 24) { 0.05 }, fetchedAtMs = now) } }, clock = { now })
+        vm.loadConditions(tidal); quiet(); vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals("the page's forecast does for now", 0, asked)
+        now += 6 * 60_000; vm.loadBriefs(listOf(tidal)); quiet()
+        assertEquals(1, asked); assertEquals(0.05, vm.briefs["s1"]!!.seaLevelM[13])
+    }
+
+    /** Up to the age from which the map tells it. A thunderstorm in it was on the page, and on the map "Thunderstorms not checked." */
+    @Test fun `without a newer one the page's forecast serves the map for two hours`() {
+        for ((minutes, serves) in listOf(70 to true, 119 to true, 121 to false)) {
+            Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(25.0), null, noon - minutes * 60_000L))
+            var asked = 0
+            val vm = MainViewModel(app, windFor = { throw IOException("no route to host") }, briefsFor = { _, _ -> asked++; throw IOException("no route to host") }, clock = { noon })
+            vm.loadConditions(spot); quiet(); vm.loadBriefs(listOf(spot)); quiet()
+            assertEquals("$minutes", serves, vm.briefs["s1"]?.speedKn?.get(12) == 25.0)
+            assertEquals("$minutes: a newer one is asked for", 1, asked)
+        }
     }
 
     /** Without a connection the page shows its last copy and says how old it is. The map and the list of spots would not, so they do without. */

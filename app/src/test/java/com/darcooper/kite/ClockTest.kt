@@ -12,7 +12,9 @@ import com.darcooper.kite.domain.stormAhead
 import com.darcooper.kite.ui.hourLabel
 import com.darcooper.kite.ui.peekTimeLabel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 
@@ -46,6 +48,11 @@ class ClockTest {
         assertEquals("03:00 is another moment by the new clocks", emptyList<Double?>(), outlook(2, 36_000).withSeaOf(before).seaLevelM)
         assertEquals("nothing known", listOf(null, null, null), outlook(4, 39_600, null, null, null).withSeaOf(before).seaLevelM)
         assertEquals(before, before.withSeaOf(null))
+        // An outlook whose own sea level did not load has that of an older copy, if any.
+        val copy = outlook(2, 39_600, 0.9, 0.9, 0.9).copy(seaFailed = true)
+        assertEquals("what was known before is the newer one", listOf(0.2, 0.3, 0.9), copy.withSeaOf(before).seaLevelM)
+        assertTrue("and still none of its own", copy.withSeaOf(before).seaFailed && outlook(2, 39_600).withSeaOf(before).seaFailed)
+        assertFalse(outlook(2, 39_600, 0.9, null, null).withSeaOf(before).seaFailed)
     }
 
     @Test fun `an hour that starts on the half has a now too`() {

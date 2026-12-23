@@ -148,6 +148,13 @@ class ForecastAlertTest {
         assertEquals(listOf("North Beach"), shown().map { it.title().substringBefore(":") })
     }
 
+    @Test fun `the tide is checked when it is known for all hours of the window`() {
+        val b = brief(0.6); val w = com.darcooper.kite.domain.RideWindow(13, 17, 20.0, 200.0, 80)
+        assertEquals(false, com.darcooper.kite.work.SpotWindow(north.copy(minTideM = 0.3), w, b).tideUnchecked)
+        assertEquals(true, com.darcooper.kite.work.SpotWindow(north.copy(minTideM = 0.3), w, b.copy(seaLevelM = b.seaLevelM.take(16))).tideUnchecked)
+        assertEquals("no limit", false, com.darcooper.kite.work.SpotWindow(north, w, b.copy(seaLevelM = emptyList())).tideUnchecked)
+    }
+
     @Test fun `a tide limit that could not be checked is said, one that was is not`() {
         store.saveUserSpots(listOf(north.copy(minTideM = 0.3), south))
         check()

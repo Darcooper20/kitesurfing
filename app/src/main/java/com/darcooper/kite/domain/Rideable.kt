@@ -190,6 +190,9 @@ private fun stormWords(i: Int, storm: Int, now: Boolean, clock: (Int) -> String)
 
 private fun tideTooLow(spot: Spot, b: Brief, i: Int): Boolean = spot.minTideM != null && b.seaLevelM.getOrNull(i)?.let { it < spot.minTideM } == true
 
+/** Whether the tide could not be checked for [w]: the spot has a limit, and the sea level is not known for all of its hours. */
+fun tideUnknown(spot: Spot, b: Brief, w: RideWindow): Boolean = spot.minTideM != null && (w.start..w.end).any { b.seaLevelM.getOrNull(it) == null }
+
 /** [hourScore] of hour [i], and zero too when a thunderstorm is close, most of it is dark, or the tide is known to be too low for the spot. */
 private fun scoreAt(spot: Spot, b: Brief, range: RideRange, i: Int): Int =
     if (stormNear(b, i) != null || lightMin(spot, b, i) < MIN_LIGHT_MIN || tideTooLow(spot, b, i)) 0
@@ -346,14 +349,14 @@ enum class HourCall { GO, MAYBE, NO, OFFSHORE }
 private const val DARK = "It is dark."
 
 /**
- * What is wrong with the light of hour [i], or null when enough of it is light. In the hour [nowMs]
- * is in only what is left counts, and nothing before the sun is up. Without [nowMs] the hour is
- * looked at as a whole, as one to come. [clock] tells the time so many minutes into it.
+ * What is wrong with the light of hour [i], or null when enough of it is light. Before sunset only
+ * what is left from [atMs] on counts. When that moment is [now], nothing counts before the sun is up.
+ * [clock] tells the time so many minutes into the hour.
  */
-private fun tooDark(spot: Spot, b: Brief, i: Int, nowMs: Long?, clock: (Int) -> String): String? {
+private fun tooDark(spot: Spot, b: Brief, i: Int, atMs: Long, now: Boolean = true, clock: (Int) -> String): String? {
     val light = lightOf(spot, b, i)
-    val left = if (nowMs == null) light.min else lightLeftMin(spot, b, i, nowMs)
-    val gone = if (nowMs == null) -1 else minutesGone(b, i, nowMs)
+    val left = lightLeftMin(spot, b, i, atMs)
+    val gone = if (now) minutesGone(b, i, atMs) else -1
     return when {
         left == 0 -> DARK
         light.from > 0 && (left < MIN_LIGHT_MIN || gone in 0 until light.from) -> "The sun ${if (gone < light.from) "rises" else "only rose"} at ${clock(light.from)}."
@@ -396,8 +399,8 @@ fun mapHour(
     // Without the spot's own forecast there is only the sun to go by.
     val sunMin = if (i >= 0) 60 else (daylightLeftSec(spot.lat, spot.lon, atMs / 1000) / 60).toInt()
     val dark = when {
-        // Where clocks are half an hour off, a later moment can lie in the hour that has begun.
-        b != null && i >= 0 -> tooDark(spot, b, i, nowMs.takeIf { atMs <= it }) { clock(i, it) }
+        // Where clocks are half an hour off, a later moment is in the middle of an hour, which can be the one that has begun.
+        b != null && i >= 0 -> tooDark(spot, b, i, atMs, now = atMs <= nowMs) { clock(i, it) }
         sunMin == 0 -> DARK
         sunMin < MIN_LIGHT_MIN -> "Less than half an hour of daylight left."
         else -> null
@@ -485,7 +488,7 @@ fun rideAnswer(
     val notes = w.notes.joinToString("") { ", $it" } + "."
     // A green light on a beach whose direction is unknown could be an offshore wind.
     val unknown = if (spot.directionKnown) "" else " Beach direction not set: check it does not blow out to sea."
-    val tide = if (spot.minTideM != null && b.seaLevelM.getOrNull(w.start) == null) " Tide not checked: no sea level for that time." else ""
+    val tide = if (tideUnknown(spot, b, w)) " Tide not checked: no sea level for that time." else ""
     fun take(windKn: Double, peakKn: Double) = kiteFor(windKn, peakKn)?.let { " Take the $it." } ?: ""
     // Before sunrise the first window can begin in this very hour and still be to come.
     if (w.start == now && why == null) {

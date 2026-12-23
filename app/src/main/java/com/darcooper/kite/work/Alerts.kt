@@ -72,8 +72,8 @@ data class SpotWindow(val spot: Spot, val window: RideWindow, val brief: Brief) 
 
     fun windText(unit: String): String = (listOf(window.windText(unit)) + window.notes).joinToString(", ")
 
-    /** The spot has a tide limit and the sea level for the window is not known. */
-    val tideUnchecked: Boolean get() = spot.minTideM != null && brief.seaLevelM.getOrNull(window.start) == null
+    /** The spot has a tide limit and the sea level is not known for all of the window. */
+    val tideUnchecked: Boolean get() = com.darcooper.kite.domain.tideUnknown(spot, brief, window)
 
     /** Identifies the window by spot and day, so a shifting forecast does not re-announce it. */
     val key: String get() = spot.id + "@" + brief.times[window.start].take(10)
@@ -208,8 +208,8 @@ object Alerts {
                     runCatching { stations(spot) }.fold(
                         { readings ->
                             val v = onNowVerdict(spot, readings, range(spot), sessions, nowSec, brief, settings.speedUnit)
-                            // Whether what ended the alert before is over, only a forecast can tell.
-                            val blind = v.on != null && (v.on.stormUnchecked || v.on.tideUnchecked)
+                            // Whether what ended the alert before is over, only a forecast can tell. That a place has no sea level at all is an answer too.
+                            val blind = v.on != null && (v.on.stormUnchecked || v.on.tideUnchecked && brief?.seaLevelM.isNullOrEmpty())
                             if (notify && blind && announcedBefore(spot, nowSec, sent)) NowVerdict(spot, null, "not checked: no forecast to tell whether it is on again", NowKind.FAILED) else v
                         },
                         { e ->
