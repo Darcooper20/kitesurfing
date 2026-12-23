@@ -32,7 +32,7 @@ object OpenMeteo {
      * Which point of a model's grid stands for a place. Left alone the service takes one on land,
      * and over land the wind is slower than on the beach. Set against a year of measurements at 27
      * beaches and piers, the point on land had 50% as many days of 15 kn as were measured and the
-     * one on water 95%: see README. Where there is no water near it takes the nearest point.
+     * one on water 95%: see README. Where there is no water near, an answer comes all the same.
      */
     private const val ON_WATER = "&cell_selection=sea"
 
@@ -287,7 +287,7 @@ object OpenMeteo {
     fun seaLevelUrl(points: List<Pair<Double, Double>>, days: Int): String =
         "https://marine-api.open-meteo.com/v1/marine?latitude=" + points.joinToString(",") { it.first.toString() } +
             "&longitude=" + points.joinToString(",") { it.second.toString() } +
-            "&hourly=sea_level_height_msl&forecast_days=$days&timezone=auto"
+            "&hourly=sea_level_height_msl&forecast_days=${minOf(days, MARINE_DAYS)}&timezone=auto"
 
     /** Hourly sea level per point as local time to metres, in the order given. */
     suspend fun fetchSeaLevels(points: List<Pair<Double, Double>>, days: Int = 3): List<Map<String, Double>> = withContext(Dispatchers.IO) {
@@ -326,6 +326,7 @@ object OpenMeteo {
         withContext(Dispatchers.IO) { parseSeason(httpGet(seasonUrl(lat, lon, firstYear, lastYear), 90_000)) }
 
     fun parseSeason(body: String): PastWind = pastWind(parseRoot(body)["hourly"]!!.jsonObject, "")
+        .also { w -> check((0 until w.hours).any { w.knAt(it) != null }) { "no past wind is kept for this place" } }
 
     /** The earliest forecasts kept for looking back at, in days before the hour they are for. */
     const val AHEAD_DAYS = 7

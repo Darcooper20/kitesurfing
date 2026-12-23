@@ -59,6 +59,24 @@ class PastWindTest {
         assertTrue(pastDays(w, beach, RideRange(14.0, 25.0, true)).single().rideable)
     }
 
+    @Test fun `and so is how long a window has to be`() {
+        val w = wind(jan1, 1) { _, h -> (if (h in 10..12) 20.0 else 5.0) to west }
+        assertEquals(listOf(true, true, false), listOf(1, 3, 4).map { pastDays(w, beach, range, it).single().rideable })
+        val once = wind(jan1, 1) { _, h -> (if (h == 10) 20.0 else 5.0) to west }
+        assertTrue(pastDays(once, beach, range, 1).single().rideable)
+    }
+
+    @Test fun `calls are counted by that length too`() {
+        val two = wind(jan1, 10) { _, h -> (if (h in 10..11) 20.0 else 5.0) to west }
+        assertEquals(listOf(10, 0), listOf(2, 3).map { aheadOdds(two, mapOf(1 to two), beach, range, it).single().called })
+    }
+
+    @Test fun `where it stayed dark there is nothing to judge`() {
+        val arctic = Spot("n", "Far north", 80.0, 0.0)
+        val w = wind(LocalDate.of(2025, 12, 1), 20) { _, _ -> 20.0 to west }
+        assertEquals(emptyList<AheadOdds>(), aheadOdds(w, mapOf(1 to w), arctic, range))
+    }
+
     @Test fun `a day belongs to the spot's own date`() {
         // At 145 degrees east the morning of 1 February starts while it is still January in Greenwich.
         val far = beach.copy(lat = -38.0, lon = 145.0)

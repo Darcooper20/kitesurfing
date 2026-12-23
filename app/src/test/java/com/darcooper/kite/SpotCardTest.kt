@@ -41,10 +41,10 @@ class SpotCardTest {
         }
     }
 
-    private fun card(now: NowWind?, hour: Int = 14, minute: Int = 10, hoursAhead: Int = 0, forecast: NowWind? = null): MainViewModel {
+    private fun card(now: NowWind?, hour: Int = 14, minute: Int = 10, hoursAhead: Int = 0, forecast: NowWind? = null, offTheMap: Boolean = false): MainViewModel {
         if (now != null) Store(app.filesDir).saveNow(mapOf("s1" to now))
         val vm = MainViewModel(app, currentFor = { throw IOException("offline") }, clock = { at(hour, minute) })
-        rule.setContent { SpotPeek(vm, beach, {}, {}, {}, hoursAhead = hoursAhead, forecast = forecast) }
+        rule.setContent { SpotPeek(vm, beach, {}, {}, {}, hoursAhead = hoursAhead, forecast = forecast, offTheMap = offTheMap) }
         rule.waitForIdle()
         return vm
     }
@@ -81,6 +81,16 @@ class SpotCardTest {
     @Test fun `for an hour ahead that is light it is`() {
         card(null, hoursAhead = 3, forecast = wind(at = 0))
         rule.onNodeWithText("Suits your 9 m", substring = true).assertIsDisplayed()
+    }
+
+    @Test fun `it says when the wind of a later hour is only read off the map`() {
+        card(null, hoursAhead = 3, forecast = wind(at = 0), offTheMap = true)
+        rule.onNodeWithText("Read off the map's wind, which is coarse on a coast. The spot's own forecast is not loaded yet.").assertIsDisplayed()
+    }
+
+    @Test fun `and not when it is the spot's own forecast`() {
+        card(null, hoursAhead = 3, forecast = wind(at = 0))
+        assertEquals(0, count("Read off the map"))
     }
 
     @Test fun `this morning's wind is not the wind now`() {

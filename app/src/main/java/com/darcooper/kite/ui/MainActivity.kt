@@ -110,7 +110,7 @@ private fun App(wanted: String? = null, onOpened: () -> Unit = {}, shared: Strin
     androidx.compose.runtime.LaunchedEffect(Unit) { runCatching { com.darcooper.kite.work.Alerts.schedule(ctx, vm.settings) } }
     androidx.compose.runtime.LaunchedEffect(vm.refreshKey) { runCatching { com.darcooper.kite.work.Alerts.freshen(ctx) } }
     androidx.compose.runtime.LaunchedEffect(vm.refreshKey) { vm.checkForUpdate(ctx) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { vm.readForecastsOverWater() }
+    androidx.compose.runtime.LaunchedEffect(vm.refreshKey) { vm.readForecastsOverWater() }
     // Null: not logging. Empty string: logging without a spot. Otherwise the spot id.
     var loggingFor by rememberSaveable { mutableStateOf<String?>(null) }
     var movingSpotId by rememberSaveable { mutableStateOf<String?>(null) }

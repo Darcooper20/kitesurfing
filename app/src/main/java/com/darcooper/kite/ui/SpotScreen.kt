@@ -648,8 +648,9 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
     val tideChecked = spot.minTideM != null && rides.outlook.seaLevelM.drop(rides.now).any { it != null }
     val wins = rides.windows.take(4)
     val list = spot.dirMask?.takeIf { it and ALL_SECTORS != 0 }
-    // Only the calls of the best match were looked back at.
-    val odds = if (model.model == com.darcooper.kite.data.WindModel.BEST) aheadOddsFor(vm, spot) else null
+    // Only the calls of the best match were looked back at, and after a month that says little about new ones.
+    val lookedAt = vm.aheads[spot.id]?.takenMs?.takeIf { model.model == com.darcooper.kite.data.WindModel.BEST && vm.nowMs - it < 30 * 86_400_000L }
+    val odds = if (lookedAt != null) aheadOddsFor(vm, spot) else null
     SectionCard("When to ride", trailing = "${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed}") {
         if (wins.isEmpty()) {
             Text("No rideable window in ${aheadWords(hoursKnown(rides.outlook, rides.now, AHEAD_H))} on ${model.model.label}.")
@@ -660,7 +661,7 @@ private fun Windows(vm: MainViewModel, spot: Spot, data: SpotConditions, rides: 
                 Column(Modifier.weight(1f)) {
                     Text("${dayLabel(f.times[w.start])}, ${w.clock(f.times)}", fontWeight = FontWeight.SemiBold)
                     val kite = kiteFor(vm.kites, vm.sessions, w.avgKn, w.peakKn, spot.id)
-                    val lead = (w.start - rides.now) / 24
+                    val lead = (w.start - rides.now + 12) / 24
                     val lately = odds?.firstOrNull { it.daysAhead == lead && it.called >= com.darcooper.kite.domain.MIN_CALLS }
                     Text((listOf(w.windText(Units.speed)) + w.notes + listOfNotNull(kite?.let { "take the ${it.name}" },
                         lately?.let { "${counted(lead, "day")} ahead: ${it.came} of ${it.called} such calls came true" })).joinToString(" · "),

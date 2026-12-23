@@ -96,7 +96,7 @@ class DirectionsUiTest {
             Forecast((0 until n).map { start.plusHours(it.toLong()).format(fmt) }, offset, List(n) { 20.0 },
                 listOf(ModelSeries(WindModel.BEST, List(n) { 20.0 }, List(n) { 24.0 }, List(n) { dirDeg })), isDay = List(n) { 1 },
                 weatherCode = List(n) { if (storm) 95 else 0 }),
-            null, System.currentTimeMillis(), overWater = true,
+            null, System.currentTimeMillis(),
         )
     }
 

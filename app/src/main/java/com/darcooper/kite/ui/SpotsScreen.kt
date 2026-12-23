@@ -96,7 +96,7 @@ fun SpotsScreen(vm: MainViewModel, initialMode: Int = 0, onOpenSpot: (String) ->
             }
         }
         if (mode == MONTHS_MODE) {
-            MonthsList(vm, byDistance.filter { it.id in favs }.sortedBy { it.name }, onOpenSpot)
+            MonthsList(vm, byDistance.filter { it.id in favs }.sortedBy { it.name }, searched = query.isNotBlank(), onOpenSpot)
             return@Column
         }
         if (mode != 0) {

@@ -91,7 +91,7 @@ class ScreenshotTest {
             (0 until mn).map { 0.45 * cos(2 * PI * (it - 3) / 12.4) + 0.12 * cos(2 * PI * it / 24.0) },
             (0 until mn).map { 0.4 + 0.2 * sin(it / 7.0) },
         )
-        return SpotConditions(forecast, marine, System.currentTimeMillis(), overWater = true)
+        return SpotConditions(forecast, marine, System.currentTimeMillis())
     }
 
     private fun vm(withData: Boolean = true): MainViewModel {

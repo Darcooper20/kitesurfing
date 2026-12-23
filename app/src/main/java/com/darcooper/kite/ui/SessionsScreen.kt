@@ -339,6 +339,9 @@ fun LogSessionScreen(
     var board by rememberSaveable { mutableStateOf(edit?.board ?: vm.sessions.firstOrNull()?.board ?: "") }
     var windSource by rememberSaveable { mutableStateOf(edit?.windSource ?: "manual") }
     var windDetail by rememberSaveable { mutableStateOf(edit?.windDetail ?: "") }
+    // As it stood when the form was opened: the app may read a session's forecast again meanwhile.
+    var modelKn by rememberSaveable { mutableStateOf(edit?.modelKn) }
+    var modelOverWater by rememberSaveable { mutableStateOf(edit?.modelOverWater == true) }
     // False while the wind may be filled in by the app; true once it is yours, and for a logged session until its time moves.
     var windFixed by rememberSaveable { mutableStateOf(edit != null) }
     fun own() { windFixed = true; windSource = "manual"; windDetail = "" }
@@ -380,7 +383,7 @@ fun LogSessionScreen(
     val here = found?.takeIf { it.spotId == spot?.id && it.win == win }
     val stationWin = here?.station
     val looked = here?.done == true
-    val loadedWin = forecast?.takeIf { loaded.overWater }?.models?.firstOrNull()?.let { m ->
+    val loadedWin = forecast?.models?.firstOrNull()?.let { m ->
         com.darcooper.kite.domain.windowWind(
             com.darcooper.kite.domain.forecastSamples(forecast.times, forecast.utcOffsetSec, m.speedKn, m.gustKn, m.dirDeg), win.first, win.second)
     }
@@ -412,7 +415,7 @@ fun LogSessionScreen(
     fun useModel(w: com.darcooper.kite.domain.WindowWind) {
         val add = modelOffset?.offsetKn ?: 0.0
         wind = (w.kn + add).roundToInt().coerceAtLeast(1); gust = w.gustKn?.let { (it + add).roundToInt() }; dir = w.dirDeg?.roundToInt() ?: dir
-        windSource = "model"
+        windSource = "model"; modelKn = w.kn; modelOverWater = true
         windDetail = com.darcooper.kite.domain.forecastDetail(w) + offsetNote(modelOffset, "the forecast")
     }
     // Prefer a station close enough to stand in for the beach, else the forecast.
@@ -440,8 +443,8 @@ fun LogSessionScreen(
                 // What the station and the forecast said belongs to the hours it was read for.
                 stationKn = if (same) edit?.stationKn else stationWin?.wind?.kn,
                 stationId = if (same) edit?.stationId else stationWin?.station?.stationId,
-                modelKn = if (same) edit?.modelKn else modelWin?.kn,
-                modelOverWater = if (same) edit?.modelOverWater == true else true,
+                modelKn = if (same) modelKn else modelWin?.kn,
+                modelOverWater = if (same) modelOverWater else true,
                 utcOffsetSec = if (edit != null) edit.utcOffsetSec else zone.rules.getOffset(Instant.ofEpochMilli(start)).totalSeconds,
             )
         )

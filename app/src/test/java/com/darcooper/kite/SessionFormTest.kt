@@ -29,14 +29,13 @@ import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.ActiveSession
 import com.darcooper.kite.data.Forecast
 import com.darcooper.kite.data.Kite
-import com.darcooper.kite.data.ModelSeries
 import com.darcooper.kite.data.Observation
 import com.darcooper.kite.data.Session
 import com.darcooper.kite.data.Spot
-import com.darcooper.kite.data.SpotConditions
 import com.darcooper.kite.data.Store
-import com.darcooper.kite.data.WindModel
 import com.darcooper.kite.domain.WindSample
+import com.darcooper.kite.domain.WindowWind
+import com.darcooper.kite.domain.overWater
 import com.darcooper.kite.ui.LogSessionScreen
 import com.darcooper.kite.ui.MainViewModel
 import com.darcooper.kite.ui.SessionsScreen
@@ -197,20 +196,29 @@ class SessionFormTest {
         assertTrue("and that is the forecast over the water", s.modelOverWater)
     }
 
-    @Test fun `a forecast over land left from an earlier version is not logged, the one over the water is looked up`() {
-        val first = ms(1, 0, 0)
-        val times = List(48) { java.time.Instant.ofEpochMilli(first).atZone(zone).toLocalDateTime().plusHours(it.toLong()).toString() }
-        val land = Forecast(times, zone.rules.getOffset(java.time.Instant.ofEpochMilli(first)).totalSeconds, List(48) { 20.0 },
-            listOf(ModelSeries(WindModel.BEST, List(48) { 11.0 }, List(48) { 14.0 }, List(48) { 200.0 })))
-        Store(app.filesDir).saveConditions(spot.id, SpotConditions(land, null, System.currentTimeMillis() - 60_000))
-        val vm = vm(past = { a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 17.0, 22.0, 210.0) } })
-        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, onPickSpot = {}) }
-        tap("Yesterday")
-        rule.waitUntil(5_000) { rule.onAllNodesWithText("17").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals("the old copy is no help", 0, rule.onAllNodesWithText("11").fetchSemanticsNodes().size)
-        tap("9 m"); tap("Ideal"); rule.onNodeWithText("Save session").performScrollTo().performClick()
+    /** Logged with the forecast over land, by a version before 0.15.0. */
+    private val guessed by lazy { old.copy(windKn = 14.0, gustKn = 18.0, windSource = "model", windDetail = "Forecast average over 3 h (12 to 15 kn)", stationKn = null, stationId = null, modelKn = 14.0) }
+
+    @Test fun `the forecast over the water, taken by hand, is marked as that`() {
+        Store(app.filesDir).saveSessions(listOf(guessed))
+        val vm = vm { a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 17.0, 22.0, 210.0) } }
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = guessed) }
+        val offer = "Forecast for those hours: 17 kn gusting 22"
+        rule.waitUntil(5_000) { rule.onAllNodesWithText(offer).fetchSemanticsNodes().isNotEmpty() }
+        tap(offer); tap("Save changes")
         val s = vm.sessions.single()
-        assertEquals(17.0, s.modelKn!!, 1e-9); assertTrue(s.modelOverWater)
+        assertEquals(17.0, s.windKn, 1e-9); assertEquals(17.0, s.modelKn!!, 1e-9); assertTrue(s.modelOverWater)
+    }
+
+    @Test fun `a form that was open while the app read the forecast again saves what it shows, still to be read again`() {
+        Store(app.filesDir).saveSessions(listOf(guessed))
+        val vm = vm()
+        var edit by mutableStateOf(guessed)
+        rule.setContent { LogSessionScreen(vm, spot, onClose = {}, edit = edit) }
+        edit = overWater(guessed, WindowWind(17.0, 22.0, 210.0, 3, 16.0, 18.0)); vm.putSession(edit)
+        rule.waitForIdle()
+        tap("Save changes")
+        assertEquals(guessed, vm.sessions.single())
     }
 
     @Test fun `wind the app found for other hours does not stay when nothing is found for the new ones`() {

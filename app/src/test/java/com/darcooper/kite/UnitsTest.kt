@@ -51,7 +51,7 @@ class UnitsTest {
         vm.setObservationsForTest("s1", listOf(Observation("YMEN", "Frankston", -38.1, 145.1, now / 1000 - 600, measured, null, 225.0, null, 14.0)))
         val times = List(24) { day.atTime(it, 0).toString() }
         val f = Forecast(times, 11 * 3600, List(24) { 20.0 }, listOf(ModelSeries(WindModel.BEST, List(24) { forecast }, List(24) { forecast }, List(24) { 225.0 })))
-        rule.setContent { Measured(vm, beach, SpotConditions(f, null, now, overWater = true)) }
+        rule.setContent { Measured(vm, beach, SpotConditions(f, null, now)) }
         rule.waitForIdle()
     }
 

@@ -1,7 +1,9 @@
 package com.darcooper.kite
 
+import com.darcooper.kite.data.NowWind
 import com.darcooper.kite.data.OpenMeteo
 import com.darcooper.kite.data.Session
+import com.darcooper.kite.data.Store
 import com.darcooper.kite.domain.WindowWind
 import com.darcooper.kite.domain.forecastRef
 import com.darcooper.kite.domain.overWater
@@ -12,7 +14,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 
 /**
  * The forecast of a kite spot is the one over the water. The service gives the one over the land
@@ -67,6 +71,24 @@ class OverWaterTest {
         fun noLand(url: String) = if ("cell_selection=land" in url) throw IOException("timeout") else hourly(1, 1)
         assertThrows(IOException::class.java) { runBlocking { OpenMeteo.fetchWind(-37.88, 144.81, ::noLand) } }
         assertThrows(IOException::class.java) { runBlocking { OpenMeteo.fetchBrief(at, 3, ::noLand) } }
+    }
+
+    @Test fun `the sea level is asked for no further ahead than it is forecast`() {
+        val points = listOf(-38.0 to 145.0)
+        assertTrue("forecast_days=3&" in OpenMeteo.seaLevelUrl(points, 3))
+        assertTrue("forecast_days=${OpenMeteo.MARINE_DAYS}&" in OpenMeteo.seaLevelUrl(points, OpenMeteo.FORECAST_DAYS))
+    }
+
+    @Test fun `what earlier versions had read over land is thrown away once, and nothing else`() {
+        val dir = Files.createTempDirectory("kite").toFile()
+        val land = listOf("now.json", "widget.json", "cache_s1.json", "kept_s1.json")
+        val rest = listOf("sessions.json", "sessions.json.last", "kites.json", "spots_user.json", "settings.json", "alerted.json", "backup_place.json")
+        (land + rest).forEach { File(dir, it).writeText("[]") }
+        Store(dir)
+        assertEquals(rest.toSet(), dir.list()!!.toSet() - "over_water")
+        Store(dir).saveNow(mapOf("s1" to NowWind(20.0, null, null, 1)))
+        assertEquals("what was read since stays", setOf("s1"), Store(dir).loadNow().keys)
+        dir.deleteRecursively()
     }
 
     private val sea = WindowWind(kn = 16.8, gustKn = 22.4, dirDeg = 201.6, samples = 3, minKn = 15.2, maxKn = 18.1)

@@ -95,6 +95,7 @@ import com.darcooper.kite.data.Spot
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.location.LocationComponentActivationOptions
 import org.maplibre.android.location.modes.CameraMode
 import org.maplibre.android.location.modes.RenderMode
@@ -446,12 +447,12 @@ fun MapScreen(
     }
 
     // Badges follow the time slider: with the wind layer on and a future hour chosen they show
-    // the forecast for that hour, read from the layer's grid. Otherwise the current wind.
-    val badgeField = vm.windField
+    // the forecast for that hour. Otherwise the current wind.
     val hoursAhead = vm.windHoursAhead
+    val later = vm.windLayerOn && hoursAhead > 0
     val current = vm.windsNow()
-    val nowSnapshot = remember(current, badgeField, hoursAhead, vm.windLayerOn, spots) {
-        badgeWinds(current, spots, if (vm.windLayerOn && hoursAhead > 0) vm::probe else null)
+    val nowSnapshot by remember(current, later, spots) {
+        androidx.compose.runtime.derivedStateOf { badgeWinds(current, spots, if (later) vm::windAhead else null) }
     }
     val byRideable = vm.badgesByRideable
     val shownSec = vm.windEpochHour * 3600 + if (hoursAhead == 0) vm.nowMs / 1000 % 3600 else 0
@@ -511,17 +512,17 @@ fun MapScreen(
     LaunchedEffect(map, spots, idleTick, vm.windLayerOn, vm.washMode, vm.stationsOn, vm.refreshKey) {
         val m = map ?: return@LaunchedEffect
         val b = m.projection.visibleRegion.latLngBounds
-        val centre = b.center
         m.locationComponent.takeIf { it.isLocationComponentActivated }?.lastKnownLocation
             ?.let { vm.myLocation = it.latitude to it.longitude }
         if (picking) return@LaunchedEffect
-        // Only spots on screen, nearest the centre first, so one request covers what is visible.
-        vm.refreshNow(
-            spots.filter { b.contains(LatLng(it.lat, it.lon)) }
-                .sortedBy { (it.lat - centre.latitude).let { d -> d * d } + (it.lon - centre.longitude).let { d -> d * d } }
-        )
+        vm.refreshNow(onScreen(spots, b))
         vm.loadWindGrid(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast)
         vm.loadStations(b.latitudeSouth, b.longitudeWest, b.latitudeNorth, b.longitudeEast, m.cameraPosition.zoom)
+    }
+    // For a later hour, the forecast of the spots themselves: of the one whose card is open first.
+    LaunchedEffect(map, spots, idleTick, later, hoursAhead > 48, peekId, vm.refreshKey) {
+        val m = map ?: return@LaunchedEffect
+        if (later && !picking) vm.loadBriefs(spots.filter { it.id == peekId } + onScreen(spots, m.projection.visibleRegion.latLngBounds), hoursAhead)
     }
     // Wind shadow follows the map, the wind layer's hour and any direction set by hand.
     LaunchedEffect(map, idleTick, vm.shadowOn, vm.shadowManualDir, vm.windField) {
@@ -665,8 +666,9 @@ fun MapScreen(
                 onLog = { onLogAt(peek.id) },
                 onClose = { peekId = null },
                 modifier = bottom,
-                hoursAhead = if (vm.windLayerOn) hoursAhead else 0,
-                forecast = if (vm.windLayerOn && hoursAhead > 0) nowSnapshot[peek.id] else null,
+                hoursAhead = if (later) hoursAhead else 0,
+                forecast = if (later) nowSnapshot[peek.id] else null,
+                offTheMap = later && vm.ownWindAhead(peek) == null,
                 chooseLabel = if (chooseFor != null) "Use this spot" else null,
             )
             stationPeek != null -> StationPeek(stationPeek!!, onClose = { stationPeek = null }, modifier = bottom)
@@ -901,8 +903,10 @@ fun SpotPeek(
     vm: MainViewModel, spot: Spot, onOpen: () -> Unit, onLog: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier,
     /** Hours ahead the card describes. 0 means the current wind. */
     hoursAhead: Int = 0,
-    /** The forecast for that hour, when [hoursAhead] is above 0. Null means the grid has nothing here. */
+    /** The forecast for that hour, when [hoursAhead] is above 0. Null means there is none yet. */
     forecast: NowWind? = null,
+    /** Whether [forecast] comes from the map's wind, not from the spot's own forecast. */
+    offTheMap: Boolean = false,
     /** When set, the card offers this one button (calling [onLog]) instead of Forecast and Log session. */
     chooseLabel: String? = null,
 ) {
@@ -932,6 +936,10 @@ fun SpotPeek(
                         else "${fmtKn(w.speedKn)} ${Units.speed}, gusts ${fmtKn(w.gustKn)}" + (w.dirDeg?.let { " · ${compass(it)}" } ?: ""),
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    if (offTheMap && w?.speedKn != null) {
+                        Text("Read off the map's wind, which is coarse on a coast. The spot's own forecast is not loaded yet.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     val rating = com.darcooper.kite.domain.dirNote(w?.dirDeg, spot.seaBearing, spot.dirMask)
                     val bits = listOfNotNull(
                         vm.distanceTo(spot)?.let(::fmtKm),
@@ -1182,12 +1190,18 @@ fun peekTimeLabel(
     return "Forecast · ${hourLabel(hoursAhead, nowMs, zone, "EEE HH:mm")}$there (+$hoursAhead h)"
 }
 
+/** Only spots on screen, nearest the centre first, so one request covers what is visible. */
+private fun onScreen(spots: List<Spot>, b: LatLngBounds): List<Spot> {
+    val c = b.center
+    return spots.filter { b.contains(LatLng(it.lat, it.lon)) }.sortedBy { s -> (s.lat - c.latitude).let { it * it } + (s.lon - c.longitude).let { it * it } }
+}
+
 /**
- * The wind each spot's badge shows. With [probe] (the wind layer at a future hour) spots inside
- * the loaded area take the forecast for that hour; spots outside it keep no value rather than
- * showing the current wind against a future time.
+ * The wind each spot's badge shows: [now], or with [later] (a future hour is chosen) what that
+ * gives for it. A spot it gives nothing for keeps no value, rather than showing the current wind
+ * against a future time.
  */
-fun badgeWinds(now: Map<String, NowWind>, spots: List<Spot>, probe: ((Double, Double) -> MainViewModel.Probe?)?): Map<String, NowWind> {
-    if (probe == null) return now
-    return spots.mapNotNull { s -> probe(s.lat, s.lon)?.let { s.id to NowWind(it.speedKn, it.gustKn, it.dirDeg, 0) } }.toMap()
+fun badgeWinds(now: Map<String, NowWind>, spots: List<Spot>, later: ((Spot) -> NowWind?)?): Map<String, NowWind> {
+    if (later == null) return now
+    return spots.mapNotNull { s -> later(s)?.let { s.id to it } }.toMap()
 }

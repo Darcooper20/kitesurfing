@@ -158,8 +158,6 @@ data class ForecastSnapshot(val takenSec: Long, val startSec: Long, val models: 
 @Serializable
 data class KeptForecasts(
     val first: ForecastSnapshot? = null, val prev: ForecastSnapshot? = null, val early: ForecastSnapshot? = null,
-    /** Whether they are for the wind over the water. See [Session.modelOverWater]. */
-    val overWater: Boolean = false,
 )
 
 @Serializable
@@ -183,8 +181,6 @@ data class SpotConditions(
     val forecast: Forecast, val marine: Marine?, val fetchedAtMs: Long,
     /** The sea data (water, waves, tide) did not load with this forecast. [marine] is then an older copy, or null. */
     val seaFailed: Boolean = false,
-    /** Whether the wind is that over the water. See [Session.modelOverWater]. */
-    val overWater: Boolean = false,
 )
 
 /** A measured wind reading from a weather station: an airport (METAR), a NOAA buoy or a Bureau of Meteorology station. */

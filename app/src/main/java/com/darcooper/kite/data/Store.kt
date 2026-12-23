@@ -25,6 +25,17 @@ data class StoreProblem(val file: String, val recovered: Boolean)
 class Store(private val dir: File) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
+    /** Versions before 0.15.0 read the wind over land, where it is slower than on the beach. What they saved of it would pass for the wind over the water, so it goes, once. */
+    init {
+        synchronized(fileLock) {
+            val done = File(dir, "over_water")
+            if (!done.exists()) {
+                dir.listFiles { f -> Regex("(now|widget|cache_.*|kept_.*)\\.json").matches(f.name) }?.forEach { it.delete() }
+                runCatching { done.createNewFile() }
+            }
+        }
+    }
+
     /** Spots the user added, plus edited copies of seed or OSM spots (same id overrides). */
     fun loadUserSpots(): List<Spot> = read("spots_user.json", Spot.serializer())
     fun saveUserSpots(v: List<Spot>) = write("spots_user.json", Spot.serializer(), v)
@@ -64,9 +75,8 @@ class Store(private val dir: File) {
     // ---- Forecasts kept as they stood, to compare with what happened ---------------------------
 
     private fun keptFile(spotId: String) = "kept_" + spotId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json"
-    /** Those kept by versions before 0.15.0 are for the wind over land and would not fit the forecast they are drawn with. */
-    fun loadKept(spotId: String): KeptForecasts? = readOne(keptFile(spotId), KeptForecasts.serializer(), compact)?.takeIf { it.overWater }
-    private fun saveKept(spotId: String, v: KeptForecasts) = writeOne(keptFile(spotId), KeptForecasts.serializer(), v.copy(overWater = true), compact)
+    fun loadKept(spotId: String): KeptForecasts? = readOne(keptFile(spotId), KeptForecasts.serializer(), compact)
+    private fun saveKept(spotId: String, v: KeptForecasts) = writeOne(keptFile(spotId), KeptForecasts.serializer(), v, compact)
     fun dropKept(spotId: String) { File(dir, keptFile(spotId)).delete() }
 
     /**
@@ -76,7 +86,7 @@ class Store(private val dir: File) {
     fun keepDownload(spotId: String, last: SpotConditions?, fresh: SpotConditions): KeptForecasts? = synchronized(keptLock) {
         val before = loadKept(spotId)
         val snap = snapshotOf(fresh.forecast, fresh.fetchedAtMs / 1000) ?: return before
-        val after = keepForecasts(before, last?.takeIf { it.overWater }?.let { snapshotOf(it.forecast, it.fetchedAtMs / 1000) }, snap, fresh.forecast.utcOffsetSec)
+        val after = keepForecasts(before, last?.let { snapshotOf(it.forecast, it.fetchedAtMs / 1000) }, snap, fresh.forecast.utcOffsetSec)
         if (after !== before) saveKept(spotId, after)
         after
     }

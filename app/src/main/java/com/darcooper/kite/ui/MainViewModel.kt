@@ -44,6 +44,7 @@ import com.darcooper.kite.domain.WindField
 import com.darcooper.kite.domain.buildField
 import com.darcooper.kite.domain.distanceKm
 import com.darcooper.kite.domain.gridFor
+import com.darcooper.kite.domain.indexForEpoch
 import com.darcooper.kite.data.Net
 import com.darcooper.kite.data.OpenMeteo
 import com.darcooper.kite.data.Overpass
@@ -88,6 +89,7 @@ class MainViewModel @JvmOverloads constructor(
     /** The wind of whole years at a spot, from the first to the last given. */
     private val seasonFor: suspend (Spot, Int, Int) -> PastWind = { s, first, last -> OpenMeteo.fetchSeason(s.lat, s.lon, first, last) },
     private val aheadFor: suspend (Spot) -> Pair<PastWind, Map<Int, PastWind>> = { OpenMeteo.fetchAhead(it.lat, it.lon) },
+    private val briefsFor: suspend (List<Spot>, Int) -> List<Brief> = { l, days -> OpenMeteo.fetchBriefWithTide(l, days) },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AndroidViewModel(app) {
     private val store = Store(app.filesDir)
@@ -147,8 +149,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Whether what was loaded at [atMs] is no older than [maxMs]. Not when it is from the future: after the phone's clock was set back it would count as new until that time came round again. */
     private fun fresh(atMs: Long?, maxMs: Long, now: Long = clock()) = atMs != null && now - atMs in -CLOCK_SLACK_MS..maxMs
 
-    /** One over land, from an earlier version, never is. */
-    private fun SpotConditions.isCurrent() = overWater && fresh(fetchedAtMs, CACHE_MS)
+    private fun SpotConditions.isCurrent() = fresh(fetchedAtMs, CACHE_MS)
     private fun NowWind.isCurrent() = fresh(fetchedAtMs, NOW_SHOWN_MS, nowMs)
 
     /** The current wind at [spot], or null when none is known or what is known is no longer current. */
@@ -339,18 +340,27 @@ class MainViewModel @JvmOverloads constructor(
     val briefs = mutableStateMapOf<String, Brief>()
     var rankStatus by mutableStateOf<String?>(null); private set
     private var briefLoading = false
+    private var pendingBriefs: Pair<List<Spot>, Int>? = null
 
-    fun loadBriefs(wanted: List<Spot>) {
-        if (briefLoading) return
-        val need = wanted.filter { s -> !fresh(briefs[s.id]?.fetchedAtMs, BRIEF_CACHE_MS) }.take(OpenMeteo.MAX_BATCH)
-        if (need.isEmpty()) return
+    /** Loads the outlook of the first of [wanted] that have none, or an old one, or one that ends before [hoursAhead] from now. */
+    fun loadBriefs(wanted: List<Spot>, hoursAhead: Int = 0) {
+        // Not dropped: the map has moved on while the last request was running.
+        if (briefLoading) { pendingBriefs = wanted to hoursAhead; return }
+        val until = clock() + hoursAhead * 3_600_000L
+        val need = wanted.distinctBy { it.id }.filter { s ->
+            briefs[s.id].let { it == null || !fresh(it.fetchedAtMs, BRIEF_CACHE_MS) || indexForEpoch(it.times, it.utcOffsetSec, until) < 0 }
+        }.take(OpenMeteo.MAX_BATCH)
+        // What failed before was for spots that are not wanted now.
+        if (need.isEmpty()) { rankStatus = null; return }
         briefLoading = true
         rankStatus = "Loading forecasts for ${need.size} spots…"
         viewModelScope.launch {
-            runCatching { OpenMeteo.fetchBriefWithTide(need) }
+            // Three days are today, tomorrow and the day after, wherever the spot is.
+            runCatching { briefsFor(need, if (hoursAhead <= 48) 3 else OpenMeteo.FORECAST_DAYS) }
                 .onSuccess { r -> need.zip(r).forEach { (s, b) -> if (!moved(s)) briefs[s.id] = b }; rankStatus = null }
                 .onFailure { rankStatus = "Could not load forecasts: ${Net.words(it)}" }
             briefLoading = false
+            pendingBriefs?.let { (w, h) -> pendingBriefs = null; loadBriefs(w, h) }
         }
     }
 
@@ -407,6 +417,7 @@ class MainViewModel @JvmOverloads constructor(
         before.filter(::moved).forEach { forget(it.id) }
         sessions = store.loadSessions(); favourites = store.loadFavourites(); markers = store.loadMarkers()
         updateSettings(store.loadSettings())
+        readForecastsOverWater()
         "Imported ${counted(b.sessions.size, "session")}, ${counted(b.kites.size, "kite")} and ${counted(b.userSpots.size, "spot")}."
     }.getOrElse { it.message ?: "Import failed." }
     private var nowLoading = false
@@ -473,6 +484,16 @@ class MainViewModel @JvmOverloads constructor(
             rainMm = buildScalar(g, gridNodes) { it.rainAt(hour) }?.sample(lat, lon),
             waveM = buildScalar(g, waveNodes) { it.at(hour) }?.sample(lat, lon),
         )
+    }
+
+    /** The wind at [spot] for the hour chosen on the map: its own forecast, or read off the map's wind where that is not loaded. */
+    fun windAhead(spot: Spot): NowWind? = ownWindAhead(spot) ?: probe(spot.lat, spot.lon)?.let { NowWind(it.speedKn, it.gustKn, it.dirDeg, 0) }
+
+    /** The spot's own forecast for that hour, over the water. The map's comes from points an eighth of a degree or more apart, on land or not. */
+    fun ownWindAhead(spot: Spot): NowWind? {
+        val b = briefs[spot.id] ?: return null
+        val i = indexForEpoch(b.times, b.utcOffsetSec, windEpochHour * 3_600_000L)
+        return b.speedKn.getOrNull(i)?.let { NowWind(it, b.gustKn.getOrNull(i), b.dirDeg.getOrNull(i), b.fetchedAtMs, b.utcOffsetSec) }
     }
 
     class Probe(val lat: Double, val lon: Double, val speedKn: Double, val dirDeg: Double, val gustKn: Double?, val rainMm: Double?, val waveM: Double?)
@@ -721,7 +742,7 @@ class MainViewModel @JvmOverloads constructor(
                 return@launch
             }
             // Until the sea data lands it counts as missing, so a visit after the app was closed asks for it again.
-            val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true, overWater = true)
+            val wind = SpotConditions(forecast, kept?.marine, clock(), seaFailed = true)
             conditions[spot.id] = LoadState.Ready(wind, seaLoading = true)
             withContext(Dispatchers.IO) {
                 runCatching { store.saveConditions(spot.id, wind) }
@@ -992,20 +1013,26 @@ class MainViewModel @JvmOverloads constructor(
     /**
      * Gives the sessions that still have the forecast over land the one over the water, as far
      * back as it can be asked for, so that what kites and spots have shown fits the forecast the
-     * app goes by now. The first failure ends it until the app is started again.
+     * app goes by now. The first failure ends it until this is called again.
      */
     fun readForecastsOverWater() {
-        viewModelScope.launch {
+        if (readingOverWater?.isActive == true) return
+        readingOverWater = viewModelScope.launch {
             val from = clock() - OpenMeteo.PAST_LIMIT_DAYS * 86_400_000L
-            for (s in sessions.filter { !it.modelOverWater && (it.modelKn != null || it.windSource == "model") && it.epochMs > from }) {
+            for (s in sessions.filter { !it.modelOverWater && (it.modelKn != null || it.windSource == "model") && it.epochMs > from && it.id !in unknownOverWater }) {
                 val spot = spots.firstOrNull { it.id == s.spotId } ?: continue
-                val wind = runCatching { com.darcooper.kite.domain.windowWind(pastWindFor(spot, s.epochMs, s.endOrGuessMs), s.epochMs, s.endOrGuessMs) }.getOrElse { return@launch } ?: continue
+                val wind = runCatching { com.darcooper.kite.domain.windowWind(pastWindFor(spot, s.epochMs, s.endOrGuessMs), s.epochMs, s.endOrGuessMs) }.getOrElse { return@launch }
+                if (wind == null) { unknownOverWater += s.id; continue }
                 // Left alone when it was changed or deleted meanwhile.
                 sessions = sessions.map { if (it == s) com.darcooper.kite.domain.overWater(s, wind) else it }
-                if (!keep { store.saveSessions(sessions) }) return@launch
+                // Without a word when the phone is full: nobody made this change, and it can be made again.
+                if (runCatching { store.saveSessions(sessions) }.isFailure) return@launch
             }
         }
     }
+    private var readingOverWater: kotlinx.coroutines.Job? = null
+    /** Sessions the service had no wind for. */
+    private val unknownOverWater = HashSet<String>()
 
     fun deleteSession(id: String) {
         sessions = sessions.filter { it.id != id }

@@ -70,9 +70,9 @@ private fun utcDate(sec: Long): LocalDate = Instant.ofEpochSecond(sec).atOffset(
 private val PastWind.lastYear: Int get() = utcDate(startSec + (hours - 1) * 3600L).year
 
 /** "15 to 30 kn by daylight ...", with what is known about the directions: what a day needs to count. */
-private fun needs(spot: Spot, range: RideRange): String {
+private fun needs(spot: Spot, range: RideRange, minHours: Int): String {
     val list = spot.dirMask?.takeIf { it and ALL_SECTORS != 0 }
-    return "A day counts with 2 h or more in a row of ${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed} by daylight" + when {
+    return "A day counts with $minHours h or more in a row of ${fmtKn(range.lowKn)} to ${fmtKn(range.highKn)} ${Units.speed} by daylight" + when {
         list != null -> ", from ${maskText(list)}."
         spot.seaBearing != null -> ", not blowing out to sea."
         else -> ". The beach direction is not set, so wind blowing out to sea counts too."
@@ -93,31 +93,36 @@ fun SeasonCard(vm: MainViewModel, spot: Spot) {
             vm.seasonFailed?.takeIf { it.first.id == spot.id }?.let { Text("Could not load: ${it.second}", style = note, color = MaterialTheme.colorScheme.error) }
             return@SectionCard
         }
-        val odds by produceState<List<MonthOdds>?>(null, wind, spot, range) { value = withContext(Dispatchers.Default) { monthOdds(pastDays(wind, spot, range)) } }
+        val minHours = vm.settings.minHours
+        val odds by produceState<List<MonthOdds>?>(null, wind, spot, range, minHours) { value = withContext(Dispatchers.Default) { monthOdds(pastDays(wind, spot, range, minHours)) } }
         var month by rememberSaveable { mutableIntStateOf(Instant.ofEpochMilli(vm.nowMs).atOffset(ZoneOffset.UTC).monthValue) }
         val all = odds ?: return@SectionCard Text("Counting the days…", style = note, color = faint)
         Text(seasonText(all), fontWeight = FontWeight.SemiBold)
         MonthBars(all, month) { month = it }
         all.firstOrNull { it.month == month }?.let { Text(monthText(it), style = MaterialTheme.typography.bodyMedium) }
-        Text(needs(spot, range) + " $MODEL_WIND", style = note, color = faint)
+        Text(needs(spot, range, minHours) + " $MODEL_WIND", style = note, color = faint)
     }
 }
 
-/** The starred spots side by side by month, for choosing where to go when. A tap on a month puts its best spot first. */
+/**
+ * The starred spots side by side by month, for choosing where to go when. A tap on a month puts
+ * its best spot first. [searched]: only those whose name fits a search are in [starred].
+ */
 @Composable
-fun MonthsList(vm: MainViewModel, starred: List<Spot>, onOpenSpot: (String) -> Unit) {
+fun MonthsList(vm: MainViewModel, starred: List<Spot>, searched: Boolean, onOpenSpot: (String) -> Unit) {
     LaunchedEffect(starred.map { it.id }) { starred.forEach(vm::openPast) }
     val note = MaterialTheme.typography.bodySmall
     val faint = MaterialTheme.colorScheme.onSurfaceVariant
     val pad = Modifier.padding(horizontal = 4.dp)
-    if (vm.favourites.isEmpty()) {
-        Text("Star the spots you would travel to. Their months are then compared here.", pad.padding(top = 8.dp), style = note, color = faint)
+    if (starred.isEmpty()) {
+        Text(if (searched) "None of your starred spots has that in its name." else "Star the spots you would travel to. Their months are then compared here.", pad.padding(top = 8.dp), style = note, color = faint)
         return
     }
     val missing = starred.filter { it.id !in vm.seasons }
     val given = starred.mapNotNull { s -> vm.seasons[s.id]?.let { Triple(s, it, vm.rangeAt(s.id)) } }
-    val odds by produceState(emptyMap<String, List<MonthOdds>>(), given) {
-        value = withContext(Dispatchers.Default) { given.associate { (s, w, r) -> s.id to monthOdds(pastDays(w, s, r)) } }
+    val minHours = vm.settings.minHours
+    val odds by produceState(emptyMap<String, List<MonthOdds>>(), given, minHours) {
+        value = withContext(Dispatchers.Default) { given.associate { (s, w, r) -> s.id to monthOdds(pastDays(w, s, r, minHours)) } }
     }
     var month by rememberSaveable { mutableIntStateOf(Instant.ofEpochMilli(vm.nowMs).atOffset(ZoneOffset.UTC).monthValue) }
     fun daysIn(s: Spot, m: Int) = odds[s.id]?.firstOrNull { it.month == m }
@@ -142,7 +147,7 @@ fun MonthsList(vm: MainViewModel, starred: List<Spot>, onOpenSpot: (String) -> U
             vm.seasonFailed?.let { (s, why) -> Text("${s.name} could not be loaded: $why", pad, style = note, color = MaterialTheme.colorScheme.error) }
         }
         sorted.forEach { s -> key(s.id) { MonthsRow(s, odds[s.id], s in missing) { onOpenSpot(s.id) } } }
-        if (given.isNotEmpty()) Text("A day counts with 2 h or more in a row of wind in your range by daylight, from a direction that works there, where that is known. $MODEL_WIND", pad, style = note, color = faint)
+        if (given.isNotEmpty()) Text("A day counts with $minHours h or more in a row of wind in your range by daylight, from a direction that works there, where that is known. $MODEL_WIND", pad, style = note, color = faint)
     }
 }
 
@@ -222,8 +227,9 @@ private fun MonthBars(odds: List<MonthOdds>, picked: Int, onPick: (Int) -> Unit)
 fun aheadOddsFor(vm: MainViewModel, spot: Spot): List<AheadOdds>? {
     val kept = vm.aheads[spot.id]
     val range = vm.rangeAt(spot.id)
-    val odds by produceState<List<AheadOdds>?>(null, kept, spot, range) {
-        value = kept?.let { withContext(Dispatchers.Default) { aheadOdds(it.last, it.ahead, spot, range) } }
+    val minHours = vm.settings.minHours
+    val odds by produceState<List<AheadOdds>?>(null, kept, spot, range, minHours) {
+        value = kept?.let { withContext(Dispatchers.Default) { aheadOdds(it.last, it.ahead, spot, range, minHours) } }
     }
     return odds
 }
@@ -257,16 +263,16 @@ fun AheadCard(vm: MainViewModel, spot: Spot) {
             }
             all.forEach { AheadRow(it) }
         }
-        Text(needs(spot, vm.rangeAt(spot.id)) + " Forecasts of the Best model, set against its own last word for each day, not a measurement: the wind on the beach can be further off.", style = note, color = faint)
+        Text(needs(spot, vm.rangeAt(spot.id), vm.settings.minHours) + " Forecasts of the Best model, set against its own last word for each day, not a measurement: the wind on the beach can be further off.", style = note, color = faint)
         val days = (vm.nowMs - kept.takenMs) / 86_400_000L
         if (days >= 14) { Text("Checked $days days ago.", style = note, color = faint); load("Check again") } else if (status != null) load("Check again")
     }
 }
 
 private fun trustText(odds: List<AheadOdds>): String = when (val n = trustedDays(odds)) {
-    null -> if (odds.isEmpty()) "No forecasts are kept for this place." else "Too few days were called rideable to judge."
+    null -> if (odds.isEmpty()) "There is nothing here to judge." else "Too few days were called rideable to judge."
     0 -> odds.first().let { "Even the day before, only ${it.came} of ${it.called} days called rideable came true." }
-    1 -> "The day before, at least 7 of 10 days called rideable came true. Further ahead, fewer."
+    1 -> "The day before, at least 7 of 10 days called rideable came true." + if ((odds.getOrNull(1)?.called ?: 0) >= MIN_CALLS) " Further ahead, fewer." else ""
     else -> "Up to $n days ahead, at least 7 of 10 days called rideable came true."
 }
 

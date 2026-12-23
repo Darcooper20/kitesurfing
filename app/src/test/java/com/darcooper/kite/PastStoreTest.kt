@@ -37,20 +37,23 @@ class PastStoreTest {
         assertTrue("a new name changes nothing", Store(dir).loadSeason(beach.copy(name = "Other")) != null)
     }
 
+    /** What the store keeps, without its own mark that the files of earlier versions are gone. */
+    private fun files() = dir.listFiles()!!.filter { it.name != "over_water" }
+
     @Test fun `what is kept for a spot can be dropped`() {
         Store(dir).run { saveSeason(beach, wind(12.0), 1); saveAhead(beach, wind(1.0), emptyMap(), 1); dropPast(beach.id) }
-        assertEquals(emptyList<String>(), dir.list()!!.toList())
+        assertEquals(emptyList<String>(), files().map { it.name })
     }
 
     @Test fun `five years take less than a quarter of a megabyte`() {
         val hours = 5 * 366 * 24
         Store(dir).saveSeason(beach, PastWind.of(0, List(hours) { it % 40.0 }, List(hours) { it % 360.0 }), 1)
-        assertTrue("${dir.listFiles()!!.single().length()}", dir.listFiles()!!.single().length() < 250_000)
+        assertTrue("${files().single().length()}", files().single().length() < 250_000)
     }
 
     @Test fun `a damaged file counts as none`() {
         Store(dir).saveSeason(beach, wind(12.0), 1)
-        dir.listFiles()!!.single().writeText("{\"lat\":-38.0,\"lon\":145.0,\"kn\":{\"0\":\"%%%\"}}")
+        files().single().writeText("{\"lat\":-38.0,\"lon\":145.0,\"kn\":{\"0\":\"%%%\"}}")
         assertNull(Store(dir).loadSeason(beach))
     }
 }

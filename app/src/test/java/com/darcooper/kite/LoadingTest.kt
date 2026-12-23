@@ -191,27 +191,14 @@ class LoadingTest {
         until("new wind") { ready?.data?.forecast?.models?.get(0)?.speedKn?.get(0) == 22.0 }
     }
 
-    @Test fun `a forecast over land from an earlier version is shown until the one over the water is in, however new it is`() {
+    @Test fun `a forecast over land from an earlier version is not shown, not even without a connection`() {
         Store(app.filesDir).saveConditions(spot.id, SpotConditions(forecast(10.0), marine(), System.currentTimeMillis() - 60_000))
+        java.io.File(app.filesDir, "over_water").delete()
         vm.loadConditions(spot)
         until("asked") { seaAsked == 1 }
-        assertEquals("Refreshing…", ready!!.offline)
-        wind.complete(forecast(13.0)); sea.complete(marine())
-        until("new wind") { ready?.data?.forecast?.models?.get(0)?.speedKn?.get(0) == 13.0 && !ready!!.seaLoading }
-        assertTrue(ready!!.data.overWater)
-        vm.loadConditions(spot); shadowOf(Looper.getMainLooper()).idle()
-        assertEquals("and then it is new enough", 1, seaAsked)
-    }
-
-    @Test fun `forecasts kept over land are not drawn beside those over the water`() {
-        val day = java.time.LocalDateTime.parse(times[0]).toEpochSecond(java.time.ZoneOffset.ofTotalSeconds(39_600))
-        val store = Store(app.filesDir)
-        fun taken(h: Int, kn: Double, water: Boolean) = SpotConditions(forecast(kn), null, (day + h * 3600) * 1000, overWater = water)
-        java.io.File(app.filesDir, "kept_s1.json").writeText(Json.encodeToString(KeptForecasts.serializer(), com.darcooper.kite.domain.keepForecasts(null, null, com.darcooper.kite.domain.snapshotOf(forecast(10.0), day + 3600)!!, 39_600)))
-        assertNull(store.loadKept("s1"))
-        val kept = store.keepDownload("s1", taken(2, 10.0, false), taken(26, 13.0, true))!!
-        assertNull("nor taken for yesterday's", kept.prev)
-        assertEquals(13.0, store.loadKept("s1")!!.first!!.models[0].speedKn[0]!!, 1e-9)
+        assertEquals(LoadState.Loading, state)
+        wind.completeExceptionally(IOException("no route to host"))
+        until("told") { state is LoadState.Failed }
     }
 
     private fun session(id: String, daysAgo: Long, source: String = "model", water: Boolean = false, spotId: String = "s1") =
@@ -241,6 +228,91 @@ class LoadingTest {
         until("tried") { asked == 1 }
         repeat(5) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
         assertEquals(1, asked); assertEquals(all, vm.sessions); assertNull(vm.notice)
+    }
+
+    @Test fun `started again while it runs, or when all are read, it asks for nothing twice`() {
+        Store(app.filesDir).run { saveUserSpots(listOf(spot)); saveSessions(listOf(session("a", 2))) }
+        val slow = CompletableDeferred<Unit>(); var asked = 0
+        val vm = MainViewModel(app, pastWindFor = { _, a, _ -> asked++; slow.await(); List(3) { WindSample(a / 1000 + it * 1800, 17.0, 23.0, 210.0) } })
+        vm.readForecastsOverWater(); vm.readForecastsOverWater()
+        until("asked") { asked > 0 }
+        quiet()
+        assertEquals(1, asked)
+        slow.complete(Unit)
+        until("read again") { vm.sessions.single().modelOverWater }
+        vm.readForecastsOverWater(); quiet()
+        assertEquals(1, asked)
+    }
+
+    @Test fun `nor for hours it had no answer for`() {
+        Store(app.filesDir).run { saveUserSpots(listOf(spot)); saveSessions(listOf(session("a", 2))) }
+        var asked = 0
+        val vm = MainViewModel(app, pastWindFor = { _, _, _ -> asked++; emptyList() })
+        repeat(3) { vm.readForecastsOverWater(); quiet() }
+        assertEquals(1, asked)
+    }
+
+    @Test fun `sessions that come back from a backup are read again as well`() {
+        val old = Store(app.filesDir).run { saveUserSpots(listOf(spot)); saveSessions(listOf(session("a", 5))); exportBackup(0).also { saveSessions(emptyList()) } }
+        val vm = MainViewModel(app, pastWindFor = { _, a, _ -> List(3) { WindSample(a / 1000 + it * 1800, 17.0, 23.0, 210.0) } })
+        vm.importBackup(old)
+        until("read again") { vm.sessions.singleOrNull()?.windKn == 17.0 }
+    }
+
+    @Test fun `on a full phone nobody is told to make a change again that they never made`() {
+        Store(app.filesDir).run { saveUserSpots(listOf(spot)); saveSessions(listOf(session("a", 2), session("b", 3))) }
+        java.io.File(app.filesDir, "sessions.json.tmp").apply { delete(); mkdirs() }
+        var asked = 0
+        val vm = MainViewModel(app, pastWindFor = { _, a, _ -> asked++; List(3) { WindSample(a / 1000 + it * 1800, 17.0, 23.0, 210.0) } })
+        vm.readForecastsOverWater(); quiet()
+        assertNull(vm.notice); assertEquals("and it stops there", 1, asked)
+    }
+
+    // ---- The map at a later hour ----
+
+    private val noon = java.time.Instant.parse("2026-12-22T01:00:00Z").toEpochMilli() // 12:00 at the beach
+    private fun outlook(kn: Double, days: Int) = Brief(List(days * 24) { java.time.LocalDate.of(2026, 12, 22).atStartOfDay().plusHours(it.toLong()).toString().take(16) }, 39_600,
+        List(days * 24) { kn + it / 100.0 }, List(days * 24) { kn + 6 }, List(days * 24) { 210.0 }, List(days * 24) { 1 }, List(days * 24) { 1 }, noon)
+
+    @Test fun `at a later hour a spot has its own forecast over the water, not the map's coarse one`() {
+        val asked = ArrayList<Int>()
+        val vm = MainViewModel(app, briefsFor = { l, days -> asked += days; l.map { outlook(20.0, days) } }, clock = { noon })
+        val g = com.darcooper.kite.domain.gridFor(-38.3, 144.6, -37.8, 145.2)!!
+        vm.setWindGridForTest(g, buildMap { for (iy in 0 until g.ny) for (ix in 0 until g.nx) put(g.key(ix, iy), com.darcooper.kite.domain.NodeSeries(noon / 3_600_000, List(400) { 10.0 }, List(400) { 200.0 }, noon)) })
+        vm.windHoursAhead = 5
+        assertEquals("until it is loaded, the map's", 10.0, vm.windAhead(spot)!!.speedKn!!, 0.01); assertNull(vm.ownWindAhead(spot))
+        vm.loadBriefs(listOf(spot), 5); quiet()
+        assertEquals("17:00 there", 20.17, vm.windAhead(spot)!!.speedKn!!, 1e-9); assertEquals(210.0, vm.ownWindAhead(spot)!!.dirDeg!!, 1e-9)
+        vm.windHoursAhead = 48
+        assertEquals("noon the day after tomorrow", 20.60, vm.ownWindAhead(spot)!!.speedKn!!, 1e-9)
+        vm.loadBriefs(listOf(spot), 48); quiet()
+        assertEquals("three days reach that far", listOf(3), asked)
+        vm.windHoursAhead = 99
+        assertNull(vm.ownWindAhead(spot))
+        vm.loadBriefs(listOf(spot), 99); quiet(); vm.loadBriefs(listOf(spot), 312); vm.loadBriefs(listOf(spot)); quiet()
+        assertEquals("beyond that, all there is, once", listOf(3, 14), asked)
+        assertEquals(20.0 + (12 + 99) / 100.0, vm.ownWindAhead(spot)!!.speedKn!!, 1e-9)
+    }
+
+    @Test fun `a download that failed for the map is not told over a list that has all it needs`() {
+        var online = true
+        val vm = MainViewModel(app, briefsFor = { l, days -> if (online) l.map { outlook(20.0, days) } else throw IOException("no route to host") }, clock = { noon })
+        vm.loadBriefs(listOf(spot)); quiet()
+        online = false
+        vm.loadBriefs(listOf(spot.copy(id = "s2")), 5); quiet()
+        assertTrue("${vm.rankStatus}", vm.rankStatus.orEmpty().startsWith("Could not load forecasts"))
+        vm.loadBriefs(listOf(spot))
+        assertNull(vm.rankStatus)
+    }
+
+    @Test fun `spots asked for while others load are loaded after them`() {
+        val slow = CompletableDeferred<Unit>(); val asked = ArrayList<List<String>>()
+        val vm = MainViewModel(app, briefsFor = { l, days -> asked += l.map { it.id }; slow.await(); l.map { outlook(20.0, days) } }, clock = { noon })
+        val other = spot.copy(id = "s2")
+        vm.loadBriefs(listOf(spot), 5); vm.loadBriefs(listOf(other, spot, other), 5); quiet()
+        assertEquals(listOf(listOf("s1")), asked)
+        slow.complete(Unit); quiet()
+        assertEquals("each once", listOf(listOf("s1"), listOf("s2")), asked)
     }
 
     private val airport = Observation("YMMB", "Moorabbin", -37.98, 145.1, 0, 12.0, null, 225.0, null, 20.0)

@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -12,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.Store
@@ -100,6 +102,17 @@ class MonthsListTest {
     @Test fun `without a star it says what to do`() {
         show()
         rule.onNodeWithText("Star the spots you would travel to. Their months are then compared here.").assertIsDisplayed()
+    }
+
+    @Test fun `nor with a star on a spot that is gone`() {
+        show(Spot("gone", "Gone", 0.0, 0.0))
+        rule.onNodeWithText("Star the spots you would travel to. Their months are then compared here.").assertIsDisplayed()
+    }
+
+    @Test fun `a search that fits none of them says so`() {
+        show(south)
+        rule.onNode(hasSetTextAction()).performTextInput("cum")
+        rule.onNodeWithText("None of your starred spots has that in its name.").assertIsDisplayed()
     }
 
     @Test fun `what the phone has kept is there without a tap`() {

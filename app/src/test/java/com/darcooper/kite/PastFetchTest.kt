@@ -22,6 +22,13 @@ class PastFetchTest {
         assertEquals(listOf(12.0, null, 18.5), (0..2).map { w.knAt(it) }); assertEquals(listOf(180.0, null, 200.0), (0..2).map { w.dirAt(it) })
     }
 
+    @Test fun `years without a single value are not taken for calm ones`() {
+        val e = assertThrows(IllegalStateException::class.java) {
+            OpenMeteo.parseSeason("""{"utc_offset_seconds":0,"hourly":{"time":["2021-01-01T00:00","2021-01-01T01:00"],"wind_speed_10m":[null,null],"wind_direction_10m":[null,null]}}""")
+        }
+        assertEquals("no past wind is kept for this place", e.message)
+    }
+
     @Test fun `forecasts made up to seven days earlier are asked for with the last word`() {
         val u = OpenMeteo.aheadUrl(-38.0, 145.0)
         assertTrue(u, u.startsWith("https://previous-runs-api.open-meteo.com/v1/forecast?latitude=-38.0&longitude=145.0&hourly=wind_speed_10m,wind_direction_10m,wind_speed_10m_previous_day1,"))

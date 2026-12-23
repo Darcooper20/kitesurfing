@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
+import com.darcooper.kite.data.Settings
 import com.darcooper.kite.data.Spot
 import com.darcooper.kite.data.Store
 import com.darcooper.kite.domain.PastWind
@@ -103,6 +104,14 @@ class PastCardsTest {
         rule.onNodeWithText("On 67% of its days the wind was strong enough, but from a direction that does not work here.", substring = true).assertIsDisplayed()
     }
 
+    @Test fun `a day counts by the shortest window you would go for`() {
+        Store(app.filesDir).saveSettings(Settings(minHours = 5))
+        val vm = show()
+        vm.seasons["s1"] = years({ 20 })
+        wait("Hardly ever")
+        rule.onNodeWithText("A day counts with 5 h or more in a row of 15 to 30 kn by daylight", substring = true).assertExists()
+    }
+
     @Test fun `it is a tap that loads the years, and the button waits`() {
         val vm = show(vm = MainViewModel(app, seasonFor = { _, _, _ -> awaitCancellation() }, clock = { now }))
         rule.onNodeWithText("Look back 5 years").performClick()
@@ -133,6 +142,23 @@ class PastCardsTest {
         wait("Up to 2 days ahead")
         rule.onNodeWithText("Up to 2 days ahead, at least 7 of 10 days called rideable came true.").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("30 of 60").assertExists(); assertEquals(2, rule.onAllNodesWithText("30 of 30").fetchSemanticsNodes().size)
+    }
+
+    @Test fun `days further ahead are called worse where that was seen`() {
+        val vm = show()
+        val truth = lately { it % 2 == 0 }
+        vm.aheads["s1"] = Store.Ahead(now, truth, mapOf(1 to truth, 2 to lately { true }))
+        wait("The day before")
+        rule.onNodeWithText("The day before, at least 7 of 10 days called rideable came true. Further ahead, fewer.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun `and only there`() {
+        val vm = show()
+        val truth = lately { it % 10 == 0 }
+        // Two days ahead it called 4 of the 60 days: too few to judge.
+        vm.aheads["s1"] = Store.Ahead(now, truth, mapOf(1 to truth, 2 to lately { it % 15 == 0 }))
+        wait("The day before")
+        rule.onNodeWithText("The day before, at least 7 of 10 days called rideable came true.").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun `too few windy days are not judged`() {

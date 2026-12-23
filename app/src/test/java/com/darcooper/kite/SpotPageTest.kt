@@ -71,7 +71,7 @@ class SpotPageTest {
             Forecast(times, zone.totalSeconds, List(240) { 20.0 }, listOf(ModelSeries(model, winds, winds.map { it?.times(1.2) }, List(240) { dir })),
                 isDay = List(240) { if (it % 24 in 6..20) 1 else 0 }, weatherCode = List(240) { if (it == stormAt) 95 else 0 }, zone = zoneName,
                 rainPct = rain, rainMm = rain),
-            sea, now - loadedHoursAgo * 3_600_000L, seaFailed, overWater = true), offline = if (refreshing) "Refreshing…" else null)
+            sea, now - loadedHoursAgo * 3_600_000L, seaFailed), offline = if (refreshing) "Refreshing…" else null)
         if (stationsFor == null) vm.setObservationsForTest(spot.id, listOfNotNull(station))
         rule.setContent { SpotScreen(vm, spot, {}, {}) }
         rule.waitForIdle()
@@ -98,9 +98,18 @@ class SpotPageTest {
         val truth = lately { it % 2 == 0 }
         vm.aheads["s1"] = Store.Ahead(now, truth, mapOf(1 to truth, 2 to lately { true }))
         rule.waitUntil(8_000) { rule.waitForIdle(); count("such calls") > 0 }
-        rule.onNodeWithText("1 day ahead: 29 of 29 such calls came true", substring = true).performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("2 days ahead: 29 of 59 such calls came true", substring = true).performScrollTo().assertIsDisplayed()
-        assertEquals("not today's or tomorrow's", 2, count("such calls"))
+        assertEquals("not today's, nor what is further ahead than was looked at", 2, count("such calls"))
+        // Tomorrow's begins 16 hours from now and the next 40: nearest to one day and to two.
+        val order = listOf("Wed 23 Dec, 06:00", "1 day ahead: 29 of 29 such calls", "Thu 24 Dec, 06:00", "2 days ahead: 29 of 59 such calls", "Fri 25 Dec, 06:00")
+        assertEquals(order, order.sortedBy { top(it) })
+    }
+
+    @Test fun `a look back that is itself long ago says nothing about today's calls`() {
+        val vm = show()
+        vm.aheads["s1"] = Store.Ahead(now - 31 * 86_400_000L, lately { true }, mapOf(1 to lately { true }))
+        rule.waitUntil(8_000) { rule.waitForIdle(); count("Checked 31 days ago") > 0 }
+        assertEquals(0, count("such calls"))
     }
 
     @Test fun `but not when another model is asked, whose calls were not looked at`() {

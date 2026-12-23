@@ -6,9 +6,6 @@ import java.time.Month
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Rideable hours in a row that make a day count, the same as for a forecast. See [rideWindows]. */
-private const val RUN_H = 2
-
 /** A day is only judged when this many of its 24 hours are known. */
 private const val KNOWN_H = 20
 
@@ -35,19 +32,19 @@ class PastWind(val startSec: Long, val kn: ByteArray, val dir: ByteArray) {
 
 /**
  * A day gone by at a spot, on the spot's own date: the length of its longest rideable window in
- * [hours] and the average wind in it. [wrongWay] is a day whose wind was in range long enough,
- * but from a direction that does not work there.
+ * [hours] and, where that is long enough to go for, the average wind in it. [wrongWay] is a day
+ * whose wind was in range long enough, but from a direction that does not work there.
  */
 data class PastDay(val date: LocalDate, val hours: Int, val kn: Double?, val wrongWay: Boolean) {
-    val rideable: Boolean get() = hours >= RUN_H
+    val rideable: Boolean get() = kn != null
 }
 
 /**
- * Judges each day of [w] at [spot]: the wind in [range], from a direction that works, by
- * daylight. Thunderstorms, gusts and the tide are not in it. Days are told apart by the sun, so
- * they turn over in the dark wherever the spot is, whatever its clocks do.
+ * Judges each day of [w] at [spot]: [minHours] or more in a row of wind in [range], from a
+ * direction that works, by daylight. Thunderstorms, gusts and the tide are not in it. Days are
+ * told apart by the sun, so they turn over in the dark wherever the spot is, whatever its clocks do.
  */
-fun pastDays(w: PastWind, spot: Spot, range: RideRange): List<PastDay> {
+fun pastDays(w: PastWind, spot: Spot, range: RideRange, minHours: Int = 2): List<PastDay> {
     val shift = (spot.lon / 15.0 * 3600).toLong()
     fun dayOf(i: Int) = Math.floorDiv(w.startSec + i * 3600L + shift, 86_400L)
     val out = ArrayList<PastDay>()
@@ -56,18 +53,18 @@ fun pastDays(w: PastWind, spot: Spot, range: RideRange): List<PastDay> {
         val day = dayOf(from)
         var until = from
         while (until < w.hours && dayOf(until) == day) until++
-        if ((from until until).count { w.knAt(it) != null } >= KNOWN_H) out += pastDay(w, spot, range, LocalDate.ofEpochDay(day), from until until)
+        if ((from until until).count { w.knAt(it) != null } >= KNOWN_H) out += pastDay(w, spot, range, minHours, LocalDate.ofEpochDay(day), from until until)
         from = until
     }
     return out
 }
 
-private fun pastDay(w: PastWind, spot: Spot, range: RideRange, date: LocalDate, hours: IntRange): PastDay {
+private fun pastDay(w: PastWind, spot: Spot, range: RideRange, minHours: Int, date: LocalDate, hours: IntRange): PastDay {
     // An hour is light when its middle is: then at least half of it is, see MIN_LIGHT_MIN.
     val windy = hours.filter { i -> w.knAt(i).let { it != null && it in range.lowKn..range.highKn } && sunIsUp(spot.lat, spot.lon, w.startSec + i * 3600L + 1800) }
     val best = longestRun(windy.filter { directionWorks(w.dirAt(it), spot.seaBearing, spot.dirMask) != false })
-    val good = best.size >= RUN_H
-    return PastDay(date, best.size, best.mapNotNull { w.knAt(it) }.takeIf { good }?.average(), wrongWay = !good && longestRun(windy).size >= RUN_H)
+    val good = best.size >= minHours
+    return PastDay(date, best.size, best.mapNotNull { w.knAt(it) }.takeIf { good }?.average(), wrongWay = !good && longestRun(windy).size >= minHours)
 }
 
 /** The longest run of numbers that follow each other in [sorted], the first of them when several are as long. */
@@ -117,18 +114,18 @@ data class AheadOdds(val daysAhead: Int, val judged: Int, val called: Int, val c
 /**
  * Sets the forecasts in [ahead], by how many days earlier they were made, against [last], the
  * model's last word on the same hours. That is still a model and not a measurement: what the wind
- * really did can be further off.
+ * really did can be further off. Where it stayed dark there is nothing to judge.
  */
-fun aheadOdds(last: PastWind, ahead: Map<Int, PastWind>, spot: Spot, range: RideRange): List<AheadOdds> {
-    val truth = pastDays(last, spot, range).associateBy { it.date }
+fun aheadOdds(last: PastWind, ahead: Map<Int, PastWind>, spot: Spot, range: RideRange, minHours: Int = 2): List<AheadOdds> {
+    val truth = pastDays(last, spot, range, minHours).associateBy { it.date }
     return ahead.toSortedMap().mapNotNull { (days, said) ->
-        val pairs = pastDays(said, spot, range).mapNotNull { d -> truth[d.date]?.let { d to it } }
+        val pairs = pastDays(said, spot, range, minHours).mapNotNull { d -> truth[d.date]?.let { d to it } }
         val misses = (0 until minOf(last.hours, said.hours)).mapNotNull { i ->
             val a = said.knAt(i) ?: return@mapNotNull null
             val b = last.knAt(i) ?: return@mapNotNull null
             if (sunIsUp(spot.lat, spot.lon, last.startSec + i * 3600L + 1800)) abs(a - b) else null
         }
-        if (pairs.isEmpty()) null else AheadOdds(
+        if (pairs.isEmpty() || misses.isEmpty()) null else AheadOdds(
             days, pairs.size, called = pairs.count { it.first.rideable }, came = pairs.count { it.first.rideable && it.second.rideable },
             rideable = pairs.count { it.second.rideable }, missKn = misses.average(),
         )
