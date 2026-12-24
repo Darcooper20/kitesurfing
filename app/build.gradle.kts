@@ -19,8 +19,8 @@ android {
         applicationId = "com.darcooper.kite"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.15.0"
+        versionCode = 31
+        versionName = "0.15.1"
         // Phones only: leaving out emulator (x86) libraries roughly halves the download.
         // To try the app on an emulator, build with -Pkite.abi=x86_64. Never publish that build.
         ndk { abiFilters += (findProperty("kite.abi") as String?)?.split(",") ?: listOf("arm64-v8a", "armeabi-v7a") }

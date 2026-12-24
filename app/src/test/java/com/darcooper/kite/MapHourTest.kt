@@ -51,8 +51,10 @@ class MapHourTest {
         val at = if (ahead > 0) (now / 3_600_000 + ahead) * 3_600_000 else now
         return mapHour(spot, w ?: b?.let { wind(it, hourShown(hour, minute, ahead)) } ?: NowWind(20.0, 24.0, 200.0, 0), b, range, at, now, min, phone)
     }
-    /** The hour of the outlook that the moment [ahead] hours on lies in: near Adelaide that is one less before half past. */
-    private fun hourShown(hour: Int, minute: Int, ahead: Int) = hour + ahead - if (zone == adelaide && ahead > 0 && minute < 30) 1 else 0
+    /** The hour of the outlook that the moment [ahead] hours on lies in: near Adelaide that is one less before half past, unless the hours themselves start at half past. */
+    private fun hourShown(hour: Int, minute: Int, ahead: Int) = hour + ahead - if (stopsBetween && ahead > 0 && minute < 30) 1 else 0
+    /** Whether the slider stops in the middle of the outlook's hours. */
+    private val stopsBetween get() = zone == adelaide && day.minute == 0
     private fun wind(b: Brief, i: Int) = NowWind(b.speedKn[i], b.gustKn[i], b.dirDeg[i], 0)
 
     @Test fun `good for long enough and everything checked is a go, and it says until when`() {
@@ -253,18 +255,21 @@ class MapHourTest {
      */
     @Test fun `the map and the page agree`() {
         val r = java.util.Random(20261223)
-        var green = 0; var amber = 0; var other = 0; var storms = 0; var dawns = 0; var waits = 0; var begun = 0; var dusks = 0
+        var green = 0; var amber = 0; var other = 0; var storms = 0; var dawns = 0; var waits = 0; var begun = 0; var dusks = 0; var halves = 0
         // With the sun up at 05:55, 06:04, 06:25 and 06:37: 5, 56, 35 and 23 minutes of the hour it rises in are light.
         val days = listOf(LocalDateTime.of(2026, 12, 22, 0, 0), LocalDateTime.of(2027, 1, 5, 0, 0), LocalDateTime.of(2027, 1, 25, 0, 0), LocalDateTime.of(2027, 2, 5, 0, 0))
         // Near Adelaide at 07:18, 06:49 and 05:58, and it sets at 17:28, 17:50 and 20:29.
         val daysThere = listOf(LocalDateTime.of(2026, 7, 22, 0, 0), LocalDateTime.of(2026, 8, 22, 0, 0), LocalDateTime.of(2026, 12, 22, 0, 0))
-        repeat(9_000) { n ->
-            zone = if (r.nextInt(3) == 0) adelaide else melbourne
+        repeat(12_000) { n ->
+            val where = r.nextInt(4)
+            zone = if (where < 2) adelaide else melbourne
+            // Half of those near Adelaide have hours that start at half past, as the app reads them. The others start on the hour, as Open-Meteo prints them.
+            val half = where == 1
             // Now and then the sun is about to rise near Adelaide, and the next stop of the slider is in the same hour.
-            val dawn = zone == adelaide && r.nextInt(5) == 0
+            val dawn = where == 0 && r.nextInt(5) == 0
             // Or the stop is half past the hour in which it sets.
-            val evening = zone == adelaide && !dawn && r.nextInt(10) == 0
-            day = if (dawn) daysThere[0] else if (evening) daysThere[1] else if (zone == adelaide) daysThere[r.nextInt(3)] else days[r.nextInt(4)]
+            val evening = where == 0 && !dawn && r.nextInt(10) == 0
+            day = if (dawn) daysThere[0] else if (evening) daysThere[1] else if (zone == adelaide) daysThere[r.nextInt(3)].plusMinutes(if (half) 30 else 0) else days[r.nextInt(4)]
             val min = 1 + r.nextInt(4)
             val spot = there(place(seaBearing = if (r.nextInt(6) > 0) 200 else null, minTideM = if (r.nextInt(3) == 0) 0.3 else null))
             val base = 12 + r.nextInt(12); val swing = r.nextInt(14); val phase = r.nextInt(24); val turn = r.nextInt(360); val veer = r.nextInt(8)
@@ -283,7 +288,7 @@ class MapHourTest {
             var peak = 0.0
             val page = rideAnswer(spot, fresh, now, windows, range, "kn", min) { _, strongest -> peak = strongest; null }
             // Half past the hour the sun sets in is too late to begin, though that hour as a whole counts.
-            val dusk = ahead > 0 && zone == adelaide && light[shown] == 1 && light[shown + 1] == 0
+            val dusk = ahead > 0 && stopsBetween && light[shown] == 1 && light[shown + 1] == 0
             val window = if (ahead == 0) windows.firstOrNull().takeIf { page.state == RideState.NOW } else windows.firstOrNull { shown in it.start..it.end && !dusk }
             if (dusk && windows.any { shown in it.start..it.end }) dusks++
             val go = window != null
@@ -294,8 +299,9 @@ class MapHourTest {
             if (window != null) {
                 val note = m.note!!
                 val opens = window.clock(fresh.times).take(5)
-                val from = if (ahead > 0 && shown == window.start && !opens.endsWith(":00")) "from $opens " else ""
+                val from = if (ahead > 0 && shown == window.start && !opens.endsWith(if (half) ":30" else ":00")) "from $opens " else ""
                 if (from != "") { dawns++; if (shown == hour) begun++ }
+                if (half) halves++
                 assertTrue(case, note.startsWith("Rideable ${from}until ${window.endClock(fresh.times)}"))
                 assertEquals(case, window.stormBeforeH != null, "after a thunderstorm" in note)
                 assertEquals(case, window.stormAfterH != null, "before a thunderstorm" in note || "before one" in note)
@@ -309,7 +315,7 @@ class MapHourTest {
             if (ahead == 0 && page.detail.startsWith("The sun rises") && windows.firstOrNull()?.start == hour) waits++
             when (m.call) { HourCall.GO -> green++; HourCall.MAYBE -> amber++; else -> other++ }
         }
-        assertTrue("all kinds come up: $green green, $amber amber, $other other, $storms after a storm, $dawns from sunrise on, $begun of them in that very hour, $waits just before it, $dusks at dusk",
-            green > 400 && amber > 400 && other > 400 && storms > 50 && dawns > 20 && waits > 20 && begun > 10 && dusks > 10)
+        assertTrue("all kinds come up: $green green, $amber amber, $other other, $storms after a storm, $dawns from sunrise on, $begun of them in that very hour, $waits just before it, $dusks at dusk, $halves in hours from half past",
+            green > 400 && amber > 400 && other > 400 && storms > 50 && dawns > 20 && waits > 20 && begun > 10 && dusks > 10 && halves > 400)
     }
 }

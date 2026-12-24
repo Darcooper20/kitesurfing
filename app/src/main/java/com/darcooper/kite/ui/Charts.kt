@@ -59,6 +59,7 @@ import com.darcooper.kite.data.WindModel
 import com.darcooper.kite.domain.KiteRange
 import com.darcooper.kite.data.TideTable
 import com.darcooper.kite.domain.celsiusTo
+import com.darcooper.kite.domain.clockOf
 import com.darcooper.kite.domain.isThunder
 import com.darcooper.kite.domain.tideLevelAt
 import com.darcooper.kite.domain.dayLabel
@@ -152,6 +153,9 @@ fun dayHeads(times: List<String>, cols: List<Int>): List<DayHead> =
         DayHead(c.first(), c.last(), if (c.size >= 3) day else day.take(3))
     }
 
+/** What stands over a column of the table: "08", or "08:30" where the hours start at half past. */
+fun hourHead(isoLocal: String): String = clockOf(isoLocal).removeSuffix(":00")
+
 /** The columns, each [w] wide, that show in a window of [view] scrolled by [scroll]. All of them while the size of the window is not known. */
 fun columnsInView(scroll: Float, view: Float, w: Float, count: Int): IntRange =
     if (view <= 0) 0 until count
@@ -206,7 +210,7 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
     if (cols.isEmpty() || f.models.isEmpty()) return
     // Worked out once: reading dates while drawing took longer than all the rest of the page.
     val days = remember(f, cols) { dayHeads(f.times, cols) }
-    val hours = remember(f, cols) { cols.map { "%02d".format(hourOf(f.times[it])) } }
+    val hours = remember(f, cols) { cols.map { hourHead(f.times[it]) } }
     val hasRainPct = remember(f) { f.rainPct.any { it != null } }
     val hasRainMm = remember(f) { f.rainMm.any { it != null } }
     val main = f.models.firstOrNull { it.model == primary } ?: f.models.first()
@@ -363,6 +367,12 @@ fun ForecastGrid(spot: Spot, data: SpotConditions, primary: WindModel, nowMs: Lo
     }
 }
 
+/** Where 00, 06, 12 and 18 o'clock lie on an axis that runs from hour [start] to hour [end] of [times], with the words below them: between two hours where those start at half past. Midnight has the name of the day. */
+fun sixHourTicks(times: List<String>, start: Int, end: Int): List<Pair<Double, String>> =
+    (start..end).filter { hourOf(times[it]) % 6 == 0 }
+        .map { i -> i - java.time.LocalDateTime.parse(times[i]).minute / 60.0 to if (hourOf(times[i]) == 0) dayLabel(times[i]).take(3) else "%02d".format(hourOf(times[i])) }
+        .filter { it.first >= start }
+
 /** Tide curve for the next 48 hours with highs and lows labelled. */
 @Composable
 fun TideChart(data: SpotConditions, nowMs: Long = System.currentTimeMillis(), modifier: Modifier = Modifier) {
@@ -380,6 +390,7 @@ fun TideChart(data: SpotConditions, nowMs: Long = System.currentTimeMillis(), mo
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val onSurface = MaterialTheme.colorScheme.onSurface
     val grid = MaterialTheme.colorScheme.outlineVariant
+    val ticks = sixHourTicks(m.times, start, end)
 
     Canvas(modifier.fillMaxWidth().height(176.dp)) {
         // Room above the curve for high-water labels and below it for low-water labels plus the axis.
@@ -391,17 +402,10 @@ fun TideChart(data: SpotConditions, nowMs: Long = System.currentTimeMillis(), mo
         fun y(v: Double) = (padTop + h - (v - lo) / span * h).toFloat()
 
         val axis = textPaint(dim.toArgb(), 10.dp.toPx())
-        // A tick every 6 hours, with the day name at midnight.
-        (start..end).forEach { i ->
-            val hr = hourOf(m.times[i])
-            if (hr % 6 == 0) {
-                drawLine(grid, Offset(x(i.toDouble()), padTop), Offset(x(i.toDouble()), padTop + h),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
-                val label = if (hr == 0) dayLabel(m.times[i]).take(3) else "%02d".format(hr)
-                if (x(i.toDouble()) > 12.dp.toPx() && x(i.toDouble()) < size.width - 12.dp.toPx()) {
-                    drawLabel(label, x(i.toDouble()), size.height - 8.dp.toPx(), axis)
-                }
-            }
+        ticks.forEach { (at, label) ->
+            val tx = x(at)
+            drawLine(grid, Offset(tx, padTop), Offset(tx, padTop + h), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)))
+            if (tx > 12.dp.toPx() && tx < size.width - 12.dp.toPx()) drawLabel(label, tx, size.height - 8.dp.toPx(), axis)
         }
 
         val path = Path()

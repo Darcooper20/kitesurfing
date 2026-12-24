@@ -71,8 +71,21 @@ object OpenMeteo {
     }
 
     private fun parseStorms(body: String): List<Map<String, Int?>> = places(body).map { o ->
-        val h = o["hourly"]!!.jsonObject
-        strings(h, "time").zip(doubles(h, "weather_code").map { it?.toInt() }).toMap()
+        localTimes(o).zip(doubles(o["hourly"]!!.jsonObject, "weather_code").map { it?.toInt() }).toMap()
+    }
+
+    /**
+     * The hours of an answer on the clocks of its place. The models reckon in full hours of Greenwich. For a place that
+     * is not full hours away from there Open-Meteo prints its full hour all the same, next to the values for 30 minutes
+     * later in Adelaide and Darwin, 45 minutes later in Eucla, and 30 minutes earlier in Newfoundland. All four were
+     * compared on 24 December 2026 with the same answer on Greenwich's clock: wind, rain, weather, daylight and sea
+     * (its issue 2163). A time that is not a full hour is left alone, so nothing changes once it prints the right one.
+     */
+    private fun localTimes(o: JsonObject): List<String> {
+        val times = strings(o["hourly"]!!.jsonObject, "time")
+        val offMin = (o["utc_offset_seconds"]?.jsonPrimitive?.intOrNull ?: 0) % 3600 / 60L
+        return if (offMin == 0L) times
+        else times.map { if (it.endsWith(":00")) java.time.LocalDateTime.parse(it).plusMinutes(offMin).toString() else it }
     }
 
     /** The forecast of a kite spot. Without the thunderstorms over the land it counts as failed, since it could not say that it leaves them out. */
@@ -165,7 +178,7 @@ object OpenMeteo {
             )
         }.filter { it.hasData }
         return Forecast(
-            times = strings(hourly, "time"),
+            times = localTimes(root),
             utcOffsetSec = root["utc_offset_seconds"]?.jsonPrimitive?.intOrNull ?: 0,
             airTempC = best(hourly, "temperature_2m"),
             models = models,
@@ -178,9 +191,10 @@ object OpenMeteo {
     }
 
     fun parseMarine(body: String): Marine {
-        val hourly = parseRoot(body)["hourly"]!!.jsonObject
+        val root = parseRoot(body)
+        val hourly = root["hourly"]!!.jsonObject
         return Marine(
-            times = strings(hourly, "time"),
+            times = localTimes(root),
             seaTempC = doubles(hourly, "sea_surface_temperature"),
             seaLevelM = doubles(hourly, "sea_level_height_msl"),
             waveHeightM = doubles(hourly, "wave_height"),
@@ -207,7 +221,7 @@ object OpenMeteo {
         return places(body).map { o ->
             val h = o["hourly"]!!.jsonObject
             Brief(
-                times = strings(h, "time"),
+                times = localTimes(o),
                 utcOffsetSec = o["utc_offset_seconds"]?.jsonPrimitive?.intOrNull ?: 0,
                 speedKn = doubles(h, "wind_speed_10m"),
                 gustKn = doubles(h, "wind_gusts_10m"),
@@ -299,7 +313,7 @@ object OpenMeteo {
         return places(body).map { o ->
             val h = o["hourly"]!!.jsonObject
             val lv = doubles(h, "sea_level_height_msl")
-            strings(h, "time").mapIndexedNotNull { i, t -> lv.getOrNull(i)?.let { t to it } }.toMap()
+            localTimes(o).mapIndexedNotNull { i, t -> lv.getOrNull(i)?.let { t to it } }.toMap()
         }
     }
 

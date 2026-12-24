@@ -6,11 +6,15 @@ import com.darcooper.kite.domain.ForecastPoint
 import com.darcooper.kite.domain.RideWindow
 import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.domain.clockChange
+import com.darcooper.kite.domain.hourEpochs
 import com.darcooper.kite.domain.indexForEpoch
 import com.darcooper.kite.domain.lineSummary
 import com.darcooper.kite.domain.stormAhead
+import com.darcooper.kite.ui.hourHead
 import com.darcooper.kite.ui.hourLabel
 import com.darcooper.kite.ui.peekTimeLabel
+import com.darcooper.kite.ui.sixHourTicks
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -109,6 +113,64 @@ class ClockTest {
         assertEquals("a place without a change, or without a name for its clocks", listOf(hours, hours), listOf(outlook(""","timezone":"Australia/Brisbane"""", 36_000).shown, outlook("").shown))
         // As if Victoria had since kept its clocks an hour back all summer and this phone did not know: the service's word stands, and only the change is the phone's.
         assertEquals("a phone with old rules", hours.take(26), outlook(""","timezone":"Australia/Melbourne"""", 36_000).shown.take(26))
+    }
+
+    /** Three hours in a row of an answer: the wind and the sea have [v], the weather is [codes]. */
+    private fun answer(offset: Int, first: String, v: List<Double>, codes: List<Int> = listOf(1, 2, 3)): String {
+        val times = List(3) { java.time.LocalDateTime.parse(first).plusHours(it.toLong()) }
+        return """{"utc_offset_seconds":$offset,"hourly":{"time":${times.map { "\"$it\"" }},"weather_code":$codes,"is_day":[1,1,0],"wind_gusts_10m":$v,"wind_direction_10m":$v,
+            "wind_speed_10m":$v,"wind_speed_10m_best_match":$v,"weather_code_best_match":$codes,"sea_level_height_msl":$v}}"""
+    }
+
+    /**
+     * What Open-Meteo answered on 24 December 2026 when asked twice for each place, on the local clock and on
+     * Greenwich's: the same values, printed next to other moments (data by Open-Meteo.com, CC BY 4.0).
+     */
+    @Test fun `a value is told at the moment it is for, also where the clocks stand half an hour off`() {
+        class Asked(val place: String, val offset: Int, val printed: String, val greenwich: String, val v: List<Double>, val right: String)
+        for (a in listOf(
+            Asked("Adelaide", 37_800, "2026-12-24T12:00", "2026-12-24T02:00", listOf(10.9, 11.5, 12.1), "2026-12-24T12:30"),
+            Asked("Adelaide, the sea", 37_800, "2026-12-24T12:00", "2026-12-24T02:00", listOf(-1.11, -0.88, -0.54), "2026-12-24T12:30"),
+            Asked("Eucla, three quarters of an hour off", 31_500, "2026-12-24T12:00", "2026-12-24T04:00", listOf(12.0, 12.6, 13.6), "2026-12-24T12:45"),
+            Asked("St John's, west of Greenwich", -12_600, "2026-12-23T16:00", "2026-12-23T19:00", listOf(15.8, 14.8, 15.1), "2026-12-23T15:30"),
+        )) {
+            val there = answer(a.offset, a.printed, a.v); val inGreenwich = answer(0, a.greenwich, a.v)
+            fun forecast(s: String) = OpenMeteo.parseForecast(s).let { f -> hourEpochs(f.times, f.utcOffsetSec).zip(f.models.single().speedKn) }
+            fun outlook(s: String) = OpenMeteo.parseBrief(s, 0).single().let { b -> hourEpochs(b.times, b.utcOffsetSec).zip(b.speedKn) }
+            assertEquals(a.place, forecast(inGreenwich), forecast(there))
+            assertEquals(a.place, outlook(inGreenwich), outlook(there))
+            assertEquals(a.place, a.right, OpenMeteo.parseForecast(there).times.first())
+            assertEquals("${a.place}: the sea on the page", OpenMeteo.parseForecast(there).times, OpenMeteo.parseMarine(there).times)
+            assertEquals("${a.place}: the sea on the map", OpenMeteo.parseBrief(there, 0).single().times, OpenMeteo.parseSeaLevels(there).single().keys.toList())
+        }
+    }
+
+    @Test fun `a thunderstorm over the land counts for the same hour there`() = runBlocking {
+        val v = listOf(20.0, 20.0, 20.0)
+        fun get(url: String) = answer(37_800, "2026-12-24T17:00", v, if ("cell_selection=land" in url) listOf(1, 95, 1) else listOf(2, 2, 2))
+        val b = OpenMeteo.fetchBrief(listOf(-34.98 to 138.51), 3, ::get).single()
+        assertEquals(listOf("2026-12-24T17:30" to 2, "2026-12-24T18:30" to 95, "2026-12-24T19:30" to 2), b.times.zip(b.weatherCode))
+        val f = OpenMeteo.fetchWind(-34.98, 138.51, ::get)
+        assertEquals(b.times.zip(b.weatherCode), f.times.zip(f.weatherCode))
+    }
+
+    @Test fun `a time that is right is left alone`() {
+        val v = listOf(1.0, 2.0, 3.0)
+        fun first(offset: Int, printed: String) = answer(offset, printed, v).let { s ->
+            listOf(OpenMeteo.parseForecast(s).times, OpenMeteo.parseMarine(s).times, OpenMeteo.parseBrief(s, 0).single().times, OpenMeteo.parseSeaLevels(s).single().keys.toList()).map { it.first() }.distinct().single()
+        }
+        assertEquals("Adelaide, once the service prints it", "2026-12-24T12:30", first(37_800, "2026-12-24T12:30"))
+        for (offset in listOf(39_600, 36_000, 28_800, 0, -10_800, -14_400)) assertEquals("$offset s from Greenwich", "2026-12-24T12:00", first(offset, "2026-12-24T12:00"))
+    }
+
+    @Test fun `the table and the tide chart name hours that start on the half as they are`() {
+        assertEquals(listOf("08", "00", "08:30", "20:45"), listOf("2026-12-24T08:00", "2026-12-25T00:00", "2026-12-24T08:30", "2026-12-24T20:45").map(::hourHead))
+        val full = (0 until 24).map { java.time.LocalDateTime.of(2026, 12, 24, 17, 0).plusHours(it.toLong()).toString() }
+        assertEquals(listOf(1.0 to "18", 7.0 to "Fri", 13.0 to "06", 19.0 to "12"), sixHourTicks(full, 0, 23))
+        assertEquals("from now on", listOf(7.0 to "Fri", 13.0 to "06"), sixHourTicks(full, 2, 18))
+        val half = full.map { it.replace(":00", ":30") }
+        assertEquals("18:00 lies half way between 17:30 and 18:30", listOf(0.5 to "18", 6.5 to "Fri", 12.5 to "06", 18.5 to "12"), sixHourTicks(half, 0, 23))
+        assertEquals("18:00 is over at 18:30", listOf(6.5 to "Fri"), sixHourTicks(half, 1, 12))
     }
 
     @Test fun `in Adelaide a station is set against the forecast for the same half hour`() {
