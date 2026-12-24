@@ -2,6 +2,7 @@ package com.darcooper.kite
 
 import android.app.Application
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.darcooper.kite.data.Brief
 import com.darcooper.kite.data.Forecast
@@ -21,6 +22,7 @@ import com.darcooper.kite.domain.WindSample
 import com.darcooper.kite.ui.LoadState
 import com.darcooper.kite.ui.MainViewModel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.job
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -560,6 +562,16 @@ class LoadingTest {
         assertEquals("the page's next wind comes without one", 0.05, page().seaLevelM[12])
     }
 
+    /** Until all the view model has started is done, saving to the phone included. */
+    private fun MainViewModel.finish() {
+        val end = System.currentTimeMillis() + 30_000
+        while (viewModelScope.coroutineContext.job.children.any()) {
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("still busy", System.currentTimeMillis() < end)
+            Thread.sleep(1)
+        }
+    }
+
     /** Page and map load at any time, in any order, and any of it can fail. Each sea level is higher than the one before, so its height tells which one it is. */
     @Test fun `page and map always go by the sea level that was loaded last`() {
         val r = java.util.Random(7); var fromPage = 0; var fromMap = 0; var kept = 0
@@ -576,9 +588,7 @@ class LoadingTest {
                 val open = r.nextBoolean()
                 said += "$step ${if (open) "page" else "map"} +${(now - noon) / 60_000}" + (if (wind) " wind" else "") + (if (map) " map" else "") + if (sea) " sea" else ""
                 if (open) vm.loadConditions(tidal) else vm.loadBriefs(listOf(tidal))
-                val end = System.currentTimeMillis() + 3_000
-                do { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1) } while ((vm.conditions["s1"] as? LoadState.Ready)?.let { it.seaLoading || it.offline == "Refreshing…" } == true && System.currentTimeMillis() < end)
-                repeat(3) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(1) }
+                vm.finish()
                 val page = (vm.conditions["s1"] as? LoadState.Ready)?.data
                 // The newest the page has itself, which can be the copy that was on the phone.
                 val own = page?.marine?.seaLevelM?.get(12) ?: 0.0
